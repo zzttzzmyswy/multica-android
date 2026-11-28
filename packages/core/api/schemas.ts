@@ -1208,6 +1208,25 @@ export const EMPTY_COMMENT_SUB_ISSUE_PREVIEW: import("../types").CommentSubIssue
   limits: { comment_count: 0, text_bytes: 0, attachment_count: 0, attachment_bytes: 0 },
 };
 
+/**
+ * One end of a blocked-by edge, as the server resolves it into the issue
+ * payload (`IssueBlockerResponse`). `.catch` on each half is what keeps a
+ * malformed edge from blanking the page: `IssueSchema`'s parse failure sends the
+ * whole response through `parseWithFallback`, so one bad row would otherwise
+ * cost the reader the entire issue list.
+ */
+export const IssueBlockerSchema = z.object({
+  id: z.string(),
+  identifier: z.string(),
+  title: z.string(),
+  status: z.string(),
+  // Unknown `via` values are kept rather than rejected — a future mechanism
+  // must still render its row, and `canRemoveBlocker` already refuses to touch
+  // anything that is not `"manual"`.
+  via: z.string().catch("manual"),
+  closed: z.boolean().catch(false),
+}).loose();
+
 export const IssueSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),
@@ -1237,6 +1256,34 @@ export const IssueSchema = z.object({
     .optional()
     .catch(undefined),
   project_id: z.string().nullable(),
+  // Blocked-by relations (v0.13). A malformed EDGE drops only itself: one bad
+  // row must not cost the reader the other prerequisites, and the drop is safe
+  // because `blocked_count` (sent by the server, counting open blockers) still
+  // reports the true total — the difference surfaces as the "n restricted"
+  // line rather than as a silently shorter list. `undefined` from an older
+  // backend reads as "no relations", which is why the whole field is optional.
+  blocked_by: z
+    .array(z.unknown())
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const parsed = IssueBlockerSchema.safeParse(row);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined),
+  blocked_count: z.number().int().nonnegative().optional().catch(undefined),
+  // Detail read only (`IssueResponse.Blocking`); list rows omit it.
+  blocking: z
+    .array(z.unknown())
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const parsed = IssueBlockerSchema.safeParse(row);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined),
   position: z.number(),
   // The aggregate optimistic-concurrency token (MYS-2132): what a whole-document
   // editor echoes back as `expected_revision`. Optional because older backends

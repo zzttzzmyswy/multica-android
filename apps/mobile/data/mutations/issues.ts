@@ -75,6 +75,12 @@ import {
   unmarkDuplicateIssue,
   unmarkDuplicatePatch,
 } from "@multica/core/issues/duplicates";
+import {
+  addBlockerWrite,
+  addBlockingWrite,
+  removeBlockerWrite,
+  removeBlockingWrite,
+} from "@multica/core/issues/blockers";
 import { Alert } from "react-native";
 
 export type ToggleCommentReactionVars = {
@@ -658,6 +664,18 @@ export function useUpdateIssue(
         // refused for no reason.
         expected_revision: _expectedRevision,
         title_base: _titleBase,
+        // blocked_by / remove_blocked_by are ALSO control fields, and the
+        // sharpest of the set: `Issue.blocked_by` is the server-resolved array
+        // of blocker OBJECTS, while `UpdateIssueRequest.blocked_by` is a list
+        // of issue IDS. Spreading the request into a cached row would put
+        // strings where the renderer expects `{identifier, title, status}` —
+        // the Relations section would then crash on the first blocked issue and
+        // take the detail page with it. The relation is not derivable from what
+        // the client has (the other end's identifier and title live only on the
+        // server), so the section waits for the settle refetch, exactly as the
+        // duplicate mark does.
+        blocked_by: _blockedBy,
+        remove_blocked_by: _removeBlockedBy,
         ...optimisticPatch
       } = patch;
       if (prev) {
@@ -774,6 +792,10 @@ export function useUpdateIssueRelations() {
           // This hook is the generic relations writer, so a caller that marks
           // a duplicate through it needs the same protection.
           duplicate_of_issue_id: _duplicateOfIssueId,
+          // Blocker writes carry issue IDS; the cached row holds blocker
+          // OBJECTS. See the long note in `useUpdateIssue`.
+          blocked_by: _blockedBy,
+          remove_blocked_by: _removeBlockedBy,
           ...optimisticPatch
         } = patch;
         qc.setQueryData<Issue>(key, { ...prev, ...optimisticPatch });
@@ -1461,6 +1483,75 @@ export function useUnmarkDuplicate(issueId: string) {
       qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
     },
   });
+}
+
+/**
+ * Blocked-by relation writes (v0.13).
+ *
+ * Both directions are the SAME server write — `PUT /api/issues/:id` with
+ * `blocked_by` / `remove_blocked_by` — because the edge is stored on the issue
+ * that WAITS (`server/internal/handler/issue_blocker.go`). The two hooks below
+ * differ only in WHICH issue they put to:
+ *
+ *  - `useUpdateIssueBlockers` edits this issue's prerequisites → writes on it.
+ *  - `useUpdateIssueBlocking` edits who waits for this issue → writes on the
+ *    DEPENDENT, with `blocked_by: [thisIssue]`. Writing it here instead would
+ *    create the opposite relation, or be refused as a self-block.
+ *
+ * No optimistic patch. Unlike a status flip, the new edge is not derivable from
+ * what the reader already has: the row it adds carries the OTHER issue's
+ * identifier, title and status, which this client only learns from the server's
+ * answer. A guessed row would show a blank title for a beat. The detail's
+ * refetch is awaited so the picker closes on a saved edge; the workspace-wide
+ * list sweep is fired and forgotten, because awaiting it held the picker open
+ * for seconds on a busy workspace (web's MUL-10169 fix, mirrored here).
+ */
+function useBlockerWrite(
+  issueId: string,
+  build: (vars: { targetId: string; remove?: boolean }) => {
+    issueId: string;
+    blocked_by?: string[];
+    remove_blocked_by?: string[];
+  },
+) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  return useMutation({
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "blockers.writeFailed" },
+    mutationFn: (vars: { targetId: string; remove?: boolean }) => {
+      const write = build(vars);
+      return api.updateIssue(write.issueId, {
+        ...(write.blocked_by ? { blocked_by: write.blocked_by } : {}),
+        ...(write.remove_blocked_by ? { remove_blocked_by: write.remove_blocked_by } : {}),
+      });
+    },
+    onSettled: () => {
+      // The edited issue's detail is what the Relations section reads, and both
+      // directions can move it (the dependent's write changes `blocking` here).
+      // `blocked_count` also lands on list rows, hence the list sweep.
+      void qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
+    },
+  });
+}
+
+/** Add or remove one of this issue's prerequisites. */
+export function useUpdateIssueBlockers(issueId: string) {
+  return useBlockerWrite(issueId, ({ targetId, remove }) =>
+    remove
+      ? removeBlockerWrite(issueId, targetId)
+      : addBlockerWrite(issueId, targetId),
+  );
+}
+
+/** Add or remove an issue that waits for this one. Writes on the DEPENDENT. */
+export function useUpdateIssueBlocking(issueId: string) {
+  return useBlockerWrite(issueId, ({ targetId, remove }) =>
+    remove
+      ? removeBlockingWrite(issueId, targetId)
+      : addBlockingWrite(issueId, targetId),
+  );
 }
 
 /** What a source-context create needs from the caller. */

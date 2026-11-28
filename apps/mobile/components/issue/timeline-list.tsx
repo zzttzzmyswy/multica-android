@@ -101,6 +101,7 @@ import {
   IssueDuplicateBanner,
   IssueDuplicatesSection,
 } from "./issue-duplicates";
+import { IssueRelationsSection } from "./issue-relations";
 import { IssueSourceContextBanner } from "./issue-source-context";
 import { PullRequestList } from "./pull-request-list";
 import { IssueEnvironmentsSection } from "./issue-environments-section";
@@ -828,6 +829,13 @@ export function TimelineList({
           parent, so it doesn't crowd the header in the common case. */}
       <IssueParentSection issue={issue} wsSlug={wsSlug} />
       <IssueChildrenSection issueId={issue.id} subIssues={subIssues} wsSlug={wsSlug} />
+      {/* Blocked-by relations (v0.13) — what this issue waits for and what
+       *  waits for it. Web keeps these inside the same sidebar section as the
+       *  duplicates list (`IssueRelationsSection` merges all three), but mobile
+       *  ships the duplicates section separately, so the two are rendered back
+       *  to back in web's sidebar order: blockers first, then duplicates. Both
+       *  render null when empty, so an issue with no relations gains no row. */}
+      <IssueRelationsSection issue={issue} />
       {/* Duplicates of THIS issue (MUL-7349) — "three other people hit the
        *  same thing". Web's sidebar order puts it directly after the parent
        *  block and before the pull-request section

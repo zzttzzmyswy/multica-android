@@ -6,4 +6,5 @@ export * from "./ws-updaters";
 export * from "./config";
 export * from "./stores";
 export * from "./duplicates";
+export * from "./blockers";
 export { isIssueStatusCategory, statusCategoryOfKey } from "./status-category";

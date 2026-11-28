@@ -114,11 +114,21 @@ export function useUpdateIssue() {
       // to predict optimistically. Keep the authoritative raw description in
       // cache so hidden channel-media markers remain available as the base for
       // a rapid follow-up edit. mutationFn still sends the full payload.
+      //
+      // blocked_by / remove_blocked_by are control fields too, and the sharpest
+      // of the set: `Issue.blocked_by` holds blocker OBJECTS while the REQUEST
+      // carries a list of issue IDS. Spreading the request into a cached row
+      // would put strings where the renderer expects `{identifier, title,
+      // status}`. The relation is not derivable client-side anyway — the other
+      // end's title and status live only on the server — so the caller waits
+      // for the settle refetch, exactly as the duplicate mark does.
       const {
         suppress_run: _suppressRun,
         handoff_note: _handoffNote,
         description: _description,
         description_base: _descriptionBase,
+        blocked_by: _blockedBy,
+        remove_blocked_by: _removeBlockedBy,
         ...patch
       } = data;
       // Fire-and-forget cancelQueries — keeps onMutate synchronous so the
@@ -398,6 +408,10 @@ export function useBatchUpdateIssues() {
         handoff_note: _handoffNote,
         description: _description,
         description_base: _descriptionBase,
+        // Same reason as `useUpdateIssue`: the request carries blocker IDS,
+        // the cached row holds blocker OBJECTS.
+        blocked_by: _blockedBy,
+        remove_blocked_by: _removeBlockedBy,
         ...patch
       } = updates;
       await qc.cancelQueries({ queryKey: issueKeys.list(wsId) });

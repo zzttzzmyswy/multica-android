@@ -292,6 +292,17 @@ export default function WorkspaceLayout() {
           name="issue/[id]/picker/duplicate"
           options={SHEET_OPTIONS}
         />
+        {/* Blocked-by relations (v0.13). Two picker routes because the two
+            directions write to DIFFERENT issues: "add prerequisite" PUTs on
+            this issue, "add dependent" PUTs on the dependent. */}
+        <Stack.Screen
+          name="issue/[id]/picker/blocker"
+          options={SHEET_OPTIONS}
+        />
+        <Stack.Screen
+          name="issue/[id]/picker/blocking"
+          options={SHEET_OPTIONS}
+        />
         {/* Calendar-day edit for an existing issue's start_date — same
             spinner + Done/Clear header as the due-date sheet (MYS-493). */}
         <Stack.Screen

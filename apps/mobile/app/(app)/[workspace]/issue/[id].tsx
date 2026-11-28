@@ -483,6 +483,20 @@ export default function IssueDetail() {
         label: t("issueRelation.removeParentAction"),
       });
     }
+    // Blocked-by relations (v0.13). Web puts these two in the same Relations
+    // submenu, after "add sub-issue" and before "mark as duplicate"
+    // (`issue-actions-menu-items.tsx:503-508`); the position is kept so the two
+    // clients' menus read in the same order.
+    //
+    // Unconditional, and that is the point: `IssueRelationsSection` renders
+    // NOTHING on an issue with no relations (`issueRelations(...).empty`), so
+    // its own "+" is unreachable on exactly the issue that needs to gain its
+    // first blocker. This menu is the only entry point present on every issue,
+    // which is why web keeps an equivalent item here as well.
+    actions.push(
+      { kind: "addBlocker", label: t("relations.addBlocker") },
+      { kind: "addBlocking", label: t("relations.addBlocking") },
+    );
     // Duplicate mark (MUL-7349). Web puts it in the same "Relations" submenu as
     // the four above (issue-actions-menu-items.tsx:359), after "add sub-issue"
     // — the position is kept so the two clients' menus read in the same order.
@@ -552,6 +566,12 @@ export default function IssueDetail() {
         } else if (kind === "setParent") {
           if (wsSlug)
             router.push(`/${wsSlug}/issue/${issue.id}/picker/parent`);
+        } else if (kind === "addBlocker") {
+          if (wsSlug)
+            router.push(`/${wsSlug}/issue/${issue.id}/picker/blocker`);
+        } else if (kind === "addBlocking") {
+          if (wsSlug)
+            router.push(`/${wsSlug}/issue/${issue.id}/picker/blocking`);
         } else if (kind === "markDuplicate") {
           if (wsSlug)
             router.push(`/${wsSlug}/issue/${issue.id}/picker/duplicate`);
