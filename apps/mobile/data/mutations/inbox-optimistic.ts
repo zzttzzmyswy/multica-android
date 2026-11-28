@@ -44,6 +44,13 @@ interface Undo {
   values: Map<string, boolean>;
 }
 
+/** The snooze counterpart of `Undo`: a value per row, not a boolean to flip. */
+export interface SnoozeUndo {
+  key: readonly unknown[];
+  until: string | null;
+  values: Map<string, string | null>;
+}
+
 /** Capture only fields actually changed, not whole query snapshots. A rollback
  * patches current pages, retaining new fields/rows/cursors and never inserting
  * a missing notification at a guessed cursor position. */
@@ -74,5 +81,58 @@ export function rollbackInboxFields(qc: QueryClient, undo: Undo[] = []) {
         ? { ...item, [field]: values.get(item.id)! }
         : item),
     ));
+  }
+}
+
+/**
+ * Optimistic snooze patch (MUL-9333). Snooze writes a TIMESTAMP, so it cannot
+ * use `patchInboxFields`, which is typed to the two boolean fields.
+ *
+ * Like archiving, the server acts on the whole issue group — every
+ * notification of that issue goes quiet — so the patch has to touch the
+ * siblings too, or the deduplicated list would keep showing the issue through
+ * a row that was not the one tapped.
+ *
+ * `until` is the ISO time the request asked for. The row is hidden by the
+ * list filter (`isInboxRowListed`), not by removal, so a rollback that puts the
+ * old value back brings it straight back.
+ */
+export function patchInboxSnooze(
+  qc: QueryClient,
+  keys: readonly (readonly unknown[])[],
+  until: string | null,
+  matches: (item: InboxItem) => boolean,
+): SnoozeUndo[] {
+  return keys.map((key) => {
+    const values = new Map<string, string | null>();
+    qc.setQueryData<InboxItem[]>(key, (items) =>
+      Array.isArray(items)
+        ? items.map((item) => {
+          if (!matches(item)) return item;
+          const previous = item.snoozed_until ?? null;
+          if (previous === until) return item;
+          values.set(item.id, previous);
+          return { ...item, snoozed_until: until };
+        })
+        : items,
+    );
+    return { key, until, values };
+  });
+}
+
+export function rollbackInboxSnooze(qc: QueryClient, undo: SnoozeUndo[] = []) {
+  for (const { key, until, values } of undo) {
+    // Only rows still holding the optimistic value are put back: a WS update
+    // that landed in between is newer information, and overwriting it with a
+    // pre-request snapshot would undo it.
+    if (values.size === 0) continue;
+    qc.setQueryData<InboxItem[]>(key, (items) =>
+      Array.isArray(items)
+        ? items.map((item) =>
+          values.has(item.id) && (item.snoozed_until ?? null) === until
+            ? { ...item, snoozed_until: values.get(item.id)! }
+            : item)
+        : items,
+    );
   }
 }

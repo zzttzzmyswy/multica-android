@@ -40,6 +40,7 @@ import type {
   DashboardUsageByAgent,
   DashboardUsageDaily,
   InboxItem,
+  SnoozedInboxIssue,
   Invitation,
   IssueLabelsResponse,
   IssueStatusCategory,
@@ -1580,10 +1581,98 @@ const InboxItemSchema: z.ZodType<InboxItem> = z.object({
   archived: z.boolean().default(false),
   created_at: z.string().default(""),
   details: InboxDetailsSchema,
+  // Snooze times (MUL-9333). Optional, not defaulted: a server that predates
+  // snooze omits both keys, and "absent" has to stay distinguishable from a
+  // value — `isInboxItemSnoozed` reads absence as "not snoozed", which would
+  // be the same answer for `null`, but keeping the field optional means a
+  // future server can tell the client apart from an old one. A malformed time
+  // degrades to `null` (not snoozed) rather than failing the row: a bad
+  // timestamp must never be the reason a notification disappears from the
+  // list.
+  snoozed_until: z
+    .string()
+    .nullish()
+    .catch(null)
+    .optional() as unknown as z.ZodType<InboxItem["snoozed_until"]>,
+  snoozed_at: z
+    .string()
+    .nullish()
+    .catch(null)
+    .optional() as unknown as z.ZodType<InboxItem["snoozed_at"]>,
 }).loose();
 
 export const InboxListSchema = z.array(InboxItemSchema).default([]);
 export const EMPTY_INBOX_LIST: InboxItem[] = [];
+
+/**
+ * The viewer's snoozed issues (`GET /api/inbox/snoozed`).
+ *
+ * Degrades in two directions, matching how the rest of this file treats a
+ * list of rows the inbox can live without:
+ *
+ *   - a single bad row is DROPPED, not fatal — one issue with a broken field
+ *     must not empty the whole Snoozed tab;
+ *   - a body that is not an array at all reads as "nothing snoozed", the
+ *     state that hides nothing (the entries stay in the main list until the
+ *     server stops sending them).
+ *
+ * `updates` is coerced rather than required to be a number: it is a count the
+ * row renders as text, and a server that one day sends it as a string should
+ * not cost the user the entry.
+ */
+export const SnoozedInboxIssueSchema: z.ZodType<SnoozedInboxIssue> = z.object({
+  issue_id: z.string(),
+  issue_identifier: z.string().min(1).nullish().catch(null).default(null),
+  issue_title: z.string().nullish().catch(null).default(null),
+  issue_status: z
+    .string()
+    .min(1)
+    .nullish()
+    .catch(null)
+    .default(null) as unknown as z.ZodType<SnoozedInboxIssue["issue_status"]>,
+  item_id: z.string(),
+  snoozed_until: z.string(),
+  snoozed_at: z.string(),
+  updates: z.coerce.number().int().nonnegative().catch(0).default(0),
+}).loose();
+
+/**
+ * Per-element, not whole-array: `z.array(...)` fails AS A UNIT, so one bad
+ * entry would blank the tab over every entry the server still holds. Each row
+ * is parsed on its own and dropped when it cannot be read — the same
+ * degradation `InboxDetailsSchema` above applies for the same reason.
+ */
+export const SnoozedInboxListSchema = z
+  .unknown()
+  .transform((raw) => {
+    if (!Array.isArray(raw)) return [];
+    const rows: SnoozedInboxIssue[] = [];
+    for (const entry of raw) {
+      const parsed = SnoozedInboxIssueSchema.safeParse(entry);
+      if (parsed.success) rows.push(parsed.data);
+    }
+    return rows;
+  })
+  .catch([]);
+
+export const EMPTY_SNOOZED_INBOX: SnoozedInboxIssue[] = [];
+
+/**
+ * `POST /api/inbox/:id/snooze` and `/unsnooze` responses. Both name the issue
+ * they acted on; snooze also reports the time it settled on, because the
+ * server may round or clamp the one that was asked for.
+ */
+export const SnoozeInboxResponseSchema = z.object({
+  issue_id: z.string(),
+  // `.default(null)` after `.nullish()`: nullish yields `undefined` for an
+  // absent key, and `.catch` never runs on a value that parsed. Without the
+  // default the field would be missing rather than explicitly null.
+  snoozed_until: z.string().nullish().catch(null).default(null),
+}).loose();
+
+export const UnsnoozeInboxResponseSchema = z.object({
+  issue_id: z.string(),
+}).loose();
 
 /**
  * One page of `GET /api/inbox/archived/page`. Mirrors web's

@@ -97,6 +97,7 @@ export type {
   InboxSeverity,
   InboxItemType,
   InboxWorkspaceUnread,
+  SnoozedInboxIssue,
 } from "./inbox";
 export type { NotificationGroupKey, NotificationGroupValue, NotificationPreferences, NotificationPreferenceResponse } from "./notification-preference";
 export type { Comment, CommentType, CommentAuthorType, CommentTriggerPreview, CommentTriggerPreviewAgent, CommentTriggerSource, CommentTriggerOutcome, CommentTriggerStatus, Reaction } from "./comment";

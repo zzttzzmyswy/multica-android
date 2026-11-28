@@ -72,7 +72,14 @@ describe("#1 the inbox 'no agents working' dimension", () => {
     // being on (task churn is irrelevant otherwise), while the COUNT must be
     // available before it is switched on, or the row offering it carries no
     // number. Web splits them the same way (`:170-173` vs `:174`).
-    expect(screen).toMatch(/filterInboxItems\(data, mainFilters, filterContext\)/);
+    //
+    // The list half reads `data.filter(isInboxRowListed)` since iteration 300:
+    // snoozed rows are marked rather than removed, so they are dropped before
+    // the predicate runs (MYS-3138). The context object is still the same one,
+    // which is the property this case is about.
+    expect(screen).toMatch(
+      /filterInboxItems\(\s*data\.filter\(\(item\) => isInboxRowListed\(item\)\),\s*mainFilters,\s*filterContext,\s*\)/,
+    );
     expect(screen).toMatch(/inboxLocalFacets\(data, mainFilters, \{ activeIssueIds \}\)/);
     expect(screen).toMatch(
       /const idleFilterIssueIds = mainFilters\.idleOnly \? activeIssueIds : undefined/,
