@@ -48,6 +48,7 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { ProjectIcon } from "@/components/ui/project-icon";
 import { CustomStatusChip } from "./custom-status-chip";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
+import { IssueBlockedMarker } from "./issue-relations";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
 import type { ChildProgress } from "@/data/queries/issues";
 
@@ -186,6 +187,11 @@ export function IssueRow({
             </Text>
             <IssueAgentActivityIndicator issueId={issue.id} />
             <IssueDuplicateOfMarker issue={issue} />
+            {/* Red flag (v0.13): how many unfinished prerequisites hold this
+             *  issue up. Sits beside the duplicate marker because both are
+             *  "why this row is not moving" signals; renders null when the
+             *  count is zero, so the common row is unchanged. */}
+            <IssueBlockedMarker issue={issue} />
             {showChildProgress ? (
               <View className="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-secondary shrink-0">
                 <ProgressRing done={childProgress.done} total={childProgress.total} size={11} />

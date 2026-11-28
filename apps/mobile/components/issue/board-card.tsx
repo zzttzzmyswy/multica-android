@@ -62,6 +62,7 @@ import { propertyTypeIcon } from "@/lib/issue-properties";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { CustomStatusChip } from "./custom-status-chip";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
+import { IssueBlockedMarker } from "./issue-relations";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
 
 /** Column width in pt — ~1.6 lanes visible on a 375pt phone. */
@@ -245,6 +246,13 @@ export function BoardCard({
        *  without the card ALSO opening the duplicate — the card's own
        *  long-press (drag) is unaffected, since the marker does not claim it. */}
       <IssueDuplicateOfMarker issue={issue} className="mt-1 self-start" />
+      {/* Red flag (v0.13). Its own line under the duplicate marker: a card that
+       *  is both blocked and duplicated reads as two separate facts, and the
+       *  card is narrow enough that putting them side by side truncates the
+       *  titles above. Renders nothing when the count is zero. */}
+      <View className="mt-1 self-start">
+        <IssueBlockedMarker issue={issue} />
+      </View>
 
       {cardProperties.labels && labels.length > 0 ? (
         <View className="mt-1.5 flex-row flex-wrap gap-1">

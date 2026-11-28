@@ -77,6 +77,30 @@ export interface IssueDuplicates {
   duplicates: Issue[];
 }
 
+/**
+ * One end of a blocked-by edge, as the server resolves it into the issue
+ * payload (`IssueBlockerResponse`, server/internal/handler/issue_blocker.go).
+ *
+ * Deliberately NOT an `Issue`: the server resolves exactly these five fields
+ * plus `via` / `closed`, so typing it as a whole issue would promise columns
+ * the payload never carries.
+ */
+export interface IssueBlocker extends IssueDuplicateOf {
+  /**
+   * How the edge came to exist. `"manual"` is a person adding it, which is the
+   * only kind that can be removed by hand; `"stage"` is derived from the parent
+   * issue's stage barrier, so deleting it would leave the workflow claiming a
+   * barrier the graph no longer has.
+   */
+  via: "manual" | "stage" | string;
+  /**
+   * Whether this end's issue has finished. Per EDGE, not per issue status: a
+   * finished blocker stops holding anything up and drops out of the list while
+   * staying in the "n/m ended" progress.
+   */
+  closed: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Source context (MYS-2137) — an issue opened FROM a comment, plus the thread
 // snapshot captured with it. Shapes below were probed against
@@ -287,6 +311,21 @@ export interface Issue {
    * Absent when connected to an older backend.
    */
   duplicate_of?: IssueDuplicateOf | null;
+  /**
+   * The issues this one waits for. Sent on list and detail reads alike.
+   *
+   * NOTE this is only the blocker ENDS the reader may see: `blocked_count`
+   * below counts ALL open blockers, including ones in projects the reader has
+   * no access to. Never compare the two as if they described the same set — the
+   * difference is the "n restricted" line. Absent on a backend that predates
+   * the feature, which every reader treats as "no relations".
+   */
+  blocked_by?: IssueBlocker[];
+  /** How many OPEN blockers this issue has, visible or not. Finished blockers
+   *  are excluded server-side, so a stale `blocked_by` array cannot inflate it. */
+  blocked_count?: number;
+  /** The issues waiting on this one. Only the DETAIL read carries it. */
+  blocking?: IssueBlocker[];
   project_id: string | null;
   position: number;
   // Ordered barrier group among sibling sub-issues (null = unstaged). The

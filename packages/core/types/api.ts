@@ -23,6 +23,15 @@ export interface CreateIssueRequest {
 }
 
 export interface UpdateIssueRequest {
+  /** Issue IDs to add as prerequisites of THIS issue. The server stores the
+   *  edge on the waiting issue (`server/internal/handler/issue_blocker.go`), so
+   *  this field is only ever meaningful on the blocked side — "A blocks B" is
+   *  written by PUTting `blocked_by: [A]` to B, not to A. At most 100 per
+   *  request; unknown ids are rejected with 400. */
+  blocked_by?: string[];
+  /** Issue IDs to drop from THIS issue's prerequisites. A `via: "stage"` edge
+   *  cannot be removed this way — it belongs to the parent's stage barrier. */
+  remove_blocked_by?: string[];
   /** Aggregate optimistic-concurrency token: the `Issue.revision` the editor
    *  read before producing this update. The server refuses the write with
    *  `revision_conflict` when the issue has moved on since, instead of
