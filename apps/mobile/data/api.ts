@@ -58,6 +58,7 @@ import type {
   GitHubInstallation,
   GitHubRepository,
   InboxItem,
+  SnoozedInboxIssue,
   InboxWorkspaceUnread,
   Invitation,
   IssueEnvironmentCommand,
@@ -382,6 +383,7 @@ import {
   EMPTY_COMMENT,
   EMPTY_CRON_PREVIEW_RESPONSE,
   EMPTY_INBOX_LIST,
+  EMPTY_SNOOZED_INBOX,
   EMPTY_INVITATION_LIST,
   EMPTY_INVITATION,
   EMPTY_ISSUE_FALLBACK,
@@ -407,6 +409,9 @@ import {
   EMPTY_USER,
   EMPTY_WORKSPACE_LIST,
   InboxListSchema,
+  SnoozedInboxListSchema,
+  SnoozeInboxResponseSchema,
+  UnsnoozeInboxResponseSchema,
   InvitationSchema,
   InvitationListSchema,
   NotificationPreferenceResponseSchema,
@@ -1161,6 +1166,69 @@ class ApiClient {
 
   async markInboxUnread(id: string): Promise<InboxItem> {
     return this.fetch<InboxItem>(`/api/inbox/${id}/unread`, { method: "POST" });
+  }
+
+  // --- Snooze (MUL-9333) ---
+  //
+  // `id` is a NOTIFICATION id in all three methods, never an issue id. The
+  // endpoints hang off the notification the user is looking at; the server
+  // resolves the issue from it, which is why every response names the issue.
+
+  /**
+   * The viewer's snoozed issues, soonest back first.
+   *
+   * Schema-guarded like the other inbox reads: a drift renders the empty
+   * Snoozed view instead of taking the inbox page down. Note that this is the
+   * one inbox read whose fallback ("nothing snoozed") is also a plausible
+   * truth, so a parse failure here is quiet by design — the entries are still
+   * in the main list until the server stops sending them.
+   */
+  async listSnoozedInbox(opts?: {
+    signal?: AbortSignal;
+  }): Promise<SnoozedInboxIssue[]> {
+    const raw = await this.fetch<unknown>("/api/inbox/snoozed", {
+      signal: opts?.signal,
+    });
+    return parseWithFallback(
+      raw,
+      SnoozedInboxListSchema,
+      EMPTY_SNOOZED_INBOX,
+      { endpoint: "listSnoozedInbox" },
+    );
+  }
+
+  /** Snooze the item's issue until `until`, an ISO time. */
+  async snoozeInbox(
+    id: string,
+    until: string,
+  ): Promise<{ issue_id: string; snoozed_until: string | null }> {
+    const raw = await this.fetch<unknown>(`/api/inbox/${id}/snooze`, {
+      method: "POST",
+      body: JSON.stringify({ until }),
+    });
+    return parseWithFallback(raw, SnoozeInboxResponseSchema, { issue_id: "", snoozed_until: null }, {
+      endpoint: "snoozeInbox",
+    });
+  }
+
+  /**
+   * End the snooze on the item's issue.
+   *
+   * `read` restores the notification as read: undoing a snooze puts back the
+   * state it had, and calling this without it would mark as unread something
+   * the user had already read.
+   */
+  async unsnoozeInbox(
+    id: string,
+    options: { read?: boolean } = {},
+  ): Promise<{ issue_id: string }> {
+    const raw = await this.fetch<unknown>(`/api/inbox/${id}/unsnooze`, {
+      method: "POST",
+      body: JSON.stringify({ read: options.read ?? false }),
+    });
+    return parseWithFallback(raw, UnsnoozeInboxResponseSchema, { issue_id: "" }, {
+      endpoint: "unsnoozeInbox",
+    });
   }
 
   // Cross-workspace unread summary — account-level, not workspace-scoped:

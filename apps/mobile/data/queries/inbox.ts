@@ -65,6 +65,15 @@ export const inboxKeys = {
   archivedFacets: (wsId: string | null) =>
     [...inboxKeys.all(wsId), "archived-facets"] as const,
   /**
+   * The viewer's snoozed issues. A child of `all` — not of `archived` — since
+   * it is its own list with its own endpoint, and it changes on the same
+   * writes the rest of the inbox does: every snooze/unsnooze invalidates
+   * `all`, which reaches this by prefix, so the tab and the main list cannot
+   * disagree about what is snoozed.
+   */
+  snoozed: (wsId: string | null) =>
+    [...inboxKeys.all(wsId), "snoozed"] as const,
+  /**
    * Account-level (NOT workspace-scoped): one shared cache entry holding
    * unread counts for every workspace the user belongs to. Same key web uses
    * (`["inbox", "unread-summary"]`). A workspace-scoped key here would
@@ -78,6 +87,21 @@ export const inboxListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: inboxKeys.list(wsId),
     queryFn: ({ signal }) => api.listInbox({ signal }),
+    enabled: !!wsId,
+  });
+
+/**
+ * The viewer's snoozed issues, soonest back first (MUL-9333).
+ *
+ * `enabled` is left off deliberately, as with the unread summary: the inbox
+ * screen gates it on its view, and the wake timer below mounts wherever the
+ * badge does. A default gate here would give the two callers different
+ * answers about when the list is worth a request.
+ */
+export const snoozedInboxOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: inboxKeys.snoozed(wsId),
+    queryFn: ({ signal }) => api.listSnoozedInbox({ signal }),
     enabled: !!wsId,
   });
 

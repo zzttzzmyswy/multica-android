@@ -56,8 +56,14 @@ describe("main inbox filter wiring", () => {
     // The acceptance criterion is that the list really narrows. A screen that
     // renders a filter trigger without a `filterInboxItems` call over its own
     // data source would show a badge and change nothing.
+    //
+    // Since iteration 300 the predicate runs over `data.filter(isInboxRowListed)`
+    // rather than over `data` directly: snoozed rows are marked in the cache,
+    // not removed from it, so they have to be dropped before the list is drawn
+    // (MYS-3138). The guarantee below is unchanged — the MAIN list is the one
+    // being filtered, and its result is what gets rendered.
     expect(screen).toMatch(
-      /const visibleData = useMemo\(\s*\(\) =>\s*filterInboxItems\(data, mainFilters, filterContext\),/,
+      /const visibleData = useMemo\(\s*\(\) =>\s*filterInboxItems\(\s*data\.filter\(\(item\) => isInboxRowListed\(item\)\),\s*mainFilters,\s*filterContext,\s*\),/,
     );
     expect(main).toMatch(/data=\{visibleData\}/);
   });

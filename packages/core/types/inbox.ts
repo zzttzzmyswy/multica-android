@@ -74,6 +74,41 @@ export interface InboxItem {
   archived: boolean;
   created_at: string;
   details: Record<string, string> | null;
+  /**
+   * When the issue comes back from a snooze (MUL-9333).
+   *
+   * A listed row only carries a time that has PASSED — the server leaves a
+   * snoozed issue out of the list until then. The client still has to drop it
+   * itself: the cache holds the row it fetched before the snooze, and that
+   * copy would otherwise sit in the list until the next refetch.
+   *
+   * Optional rather than required: a server that predates snooze omits the
+   * key, and "absent" has to read as "not snoozed" rather than as a date.
+   */
+  snoozed_until?: string | null;
+  /** When that snooze began. */
+  snoozed_at?: string | null;
+}
+
+/**
+ * One snoozed issue in the viewer's inbox (`GET /api/inbox/snoozed`).
+ *
+ * `item_id` is the issue's newest notification — the id both snooze endpoints
+ * take. It is NOT `issue_id`: the endpoints act on a notification, and the
+ * server resolves the issue from it.
+ */
+export interface SnoozedInboxIssue {
+  issue_id: string;
+  /** The issue's identifier (MUL-123); older servers omit it. */
+  issue_identifier?: string | null;
+  /** The issue's title and status; older servers omit them, leaving the row to fetch the issue. */
+  issue_title?: string | null;
+  issue_status?: IssueStatus | null;
+  item_id: string;
+  snoozed_until: string;
+  snoozed_at: string;
+  /** Notifications that arrived on the issue while it was snoozed. */
+  updates: number;
 }
 
 /**

@@ -8,7 +8,7 @@ import {
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { InboxItem } from "@multica/core/types";
+import type { InboxItem, SnoozedInboxIssue } from "@multica/core/types";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,11 @@ import { Header } from "@/components/ui/header";
 import { IconButton } from "@/components/ui/icon-button";
 import { HeaderActions } from "@/components/ui/app-header-actions";
 import { SwipeableInboxRow } from "@/components/inbox/swipeable-inbox-row";
+import { showSnoozeMenu } from "@/components/inbox/inbox-snooze-menu";
+import { InboxSnoozeTimeSheet } from "@/components/inbox/inbox-snooze-time-sheet";
+import { InboxSnoozedList } from "@/components/inbox/inbox-snoozed-list";
+import { isInboxRowListed } from "@multica/core/inbox/snooze";
+import { useInboxSnoozeWake } from "@/lib/use-inbox-snooze-wake";
 import { InboxArchiveFilterSheet } from "@/components/inbox/inbox-archive-filter-sheet";
 import { InboxArchiveListFooter } from "@/components/inbox/inbox-archive-list-footer";
 import {
@@ -24,6 +29,7 @@ import {
   archivedInboxListOptions,
   archivedInboxPagesOptions,
   inboxListOptions,
+  snoozedInboxOptions,
 } from "@/data/queries/inbox";
 import {
   useArchiveAllInbox,
@@ -33,6 +39,8 @@ import {
   useMarkAllInboxRead,
   useMarkInboxRead,
   useMarkInboxUnread,
+  useSnoozeInbox,
+  useUnsnoozeInbox,
   useUnarchiveInbox,
 } from "@/data/mutations/inbox";
 import { useIssueActivityIssueIds as useActivityIssueIds } from "@/data/queries/agent-task-snapshot";
@@ -68,6 +76,7 @@ import {
   useInboxFilters,
 } from "@/lib/inbox-filters";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import { cn } from "@/lib/utils";
 
 // Both inbox lists (main + archived) share one row-separator shape: a hairline
 // under each row aligned to the avatar gutter (avatar starts at px-4 → 36pt →
@@ -82,7 +91,7 @@ export default function Inbox() {
   const palette = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery(
     inboxListOptions(wsId),
   );
@@ -152,10 +161,31 @@ export default function Inbox() {
   // notifications in favour of its newest, and filtering first would let a
   // row that dedup was about to discard decide whether the surviving row
   // matches.
+  //
+  // `isInboxRowListed` runs FIRST and for a different reason (MUL-9333): it
+  // drops archived rows and rows whose snooze is still ahead. The server stops
+  // sending snoozed issues, but the cache still holds the copy fetched before
+  // the snooze, and the optimistic write marks that copy rather than removing
+  // it — without this filter the row a user just snoozed stays on screen until
+  // the next refetch.
   const visibleData = useMemo(
-    () => filterInboxItems(data, mainFilters, filterContext),
+    () =>
+      filterInboxItems(
+        data.filter((item) => isInboxRowListed(item)),
+        mainFilters,
+        filterContext,
+      ),
     [data, mainFilters, filterContext],
   );
+
+  // The snoozed list and its wake timer (MUL-9333). The query is mounted for
+  // the whole screen, not just the Snoozed tab: the MAIN list has to hide and
+  // later regain those rows whether or not the user ever opens the tab, and
+  // `useInboxSnoozeWake` refreshes both lists when the earliest snooze runs
+  // out. Nothing on the server announces that, so the client has to watch.
+  const { data: snoozedRows } = useQuery(snoozedInboxOptions(wsId));
+  useInboxSnoozeWake(wsId);
+
   // The idle dimension is ON but the snapshot has not answered yet. This is
   // neither "everyone is idle" nor "nothing matches": filtering now would
   // empty the list over a question still in flight, and pretending it answered
@@ -184,8 +214,17 @@ export default function Inbox() {
   // chat archive precedent (web keeps it in ?view=, a shared-link concern
   // this app doesn't have). `filtersOpen` is declared alongside it because the
   // facets query below is gated on it.
-  const [view, setView] = useState<"inbox" | "archived">("inbox");
+  //
+  // `snoozed` is web's third tab (`inbox-view.ts`'s `InboxTab`). Mobile had
+  // only two, so a notification's only exits were "read" and "archive".
+  const [view, setView] = useState<"inbox" | "snoozed" | "archived">("inbox");
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // The notification a custom-time snooze belongs to (MUL-9333). Just the id:
+  // the Snoozed view has no read-state to restore (an entry there is by
+  // definition out of the list), and the main view's undo path does not go
+  // through this sheet.
+  const [snoozeTarget, setSnoozeTarget] = useState<string | null>(null);
+  const [snoozeTimeOpen, setSnoozeTimeOpen] = useState(false);
 
   // Gated on the view, matching web (`enabled: isArchivedView`): these are the
   // archive's rows, and fetching a page of them while the user reads the main
@@ -343,6 +382,8 @@ export default function Inbox() {
   const markUnread = useMarkInboxUnread();
   const archive = useArchiveInbox();
   const unarchive = useUnarchiveInbox();
+  const snooze = useSnoozeInbox();
+  const unsnooze = useUnsnoozeInbox();
   const markAllRead = useMarkAllInboxRead();
   const archiveAll = useArchiveAllInbox();
   const archiveAllRead = useArchiveAllReadInbox();
@@ -415,10 +456,15 @@ export default function Inbox() {
   // Long-press row menu — mirrors web's row context menu
   // (packages/views/inbox/components/inbox-item-actions.tsx):
   //   - main view: read-toggle (mark unread when read, mark read when not) +
-  //     archive;
+  //     snooze + archive;
   //   - archived view: unarchive only. No read toggle there — archived rows
   //     are out of the unread count, and a toggle would report success and
   //     change nothing on screen.
+  //
+  // Snooze (MUL-9333) is offered from the main view only. A snoozed row is by
+  // definition not archived and not in the main list, so there is nothing to
+  // snooze from the archive, and a row inside the Snoozed view is already
+  // snoozed — its menu offers the two ways back instead (see `onSnooze`).
   const onLongPressItem = (item: InboxItem) => {
     if (view === "archived") {
       ActionSheet.showActionSheetWithOptions(
@@ -438,6 +484,7 @@ export default function Inbox() {
         options: [
           t("common.cancel"),
           item.read ? t("inbox.menu.markUnread") : t("inbox.menu.markRead"),
+          t("inbox.snooze.action"),
           t("common.archive"),
         ],
         cancelButtonIndex: 0,
@@ -448,10 +495,58 @@ export default function Inbox() {
           if (item.read) markUnread.mutate(item.id);
           else markRead.mutate(item.id);
         } else if (i === 2) {
+          // The remembered `read` is captured HERE, before the snooze runs:
+          // undoing it later restores the state the row had when it went
+          // quiet, and reading it afterwards would see the snoozed copy.
+          showSnoozeMenu({
+            snoozed: false,
+            t,
+            locale,
+            handlers: {
+              onSnooze: (until) => {
+                snooze.mutate({ id: item.id, until });
+              },
+              onUnsnooze: () => undefined,
+              onPickTime: () => {
+                setSnoozeTarget(item.id);
+                setSnoozeTimeOpen(true);
+              },
+            },
+          });
+        } else if (i === 3) {
           archive.mutate(item.id);
         }
       },
     );
+  };
+
+  // A row in the Snoozed view: tapping opens the issue, long-pressing offers
+  // the two ways back (MUL-9333). Both act on `item_id` — the issue's newest
+  // notification — because that is the id both endpoints take; `issue_id` is
+  // only the cache and list key.
+  const onPressSnoozedRow = (row: SnoozedInboxIssue) => {
+    router.push({
+      pathname: "/[workspace]/issue/[id]",
+      params: { workspace: wsSlug, id: row.issue_id },
+    });
+  };
+
+  const onLongPressSnoozedRow = (row: SnoozedInboxIssue) => {
+    showSnoozeMenu({
+      snoozed: true,
+      t,
+      locale,
+      handlers: {
+        onSnooze: () => undefined,
+        onUnsnooze: () => unsnooze.mutate({ id: row.item_id }),
+        onPickTime: () => {
+          // Moving the time is a snooze to a new one; the issue stays out of
+          // the list either way, so no read state is involved.
+          setSnoozeTarget(row.item_id);
+          setSnoozeTimeOpen(true);
+        },
+      },
+    });
   };
 
   // Trailing batch menu — mirrors web's dropdown
@@ -532,6 +627,49 @@ export default function Inbox() {
         />
       </Pressable>
     ) : null;
+
+  // Snoozed sub-view: back row, then the entries soonest-back first. Same
+  // shape as the archived sub-view.
+  if (view === "snoozed") {
+    return (
+      <View className="flex-1 bg-background">
+        <Header title={t("inbox.title")} right={<HeaderActions />} />
+        <View className="flex-row items-center gap-2 px-4 pt-4 pb-3">
+          <Pressable
+            onPress={() => setView("inbox")}
+            hitSlop={12}
+            className="p-0.5"
+            accessibilityLabel={t("common.back")}
+          >
+            <Ionicons
+              name="chevron-back"
+              size={22}
+              className="text-foreground"
+            />
+          </Pressable>
+          <Text className="flex-1 text-title-sm font-semibold text-foreground">
+            {t("inbox.snooze.viewTitle")}
+          </Text>
+          <Text className="text-body text-muted-foreground tabular-nums">
+            {snoozedRows?.length ?? 0}
+          </Text>
+        </View>
+        <InboxSnoozedList
+          rows={snoozedRows ?? []}
+          onPressRow={onPressSnoozedRow}
+          onLongPressRow={onLongPressSnoozedRow}
+        />
+        <InboxSnoozeTimeSheet
+          visible={snoozeTimeOpen}
+          onClose={() => setSnoozeTimeOpen(false)}
+          onPick={(until) => {
+            if (snoozeTarget) snooze.mutate({ id: snoozeTarget, until });
+            setSnoozeTimeOpen(false);
+          }}
+        />
+      </View>
+    );
+  }
 
   // Archived sub-view: back row (arrow + title + count), a filter control,
   // then the paged rows. Swipe action is Restore; the header's batch menu is
@@ -696,6 +834,64 @@ export default function Inbox() {
     );
   }
 
+  // The three lists as tabs, mirroring web's `InboxTabs`
+  // (`inbox-tabs.tsx`: inbox / snoozed / archived). Web puts them in the page
+  // header; mobile had the archive behind a footer row under the last
+  // notification, which on a deployment with ~2000 notifications means
+  // scrolling past all of them to reach it — and would have buried the new
+  // Snoozed view the same way. A tab row under the header is always one tap
+  // away and shows both counts.
+  const snoozedCount = snoozedRows?.length ?? 0;
+  const tab = (id: "inbox" | "snoozed" | "archived", label: string, count?: number) => {
+    const active = view === id;
+    return (
+      <Pressable
+        key={id}
+        onPress={() => setView(id)}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: active }}
+        accessibilityLabel={count ? `${label} ${count}` : label}
+        className={cn(
+          "h-8 flex-row items-center gap-1.5 rounded-full px-3",
+          active ? "bg-secondary" : "active:bg-secondary/60",
+        )}
+      >
+        <Text
+          className={cn(
+            "text-label",
+            active ? "font-semibold text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {label}
+        </Text>
+        {count ? (
+          <Text
+            className={cn(
+              "text-caption tabular-nums",
+              active ? "text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {count}
+          </Text>
+        ) : null}
+      </Pressable>
+    );
+  };
+  const inboxTabs = (
+    <View
+      className="flex-row items-center gap-1 px-3 pb-2"
+      accessibilityRole="tablist"
+    >
+      {tab("inbox", t("inbox.title"))}
+      {tab("snoozed", t("inbox.snooze.viewTitle"), snoozedCount)}
+      {tab(
+        "archived",
+        t("inbox.archivedTitle"),
+        countUnavailable ? undefined : archivedTotal,
+      )}
+    </View>
+  );
+
   return (
     <View className="flex-1 bg-background">
       <Header
@@ -746,6 +942,7 @@ export default function Inbox() {
           </>
         }
       />
+      {inboxTabs}
       <InboxArchiveFilterSheet
         visible={filtersOpen}
         onClose={() => setFiltersOpen(false)}
@@ -836,6 +1033,14 @@ export default function Inbox() {
           onRefresh={refetch}
         />
       )}
+      <InboxSnoozeTimeSheet
+        visible={snoozeTimeOpen}
+        onClose={() => setSnoozeTimeOpen(false)}
+        onPick={(until) => {
+          if (snoozeTarget) snooze.mutate({ id: snoozeTarget, until });
+          setSnoozeTimeOpen(false);
+        }}
+      />
     </View>
   );
 }

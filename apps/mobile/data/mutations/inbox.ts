@@ -26,7 +26,7 @@
  *     Just invalidate on settle. Matches web.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { InboxItem } from "@multica/core/types";
+import type { InboxItem, SnoozedInboxIssue } from "@multica/core/types";
 import { api } from "@/data/api";
 import { inboxKeys } from "@/data/queries/inbox";
 import { invalidateInboxSummary } from "@/data/realtime/inbox-ws-updaters";
@@ -34,8 +34,10 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   acquireInboxWrite,
   patchInboxFields,
+  patchInboxSnooze,
   resolveInboxIssue,
   rollbackInboxFields,
+  rollbackInboxSnooze,
 } from "./inbox-optimistic";
 import {
   WRITE_FAILURE_TITLE_KEY,
@@ -351,4 +353,183 @@ export function useArchiveCompletedInbox() {
       qc.invalidateQueries({ queryKey: inboxKeys.list(wsId) });
     },
   });
+}
+
+/**
+ * Snooze an issue out of the inbox until `until` (MUL-9333).
+ *
+ * The whole issue group goes quiet server-side, so the patch touches every row
+ * sharing the tapped row's `issue_id` — same reasoning as `useArchiveInbox`.
+ * The rows are not removed: they are marked, and the list's filter
+ * (`isInboxRowListed`) hides them. That distinction is what makes the rollback
+ * a plain value restore instead of a re-insert at a guessed list position.
+ */
+export function useSnoozeInbox() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { ...pendingFeedback, [WRITE_FAILURE_TITLE_KEY]: "inbox.snooze.failed" },
+    mutationFn: ({ id, until }: { id: string; until: Date }) =>
+      api.snoozeInbox(id, until.toISOString()),
+    onMutate: async ({ id, until }) => {
+      const issueId = resolveInboxIssue(qc, wsId, id);
+      const release = acquireInboxWrite(qc, wsId, [
+        `snooze:${issueId ? `issue:${issueId}` : `item:${id}`}`,
+      ]);
+      try {
+        await qc.cancelQueries({ queryKey: inboxKeys.all(wsId) });
+        const keys = [inboxKeys.list(wsId)];
+        const undo = patchInboxSnooze(qc, keys, until.toISOString(),
+          (item) => item.id === id || (!!issueId && item.issue_id === issueId));
+        // The Snoozed tab gains or moves its entry in the same tick, as web
+        // does. Without this the row disappears from the main list and does
+        // not appear under "Snoozed" until the refetch lands — the user sees
+        // it vanish, then reappear somewhere else a moment later.
+        const undoList = issueId
+          ? patchSnoozedListUpsert(qc, wsId, {
+            issue_id: issueId,
+            item_id: id,
+            snoozed_until: until.toISOString(),
+            snoozed_at: new Date().toISOString(),
+          })
+          : null;
+        return { undo, undoList, release };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    onError: (_err, _vars, ctx) => {
+      rollbackInboxSnooze(qc, ctx?.undo);
+      rollbackSnoozedList(qc, wsId, ctx?.undoList ?? null);
+      ctx?.release();
+    },
+    onSettled: async (_data, _error, _vars, ctx) => {
+      // The snoozed list gained an entry and the summary's unread count may
+      // have moved; the prefix invalidation reaches both.
+      await qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) }).catch(() => undefined);
+      invalidateInboxSummary(qc);
+      ctx?.release();
+    },
+  });
+}
+
+/**
+ * Bring a snoozed issue back before its time.
+ *
+ * `read` restores the state the notification had before it was snoozed.
+ * Passing the wrong one turns an already-read notification unread and puts a
+ * dot back on it, so the caller passes what it captured BEFORE snoozing.
+ */
+export function useUnsnoozeInbox() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { ...pendingFeedback, [WRITE_FAILURE_TITLE_KEY]: "inbox.snooze.unsnoozeFailed" },
+    mutationFn: ({ id, read }: { id: string; read?: boolean }) =>
+      api.unsnoozeInbox(id, { read }),
+    onMutate: async ({ id }) => {
+      // An issue can be snoozed without its notification being in the MAIN
+      // list cache at all (the server stopped sending it), so the lookup falls
+      // back to the Snoozed list's own `item_id` — that is the only place the
+      // pairing survives once the row is out of the list.
+      const issueId =
+        resolveInboxIssue(qc, wsId, id) ?? resolveSnoozedIssue(qc, wsId, id);
+      const release = acquireInboxWrite(qc, wsId, [
+        `snooze:${issueId ? `issue:${issueId}` : `item:${id}`}`,
+      ]);
+      try {
+        await qc.cancelQueries({ queryKey: inboxKeys.all(wsId) });
+        const keys = [inboxKeys.list(wsId)];
+        // Clearing the time is what brings the row back into the list.
+        const undo = patchInboxSnooze(qc, keys, null,
+          (item) => item.id === id || (!!issueId && item.issue_id === issueId));
+        // And the entry leaves the Snoozed tab in the same tick, as web does.
+        const undoList = issueId
+          ? patchSnoozedListRemove(qc, wsId, issueId)
+          : null;
+        return { undo, undoList, release };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    onError: (_err, _vars, ctx) => {
+      rollbackInboxSnooze(qc, ctx?.undo);
+      rollbackSnoozedList(qc, wsId, ctx?.undoList ?? null);
+      ctx?.release();
+    },
+    onSettled: async (_data, _error, _vars, ctx) => {
+      await qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) }).catch(() => undefined);
+      invalidateInboxSummary(qc);
+      ctx?.release();
+    },
+  });
+}
+
+/**
+ * Optimistic upsert into the Snoozed list (MUL-9333).
+ *
+ * Sorted on write, because the list is ordered by when each issue comes back
+ * and the new entry can land anywhere in it. `updates` stays 0: nothing has
+ * arrived on the issue since the snooze started — that number is the server's
+ * to raise.
+ *
+ * Returns null when there is no cached list to patch, so the caller can skip
+ * the matching rollback rather than inventing an empty list.
+ */
+function patchSnoozedListUpsert(
+  qc: Parameters<typeof resolveInboxIssue>[0],
+  wsId: string | null,
+  entry: Pick<SnoozedInboxIssue, "issue_id" | "item_id" | "snoozed_until" | "snoozed_at">,
+): SnoozedInboxIssue[] | null {
+  const previous = qc.getQueryData<SnoozedInboxIssue[]>(inboxKeys.snoozed(wsId));
+  if (!Array.isArray(previous)) return null;
+  qc.setQueryData<SnoozedInboxIssue[]>(inboxKeys.snoozed(wsId), () => {
+    const existing = previous.find((row) => row.issue_id === entry.issue_id);
+    const merged: SnoozedInboxIssue = existing
+      ? { ...existing, ...entry }
+      : { ...entry, updates: 0 };
+    return [...previous.filter((row) => row.issue_id !== entry.issue_id), merged].sort(
+      (a, b) => new Date(a.snoozed_until).getTime() - new Date(b.snoozed_until).getTime(),
+    );
+  });
+  return previous;
+}
+
+function rollbackSnoozedList(
+  qc: Parameters<typeof resolveInboxIssue>[0],
+  wsId: string | null,
+  previous: SnoozedInboxIssue[] | null,
+) {
+  if (previous === null) return;
+  qc.setQueryData<SnoozedInboxIssue[]>(inboxKeys.snoozed(wsId), previous);
+}
+
+/** The issue an unsnooze targets, resolved from the Snoozed list by `item_id`. */
+function resolveSnoozedIssue(
+  qc: Parameters<typeof resolveInboxIssue>[0],
+  wsId: string | null,
+  id: string,
+): string | null {
+  const rows = qc.getQueryData<SnoozedInboxIssue[]>(inboxKeys.snoozed(wsId));
+  if (!Array.isArray(rows)) return null;
+  return rows.find((row) => row.item_id === id)?.issue_id ?? null;
+}
+
+/** Take one issue out of the Snoozed list, returning what was there before. */
+function patchSnoozedListRemove(
+  qc: Parameters<typeof resolveInboxIssue>[0],
+  wsId: string | null,
+  issueId: string,
+): SnoozedInboxIssue[] | null {
+  const previous = qc.getQueryData<SnoozedInboxIssue[]>(inboxKeys.snoozed(wsId));
+  if (!Array.isArray(previous)) return null;
+  qc.setQueryData<SnoozedInboxIssue[]>(
+    inboxKeys.snoozed(wsId),
+    previous.filter((row) => row.issue_id !== issueId),
+  );
+  return previous;
 }
