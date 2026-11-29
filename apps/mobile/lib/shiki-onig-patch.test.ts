@@ -55,10 +55,18 @@ describe("shiki engine onig linker patch", () => {
   it("the installed package carries the fix", () => {
     // CMake reads node_modules; a patch registered after the last install
     // would leave the build broken while every other assertion passed.
+    //
+    // Resolved through the HOISTED link (`node_modules/<pkg>`), which is the
+    // path Gradle and CMake actually open, rather than a hardcoded
+    // `node_modules/.pnpm/<name>_<peer-hash>` directory. That directory name
+    // encodes the full peer-resolution hash and is pnpm's own bookkeeping: a
+    // fresh install under a different pnpm version produced ONLY the
+    // `_patch_hash=…` variant, and this assertion then failed with ENOENT
+    // while the installed file was in fact patched. Reading the hoisted link
+    // asks the question the comment above means — "does the copy the build
+    // will read carry the fix" — and survives a re-resolution.
     const installed = path.join(
       REPO_ROOT,
-      "node_modules/.pnpm",
-      "react-native-shiki-engine@0.3.10_react-native@0.83.6_@babel+core@7.29.0_@types+react@19.2.14_react@19.2.0__react@19.2.0",
       "node_modules/react-native-shiki-engine/android/CMakeLists.txt",
     );
     const src = readFileSync(installed, "utf8");

@@ -20,18 +20,23 @@ import type {
   CreateProjectResourceRequest,
   Project,
   ProjectResource,
+  ProjectSubscription,
   UpdateProjectRequest,
   UpdateProjectResourceRequest,
 } from "@multica/core/types";
 import { api } from "@/data/api";
 import { projectKeys } from "@/data/queries/projects";
+import { issueKeys } from "@/data/queries/issue-keys";
 import {
   applyArchiveState,
   applyArchiveStateToList,
   type ArchiveState,
 } from "@/data/project-archive-cache";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { WRITE_FAILURE_TITLE_KEY } from "@/lib/write-failure";
+import {
+  WRITE_FAILURE_HANDLED_KEY,
+  WRITE_FAILURE_TITLE_KEY,
+} from "@/lib/write-failure";
 
 export function useCreateProject() {
   const qc = useQueryClient();
@@ -349,6 +354,97 @@ export function useUpdateProjectResource(projectId: string) {
             ? old.map((r) => (r.id === resource.id ? resource : r))
             : [resource],
       );
+    },
+  });
+}
+
+/**
+ * Subscribe to / unsubscribe from a project (iteration 303).
+ *
+ * Mirrors web's `useSetProjectSubscription`
+ * (`packages/core/projects/mutations.ts:168-181`) in what it writes, with the
+ * two mobile-side adaptations this app already makes:
+ *
+ *   - **Optimistic patch + rollback.** Web waits for the response and then
+ *     seeds the cache. The phone is often on cellular, so the menu entry would
+ *     visibly flip only after a round trip; the patch lands first and the
+ *     server's answer (or a rollback) settles it. Same pattern as every other
+ *     mutation in this file.
+ *   - **The caller's `onError` reports.** Web toasts; this app's alert channel
+ *     is driven from `MutationCache`, so the hook claims the failure with
+ *     `WRITE_FAILURE_HANDLED_KEY` and the caller raises the alert. Without the
+ *     claim both would fire and the user would see the same failure twice.
+ *
+ * ## Why the variables carry the desired state, not a toggle
+ *
+ * `{ projectId, subscribed }` — the END state. `PUT` and `DELETE` are
+ * idempotent setters, so expressing the target makes a double tap harmless and
+ * a stale read survivable. Passing "flip it" would make the request depend on
+ * what the client believed a moment ago, which is the guess
+ * `lib/project-subscription-known.ts` exists to forbid.
+ *
+ * ## Why the issue subscriber caches are invalidated
+ *
+ * A project subscription is not a private matter between the member and the
+ * project page: `ListProjectSubscribersForIssue` folds project subscribers into
+ * every issue's effective subscriber list
+ * (`server/internal/handler/subscriber.go:61-100`, and each row carries
+ * `project_covered`). Subscribing to a project therefore adds the member to
+ * every issue's list, and unsubscribing removes them — including from issue
+ * pages already open. Web does the same
+ * (`mutations.ts:178-179`, `issueKeys.subscribersAll()`), and skipping it would
+ * leave the phone's issue subscribe button reading "Subscribe" for someone who
+ * now follows the whole project.
+ */
+export function useSetProjectSubscription() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationKey: ["setProjectSubscription", wsId] as const,
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "project.subscriptionFailed",
+      // This hook reports nothing itself; the caller's `onError` raises the
+      // alert with the server's own message. See the module doc above.
+      [WRITE_FAILURE_HANDLED_KEY]: true,
+    },
+    mutationFn: ({
+      projectId,
+      subscribed,
+    }: {
+      projectId: string;
+      subscribed: boolean;
+    }) => api.setProjectSubscription(projectId, subscribed),
+    onMutate: async ({ projectId, subscribed }) => {
+      const key = projectKeys.subscription(wsId, projectId);
+      await qc.cancelQueries({ queryKey: key });
+      const prev = qc.getQueryData<ProjectSubscription>(key);
+      qc.setQueryData<ProjectSubscription>(key, { subscribed });
+      return { prev, key };
+    },
+    onError: (_err, _vars, ctx) => {
+      // Restore only when there WAS a readable value. Writing the old
+      // `undefined` back would turn "we never knew" into a cache entry the
+      // screen could then mistake for an answer.
+      if (ctx?.prev !== undefined) qc.setQueryData(ctx.key, ctx.prev);
+      else if (ctx?.key) qc.removeQueries({ queryKey: ctx.key, exact: true });
+    },
+    onSuccess: (res, { projectId }) => {
+      // The server is authoritative for the resulting state.
+      qc.setQueryData<ProjectSubscription>(
+        projectKeys.subscription(wsId, projectId),
+        res,
+      );
+    },
+    onSettled: (_data, _err, { projectId }) => {
+      // A project subscription adds/removes the member from EVERY issue's
+      // subscriber list in the project — see the module doc.
+      void qc.invalidateQueries({ queryKey: issueKeys.subscribersAll(wsId) });
+      // Cheap insurance against a concurrent writer: the read is one row and
+      // the detail screen is the only consumer.
+      void qc.invalidateQueries({
+        queryKey: projectKeys.subscription(wsId, projectId),
+      });
     },
   });
 }

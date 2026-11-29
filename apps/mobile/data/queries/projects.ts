@@ -39,7 +39,37 @@ export const projectKeys = {
   // workspace's, and the two are fetched from different endpoints.
   members: (wsId: string | null, id: string) =>
     [...projectKeys.all(wsId), "detail", id, "members"] as const,
+  // The signed-in member's subscription to this project (iteration 303).
+  // Under the detail prefix on purpose: leaving the project forgets it.
+  subscription: (wsId: string | null, id: string) =>
+    [...projectKeys.all(wsId), "detail", id, "subscription"] as const,
 };
+
+/**
+ * `GET /api/projects/{id}/subscription` (iteration 303).
+ *
+ * `enabled: !!project` mirrors web (`project-detail.tsx:283-286`): asking about
+ * a project the screen has not loaded yet is a request whose answer the caller
+ * would throw away.
+ *
+ * `retry: false` is a deliberate divergence from this app's default of one
+ * retry. The endpoint answers 403 for an agent actor — an answer that will not
+ * change on a second attempt — and the query's failure is rendered as "we
+ * don't know your subscription", which is already the honest state. A retry
+ * would only delay that by the fetch timeout. Transient failures still get the
+ * ordinary treatment when the user pulls to refresh.
+ */
+export const projectSubscriptionOptions = (
+  wsId: string | null,
+  id: string,
+  opts?: { enabled?: boolean },
+) =>
+  queryOptions({
+    queryKey: projectKeys.subscription(wsId, id),
+    queryFn: ({ signal }) => api.getProjectSubscription(id, { signal }),
+    enabled: !!wsId && !!id && (opts?.enabled ?? true),
+    retry: false,
+  });
 
 export const projectMembersOptions = (wsId: string | null, id: string) =>
   queryOptions({
