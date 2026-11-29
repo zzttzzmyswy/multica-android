@@ -198,6 +198,7 @@ export type {
   UpdateProjectRequest,
   ListProjectsResponse,
   ArchiveProjectResponse,
+  ProjectSubscription,
   ProjectResource,
   ProjectResourceType,
   ProjectResourceRef,

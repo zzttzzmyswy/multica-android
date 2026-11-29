@@ -68,6 +68,28 @@ export interface ArchiveProjectResponse extends Project {
   paused_autopilot_ids: string[];
 }
 
+/**
+ * A project subscription — "watch every issue in this project" (iteration 303).
+ *
+ * The shape of all three endpoints (`GET` / `PUT` / `DELETE
+ * /api/projects/{id}/subscription`). All three answer the **resulting** state
+ * rather than "ok", so a caller can render the new direction without a
+ * follow-up read. `PUT` and `DELETE` are idempotent setters, not a toggle:
+ * sending the same verb twice is harmless, which is what makes it safe to
+ * express the DESIRED state instead of "the opposite of what I last read".
+ *
+ * Subscriptions belong to MEMBERS. The server rejects an agent actor with 403
+ * (`project_subscriber.go` `loadProjectForSubscription`: "an agent already
+ * hears about its issues through assignment and mentions"). This client cannot
+ * currently act as an agent — its only credential is the `POST
+ * /auth/verify-code` JWT, and the middleware strips the `X-Agent-ID` /
+ * `X-Task-ID` pair from every non-`mat_` token — but the endpoints are still
+ * agent-hostile, so the API layer must never assume success.
+ */
+export interface ProjectSubscription {
+  subscribed: boolean;
+}
+
 export interface CreateProjectRequest {
   title: string;
   description?: string;

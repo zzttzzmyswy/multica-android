@@ -119,6 +119,7 @@ import type {
   ListProjectResourcesResponse,
   ListProjectsResponse,
   ArchiveProjectResponse,
+  ProjectSubscription,
   ListPropertiesResponse,
   ListIssueStatusesResponse,
   ListIssueWorkflowsResponse,
@@ -429,6 +430,8 @@ import {
   PendingChatTasksSchema,
   ProjectSchema,
   ArchiveProjectResponseSchema,
+  ProjectSubscriptionSchema,
+  EMPTY_PROJECT_SUBSCRIPTION,
   AssigneeFrequencyListSchema,
   EMPTY_ASSIGNEE_FREQUENCY_LIST,
   RuntimeListSchema,
@@ -5256,6 +5259,78 @@ class ApiClient {
     return parseWithFallback(raw, ProjectSchema, EMPTY_PROJECT, {
       endpoint: "POST /api/projects/:id/restore",
     });
+  }
+
+  // --- Project subscription (iteration 303) ---
+  //
+  // "Watch every issue in this project." Three endpoints, one shape; all three
+  // answer the RESULTING state (`{subscribed}`), never "ok", so a caller can
+  // render the new direction without a follow-up read.
+  //
+  // PUT vs DELETE are idempotent SETTERS, not two halves of a toggle
+  // (`server/internal/handler/project_subscriber.go:57-90`). The caller picks
+  // the verb from the state it WANTS; deriving it from "the opposite of what I
+  // last read" would send a PUT for someone already subscribed whenever the
+  // read was stale — harmless server-side, but the UI would then be showing a
+  // confirmation for a change that never happened.
+  //
+  // THE READS DEGRADE, THE WRITES DO NOT. A read whose body cannot be parsed
+  // returns the `false` fallback so the page still renders; the caller must
+  // treat that as UNKNOWN rather than "not subscribed" (see
+  // `lib/project-subscription-known.ts` — rendering it as unsubscribed invites
+  // a pointless PUT). A write whose body cannot be parsed throws instead:
+  // reporting "subscribed" when the server refused would be a lie the user acts
+  // on.
+  async getProjectSubscription(
+    id: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProjectSubscription> {
+    return this.fetchValidated(
+      `/api/projects/${id}/subscription`,
+      ProjectSubscriptionSchema,
+      EMPTY_PROJECT_SUBSCRIPTION,
+      { ...opts, endpoint: "GET /api/projects/:id/subscription" },
+    );
+  }
+
+  /**
+   * Set the subscription to `subscribed` — `PUT` when true, `DELETE` when
+   * false. The verb carries the desired END STATE, which is what makes a
+   * retry safe and a concurrent writer harmless.
+   */
+  async setProjectSubscription(
+    id: string,
+    subscribed: boolean,
+  ): Promise<ProjectSubscription> {
+    const method = subscribed ? "PUT" : "DELETE";
+    const endpoint = `${method} /api/projects/:id/subscription`;
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/subscription`, {
+      method,
+    });
+    const parsed = ProjectSubscriptionSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.error(`[api] ← shape mismatch ${endpoint}`, {
+        issues: parsed.error.issues,
+      });
+      throw new ApiError(
+        "Project subscription response invalid",
+        0,
+        raw,
+      );
+    }
+    // The server echoes the resulting state; if it disagrees with the verb we
+    // sent, the verb did not take. Surface that instead of painting a success
+    // the user would stop watching for.
+    if (parsed.data.subscribed !== subscribed) {
+      throw new ApiError(
+        subscribed
+          ? "Project subscription was not applied"
+          : "Project unsubscription was not applied",
+        0,
+        raw,
+      );
+    }
+    return parsed.data;
   }
 
   // --- Project members (MUL-8472, private projects) ---

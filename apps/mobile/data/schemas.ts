@@ -66,6 +66,7 @@ import type {
   Project,
   ProjectMember,
   ProjectResource,
+  ProjectSubscription,
   ResourceLabelsResponse,
   RuntimeDevice,
   RuntimeProfile,
@@ -679,6 +680,26 @@ export const EMPTY_LIST_PROJECTS_RESPONSE: ListProjectsResponse = {
 export const ArchiveProjectResponseSchema = ProjectSchema.extend({
   paused_autopilot_ids: z.array(z.string()).default([]),
 }).loose();
+
+/**
+ * `GET` / `PUT` / `DELETE /api/projects/{id}/subscription` — all three answer
+ * `{ subscribed: boolean }` (iteration 303).
+ *
+ * `.default(false)` on the field and a fallback of `{ subscribed: false }` at
+ * the call sites look like the same choice, and they are not: this default only
+ * rescues a body that PARSES but omits the key, while an unparseable body takes
+ * the caller's fallback. Both mean "we could not read a subscription", which
+ * the UI must treat as UNKNOWN rather than "not subscribed" — see
+ * `project-subscription-known.ts`. The default exists so a renamed-but-present
+ * payload still yields a usable object instead of blanking the toggle.
+ */
+export const ProjectSubscriptionSchema = z
+  .object({ subscribed: z.boolean().default(false) })
+  .loose();
+
+export const EMPTY_PROJECT_SUBSCRIPTION: ProjectSubscription = {
+  subscribed: false,
+};
 
 /**
  * A project's member row (MUL-8472). Distinct from the workspace `Member`

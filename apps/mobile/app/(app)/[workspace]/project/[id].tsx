@@ -16,7 +16,9 @@
  *
  * Right-top "…" menu (ActionSheetIOS) → Edit / Delete. Delete asks for
  * confirmation via `Alert.alert` per iOS HIG (destructive actions need
- * a second tap).
+ * a second tap). The menu also carries Pin, the project subscription
+ * (iteration 303 — 「订阅全部任务」 ⇄ 「取消订阅项目」, present only once the
+ * subscription read has answered) and Archive / Restore (iteration 302).
  */
 import { useCallback } from "react";
 import { ActivityIndicator, Alert, Linking, View } from "react-native";
@@ -45,6 +47,8 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { getWebBaseUrl } from "@/data/server-config";
 import { isProjectArchived } from "@multica/core/projects/archive";
 import { useProjectArchiveActions } from "@/lib/use-project-archive";
+import { useProjectSubscriptionFlow } from "@/lib/use-project-subscription";
+import { projectSubscriptionActionKey } from "@/lib/project-subscription-known";
 import { ActionSheet } from "@/lib/action-sheet";
 import { useTranslation } from "@/lib/i18n/react";
 
@@ -79,6 +83,20 @@ export default function ProjectDetail() {
 
   const project = detail.data;
 
+  // Subscription (iteration 303). The entry follows web's placement — right
+  // after Pin, before Edit — and renders only once the read has answered: an
+  // unknown subscription must not be painted as "not subscribed", because a tap
+  // then sends a PUT for a state the member may already be in
+  // (lib/project-subscription-known.ts).
+  //
+  // `EMPTY_PROJECT` carries an empty id when the detail read failed, so the
+  // guard below also keeps this query from firing at
+  // `/api/projects//subscription`.
+  const subscription = useProjectSubscriptionFlow(
+    project && project.id ? project : null,
+  );
+  const subscriptionKey = projectSubscriptionActionKey(subscription.state);
+
   // EMPTY_PROJECT carries an empty id — parseWithFallback returned the
   // fallback because the response shape drifted. Treat as "not found".
   const projectMissing = !project || project.id === "";
@@ -103,6 +121,12 @@ export default function ProjectDetail() {
         kind: isPinned ? "unpin" : "pin",
         label: isPinned ? t("issue.unpin") : t("issue.pin"),
       },
+      // Subscribe / unsubscribe (iteration 303), in web's slot
+      // (project-detail.tsx:530-539). Absent — not disabled — until the read
+      // answers: see `projectSubscriptionActionKey`.
+      ...(subscriptionKey
+        ? [{ kind: "subscription", label: t(subscriptionKey) }]
+        : []),
       { kind: "edit", label: t("issue.editDetails") },
       // Archive / restore sits next to Edit because both are project-level
       // state, and above the destructive entry because archive is neither
@@ -132,6 +156,10 @@ export default function ProjectDetail() {
         }
         if (kind === "edit") {
           if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
+          return;
+        }
+        if (kind === "subscription") {
+          subscription.toggle();
           return;
         }
         if (kind === "archive") {
