@@ -15,6 +15,7 @@
 import { Pressable, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { Project } from "@multica/core/types";
+import { isProjectArchived } from "@multica/core/projects/archive";
 import { Text } from "@/components/ui/text";
 import { ProgressRing } from "@/components/ui/progress-ring";
 import { ProjectIcon } from "@/components/ui/project-icon";
@@ -123,6 +124,20 @@ export function ProjectRow({
               />
             ) : null}
           </View>
+          {/* Archive marker (MUL-8861, iteration 302) — web's
+              `ArchivedProjectTag`. It is a WORD, not a glyph: the archived scope
+              is the only place these rows normally appear, but a pin, a search
+              hit or the restored-then-refetched list can surface one anywhere,
+              and 「已归档」 is the one fact that changes what the row will let
+              you do (no new issues). Never inferred from `status` — a
+              `completed` project that is still live must not carry it. */}
+          {isProjectArchived(project) ? (
+            <View className="self-start rounded-md bg-secondary px-1.5 py-0.5">
+              <Text className="text-micro font-medium text-muted-foreground">
+                {t("project.archiveBadge")}
+              </Text>
+            </View>
+          ) : null}
           {/* Same in-place editors as the web card; wrap them on a phone
               so metadata never takes space from the project title. */}
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">

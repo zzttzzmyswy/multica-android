@@ -63,6 +63,37 @@ describe("writeFailureTitleKey", () => {
 });
 
 describe("writeFailureDetail", () => {
+  // The archived-project refusal (iteration 302). It is a 409, so the generic
+  // conflict line is the natural mis-read — and it would be actively harmful
+  // here: "someone else changed it, try again" invites a retry that fails
+  // identically forever. The specific line names the remedy.
+  it("names the archived-project refusal instead of the generic conflict line", () => {
+    const archived = { status: 409, body: { code: "project_archived" } };
+    const mutation = {
+      options: { meta: { [WRITE_FAILURE_CONFLICT_KEY]: "issueViews.saveConflict" } },
+    };
+    expect(writeFailureDetail(archived, mutation, (id) => `t:${id}`)).toBe(
+      "t:project.archivedWriteRefused",
+    );
+  });
+
+  it("still uses the conflict line for a 409 that is a lost-update race", () => {
+    const conflict = { status: 409, body: { code: "conflict" } };
+    const mutation = {
+      options: { meta: { [WRITE_FAILURE_CONFLICT_KEY]: "issueViews.saveConflict" } },
+    };
+    expect(writeFailureDetail(conflict, mutation, (id) => `t:${id}`)).toBe(
+      "t:issueViews.saveConflict",
+    );
+  });
+
+  it("leaves the archived refusal alone when no translator was supplied", () => {
+    // The channel always passes one; a caller that does not gets the server's
+    // own message rather than an untranslated key.
+    expect(
+      writeFailureDetail({ status: 409, body: { code: "project_archived" } }),
+    ).toBeUndefined();
+  });
   it("prefers the server's own message", () => {
     // The API writes these for users, so they beat any static line.
     expect(writeFailureDetail(new Error("权限不足"))).toBe("权限不足");

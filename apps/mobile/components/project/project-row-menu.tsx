@@ -53,6 +53,8 @@ export function ProjectRowMenu({
   canDelete,
   onTogglePin,
   onDelete,
+  onArchive,
+  onRestore,
 }: {
   project: Project;
   /** The viewer's pinned project ids, as the list already computes them. The
@@ -69,6 +71,14 @@ export function ProjectRowMenu({
   /** Ask the shared delete confirmation for this row. The menu does not own the
    *  dialog: the toolbar confirms a whole selection through the same one. */
   onDelete: (project: Project) => void;
+  /** Put this project away (MUL-8861, iteration 302). Owned by the screen: it
+   *  holds the confirm-or-go-straight-through rule and the failure alert, so
+   *  the kebab, the detail page's menu and the archived notice all behave the
+   *  same. */
+  onArchive: (project: Project) => void;
+  /** Bring an archived project back. Only offered while it IS archived — the
+   *  direction comes from `archived_at` through `projectRowActionsFor`. */
+  onRestore: (project: Project) => void;
 }) {
   const { t } = useTranslation();
   const actions = projectRowActionsFor(project, pinnedIds, pinsResolved, {
@@ -79,6 +89,8 @@ export function ProjectRowMenu({
     const labels = actions.map((action) =>
       t(PROJECT_ROW_ACTION_LABEL_KEY[action]),
     );
+    // Archive is not destructive (nothing is deleted and it is reversible);
+    // restore is not either. Only `delete` takes the red tint.
     const destructiveButtonIndex = actions.indexOf("delete");
     ActionSheet.showActionSheetWithOptions(
       {
@@ -91,10 +103,12 @@ export function ProjectRowMenu({
         const action = actions[index];
         if (!action) return;
         if (action === "delete") onDelete(project);
+        else if (action === "archive") onArchive(project);
+        else if (action === "restore") onRestore(project);
         else onTogglePin(project, action === "unpin");
       },
     );
-  }, [actions, project, t, onTogglePin, onDelete]);
+  }, [actions, project, t, onTogglePin, onDelete, onArchive, onRestore]);
 
   // No items to offer — a member whose pin list has not settled. The trigger is
   // hidden rather than opening a sheet with nothing but Cancel in it (the same

@@ -14,6 +14,7 @@ import type {
   ProjectPriority,
   ProjectStatus,
 } from "@multica/core/types";
+import { isProjectArchived } from "@multica/core/projects/archive";
 import { matchesNameOrPinyin } from "./name-search";
 
 export type ProjectSortField =
@@ -72,6 +73,22 @@ export interface ProjectListFilters {
   /** Composite "type:id" lead refs (member or agent). */
   leads: string[];
 }
+
+/**
+ * Lifecycle scope — web `projects-page.tsx:182-183` (`ProjectScope`).
+ *
+ * A SECOND axis on top of the filters above, not a substitute for them: the
+ * status filter narrows WITHIN a scope, while the scope splits the lifecycle
+ * into "still being worked on" and "closed", and puts archived projects
+ * outside both because archive is orthogonal to status (MUL-8861).
+ */
+export type ProjectScope = "all" | "active" | "closed" | "archived";
+
+/** Render order of the scope switch (web `PROJECT_SCOPES`). */
+export const PROJECT_SCOPES: ProjectScope[] = ["all", "active", "closed", "archived"];
+
+/** The statuses that count as "closed" for scope purposes. */
+const CLOSED_STATUSES: ReadonlySet<string> = new Set(["completed", "cancelled"]);
 
 export const EMPTY_PROJECT_FILTERS: ProjectListFilters = {
   statuses: [],
@@ -138,13 +155,65 @@ export function toggleInList(list: string[], value: string): string[] {
     : [...list, value];
 }
 
+/**
+ * Does this project belong to the given lifecycle scope?
+ *
+ * Mirrors web's `inScope` (`projects-page.tsx:186-195`) branch for branch, and
+ * the ORDER is load-bearing: the archived test comes first, so an archived
+ * project is answered by `archived` alone. Testing status first would list an
+ * archived `completed` project in both `closed` and `archived`.
+ *
+ * Archived projects are excluded from `all` as well — web's `all` means "the
+ * live lifecycle", and a put-away project is outside it. That is also what the
+ * server's default list already does (`include_archived` off), so the two
+ * agree on what "all" means.
+ */
+export function inProjectScope(
+  project: Pick<Project, "status" | "archived_at">,
+  scope: ProjectScope,
+): boolean {
+  if (isProjectArchived(project)) return scope === "archived";
+  if (scope === "archived") return false;
+  if (scope === "all") return true;
+  return CLOSED_STATUSES.has(project.status) === (scope === "closed");
+}
+
+/**
+ * The per-scope counts the switch badges show. `all` counts the live
+ * lifecycle (archived excluded), matching `inProjectScope` rather than the raw
+ * row count — a switch whose badge disagrees with the list it opens is worse
+ * than no badge.
+ */
+export function projectScopeCounts(
+  projects: readonly Pick<Project, "status" | "archived_at">[],
+): Record<ProjectScope, number> {
+  const counts: Record<ProjectScope, number> = {
+    all: 0,
+    active: 0,
+    closed: 0,
+    archived: 0,
+  };
+  for (const p of projects) {
+    if (isProjectArchived(p)) {
+      counts.archived += 1;
+      continue;
+    }
+    counts.all += 1;
+    if (CLOSED_STATUSES.has(p.status)) counts.closed += 1;
+    else counts.active += 1;
+  }
+  return counts;
+}
+
 export function filterProjects(
   projects: Project[],
   search: string,
   filters: ProjectListFilters,
+  scope: ProjectScope = "all",
 ): Project[] {
   const q = search.trim().toLowerCase();
   return projects.filter((p) => {
+    if (!inProjectScope(p, scope)) return false;
     if (q && !matchesNameOrPinyin(p.title, search)) return false;
     if (filters.statuses.length && !filters.statuses.includes(p.status))
       return false;

@@ -48,11 +48,27 @@ export const projectMembersOptions = (wsId: string | null, id: string) =>
     enabled: !!wsId && !!id,
   });
 
+/**
+ * The workspace's projects, ARCHIVED ONES INCLUDED.
+ *
+ * `include_archived: true` is not a preference — this cache doubles as the
+ * id → project lookup for every issue row, breadcrumb, board-column heading and
+ * filter chip, and an issue sitting in an archived project still needs its
+ * project's name. Without it the server's default (archived opt-in) applies and
+ * the moment a project is archived on the web, every issue in it loses its
+ * project name on the phone — a silent, wide blast radius for what looks like a
+ * list-only change. Web's own `projectListOptions` fetches the same way.
+ *
+ * Surfaces that OFFER a project as a choice filter archived ones out
+ * (`selectableProjects` in @multica/core/projects/archive); the projects
+ * browser filters them by scope (`inProjectScope`). Neither hides them from the
+ * fetch.
+ */
 export const projectListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: projectKeys.list(wsId),
     queryFn: async ({ signal }) => {
-      const res = await api.listProjects({ signal });
+      const res = await api.listProjects({ signal, include_archived: true });
       return res.projects;
     },
     enabled: !!wsId,

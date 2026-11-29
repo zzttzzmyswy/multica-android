@@ -47,6 +47,7 @@ export const WRITE_FAILURE_TITLE_KEY = "writeFailureTitleKey";
 // re-exported here so every caller of the write-failure rules finds it at one
 // import site.
 import { workflowWriteRefusal } from "@/lib/workflow-write-refusal";
+import { isProjectArchivedError } from "@/lib/project-archived-error";
 
 
 /** The slice of a mutation this module needs: its meta, and nothing else. */
@@ -139,6 +140,14 @@ export function writeFailureDetail(
   mutation?: WriteFailureMutationLike | null,
   translate?: (id: string) => string,
 ): string | undefined {
+  // The archived-project refusal comes FIRST, before the generic 409 conflict
+  // line. Both are 409s, but this one is not a race the user can retry away and
+  // it names a concrete remedy (restore the project), so it must not be
+  // replaced by "有人同时修改了这条记录，请重试" — the retry would fail
+  // identically forever. (iteration 302)
+  if (translate && isProjectArchivedError(error)) {
+    return translate("project.archivedWriteRefused");
+  }
   const conflictKey = writeFailureConflictKey(mutation);
   if (conflictKey && translate && isConflictFor(error, mutation)) {
     return translate(conflictKey);
