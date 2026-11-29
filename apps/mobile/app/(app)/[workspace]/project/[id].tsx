@@ -31,6 +31,7 @@ import { ProjectHeaderCard } from "@/components/project/project-header-card";
 import { ProjectPropertiesSection } from "@/components/project/project-properties-section";
 import { ProjectIssueSurface } from "@/components/project/project-issue-surface";
 import { ProjectResourcesSection } from "@/components/project/project-resources-section";
+import { ProjectArchivedNotice } from "@/components/project/project-archived-notice";
 import {
   projectDetailOptions,
   projectResourcesOptions,
@@ -42,6 +43,8 @@ import { useAuthStore } from "@/data/auth-store";
 import { useProjectRealtime } from "@/data/realtime/use-project-realtime";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { getWebBaseUrl } from "@/data/server-config";
+import { isProjectArchived } from "@multica/core/projects/archive";
+import { useProjectArchiveActions } from "@/lib/use-project-archive";
 import { ActionSheet } from "@/lib/action-sheet";
 import { useTranslation } from "@/lib/i18n/react";
 
@@ -54,6 +57,10 @@ export default function ProjectDetail() {
 
   const detail = useQuery(projectDetailOptions(wsId, id));
   const deleteProject = useDeleteProject(id);
+  // Archive / restore (iteration 302). Same flow object the list's row menu
+  // uses, so the two entry points ask the same question and speak the same
+  // failure.
+  const archiveFlow = useProjectArchiveActions();
 
   // Per-record realtime — when another client deletes the project we're
   // viewing, pop back so the user isn't stranded on a 404.
@@ -97,6 +104,12 @@ export default function ProjectDetail() {
         label: isPinned ? t("issue.unpin") : t("issue.pin"),
       },
       { kind: "edit", label: t("issue.editDetails") },
+      // Archive / restore sits next to Edit because both are project-level
+      // state, and above the destructive entry because archive is neither
+      // destructive nor irreversible.
+      isProjectArchived(project)
+        ? { kind: "restore", label: t("project.restoreAction") }
+        : { kind: "archive", label: t("project.archiveAction") },
       ...(wsUrl ? [{ kind: "openWeb", label: t("issue.openWeb") }] : []),
       { kind: "delete", label: t("issue.deleteIssue") },
     ];
@@ -119,6 +132,14 @@ export default function ProjectDetail() {
         }
         if (kind === "edit") {
           if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
+          return;
+        }
+        if (kind === "archive") {
+          archiveFlow.requestArchive(project);
+          return;
+        }
+        if (kind === "restore") {
+          archiveFlow.requestRestore(project);
           return;
         }
         if (kind === "openWeb" && wsUrl) {
@@ -194,6 +215,12 @@ export default function ProjectDetail() {
             refreshingMeta={detail.isRefetching}
             header={
               <View>
+                {isProjectArchived(project) ? (
+                  <ProjectArchivedNotice
+                    onRestore={() => archiveFlow.requestRestore(project)}
+                    restoring={archiveFlow.pending}
+                  />
+                ) : null}
                 <ProjectHeaderCard
                   project={project}
                   onEdit={() => {

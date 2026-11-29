@@ -4,7 +4,9 @@ import {
   countActiveProjectFilters,
   EMPTY_PROJECT_FILTERS,
   filterProjects,
+  inProjectScope,
   nextProjectSort,
+  projectScopeCounts,
   PROJECT_PRIORITY_SORT_ORDER,
   PROJECT_SORT_DEFAULT_DIRECTION,
   PROJECT_STATUS_SORT_ORDER,
@@ -226,5 +228,75 @@ describe("nextProjectSort", () => {
     expect(first.direction).toBe("asc");
     const second = nextProjectSort("created", first.direction, "created");
     expect(second.direction).toBe("desc");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lifecycle scope (iteration 302) — web `projects-page.tsx:182-195`.
+//
+// The scope is a SECOND axis on top of the status/priority/lead filters, and
+// the archived branch is why it cannot be folded into the status filter: an
+// archived project is archived regardless of its status (MUL-8861), so
+// `status` alone can never express it.
+// ---------------------------------------------------------------------------
+describe("projectScope", () => {
+  const archived = { archived_at: "2026-11-01T00:00:00Z" };
+
+  it("puts every non-archived project in the all scope", () => {
+    expect(inProjectScope(project({ status: "planned" }), "all")).toBe(true);
+    expect(inProjectScope(project({ status: "completed" }), "all")).toBe(true);
+    expect(inProjectScope(project(archived), "all")).toBe(false);
+  });
+
+  it("splits the lifecycle at completed/cancelled for active and closed", () => {
+    expect(inProjectScope(project({ status: "planned" }), "active")).toBe(true);
+    expect(inProjectScope(project({ status: "in_progress" }), "active")).toBe(true);
+    expect(inProjectScope(project({ status: "paused" }), "active")).toBe(true);
+    expect(inProjectScope(project({ status: "completed" }), "active")).toBe(false);
+    expect(inProjectScope(project({ status: "cancelled" }), "active")).toBe(false);
+
+    expect(inProjectScope(project({ status: "completed" }), "closed")).toBe(true);
+    expect(inProjectScope(project({ status: "cancelled" }), "closed")).toBe(true);
+    expect(inProjectScope(project({ status: "in_progress" }), "closed")).toBe(false);
+  });
+
+  it("shows ONLY archived projects in the archived scope", () => {
+    expect(inProjectScope(project(archived), "archived")).toBe(true);
+    // The tempting bug: an archived COMPLETED project also satisfies the
+    // closed-status test. Checking status first would list it in both scopes.
+    expect(
+      inProjectScope(project({ ...archived, status: "completed" }), "archived"),
+    ).toBe(true);
+    expect(inProjectScope(project({ status: "completed" }), "archived")).toBe(false);
+    expect(inProjectScope(project({ status: "planned" }), "archived")).toBe(false);
+  });
+
+  it("keeps a completed project out of the archived scope when it is not archived", () => {
+    // Archive is orthogonal to status: finishing a project does not put it
+    // away, and the archived scope must not imply that it does.
+    expect(inProjectScope(project({ status: "completed", archived_at: null }), "archived")).toBe(
+      false,
+    );
+  });
+});
+
+describe("projectScopeCounts", () => {
+  it("counts each scope once, never double-counting an archived project", () => {
+    const rows = [
+      project({ id: "a", status: "in_progress" }),
+      project({ id: "b", status: "completed" }),
+      project({ id: "c", status: "cancelled" }),
+      project({ id: "d", status: "completed", archived_at: "2026-11-01T00:00:00Z" }),
+    ];
+    expect(projectScopeCounts(rows)).toEqual({
+      all: 3,
+      active: 1,
+      closed: 2,
+      archived: 1,
+    });
+  });
+
+  it("returns zeros for an empty list", () => {
+    expect(projectScopeCounts([])).toEqual({ all: 0, active: 0, closed: 0, archived: 0 });
   });
 });

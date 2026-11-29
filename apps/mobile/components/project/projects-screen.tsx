@@ -32,6 +32,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   View,
 } from "react-native";
 import { useQuery } from "@tanstack/react-query";
@@ -59,6 +60,7 @@ import {
   useBatchPinToggle,
 } from "@/data/mutations/project-batch";
 import { useTranslation } from "@/lib/i18n/react";
+import { useProjectArchiveActions } from "@/lib/use-project-archive";
 import { ActionSheet } from "@/lib/action-sheet";
 import { catalogRead } from "@/lib/catalog-read";
 import {
@@ -71,6 +73,9 @@ import {
   EMPTY_PROJECT_FILTERS,
   filterProjects,
   PROJECT_PRIORITIES,
+  PROJECT_SCOPES,
+  projectScopeCounts,
+  type ProjectScope,
   PROJECT_SORT_DEFAULT_DIRECTION,
   PROJECT_SORT_FIELDS,
   PROJECT_STATUSES,
@@ -95,8 +100,15 @@ interface ProjectMobileViewState {
   sortField: ProjectSortField;
   sortDirection: "asc" | "desc";
   filters: ProjectListFilters;
+  /**
+   * Lifecycle scope (iteration 302, web `projects-page.tsx` `ProjectScope`).
+   * Session-scoped like the other dimensions above. `all` is the default and
+   * means "the live lifecycle": archived projects sit outside it, in `archived`.
+   */
+  scope: ProjectScope;
   setSort: (field: ProjectSortField, direction: "asc" | "desc") => void;
   toggleFilter: (key: "statuses" | "priorities" | "leads", value: string) => void;
+  setScope: (scope: ProjectScope) => void;
   clearFilters: () => void;
 }
 
@@ -104,6 +116,16 @@ const DEFAULT_VIEW = {
   sortField: "created" as ProjectSortField,
   sortDirection: PROJECT_SORT_DEFAULT_DIRECTION.created,
   filters: EMPTY_PROJECT_FILTERS,
+  scope: "all" as ProjectScope,
+};
+
+/** The scope switch's labels. Explicit so a new scope cannot be added without
+ *  a name — the same contract `PROJECT_ROW_ACTION_LABEL_KEY` has. */
+const PROJECT_SCOPE_LABEL_KEY: Record<ProjectScope, string> = {
+  all: "projects.scopeAll",
+  active: "projects.scopeActive",
+  closed: "projects.scopeClosed",
+  archived: "projects.scopeArchived",
 };
 
 export const useProjectMobileViewStore = create<ProjectMobileViewState>()(
@@ -118,6 +140,7 @@ export const useProjectMobileViewStore = create<ProjectMobileViewState>()(
           [key]: toggleInList(state.filters[key], value),
         },
       })),
+    setScope: (scope) => set({ scope }),
     clearFilters: () => set({ filters: { ...EMPTY_PROJECT_FILTERS } }),
   }),
 );
@@ -154,8 +177,10 @@ export function ProjectsScreen({
   const sortField = useProjectMobileViewStore((s) => s.sortField);
   const sortDirection = useProjectMobileViewStore((s) => s.sortDirection);
   const filters = useProjectMobileViewStore((s) => s.filters);
+  const scope = useProjectMobileViewStore((s) => s.scope);
   const setSort = useProjectMobileViewStore((s) => s.setSort);
   const toggleFilter = useProjectMobileViewStore((s) => s.toggleFilter);
+  const setScope = useProjectMobileViewStore((s) => s.setScope);
   const clearFilters = useProjectMobileViewStore((s) => s.clearFilters);
 
   const [search, setSearch] = useState("");
@@ -178,15 +203,21 @@ export function ProjectsScreen({
     return s;
   }, [pins]);
 
+  // Scope and filters compose: the scope decides which lifecycle bucket a row
+  // is in, the chips narrow within it. Neither hides a row from the other.
   const visible = useMemo(
     () =>
       sortProjects(
-        filterProjects(data, search, filters),
+        filterProjects(data, search, filters, scope),
         sortField,
         sortDirection,
       ),
-    [data, search, filters, sortField, sortDirection],
+    [data, search, filters, scope, sortField, sortDirection],
   );
+
+  // Counts read the FULL set, never `visible`: a badge that changes when you
+  // toggle an unrelated status chip would make the switch look like a filter.
+  const scopeCounts = useMemo(() => projectScopeCounts(data), [data]);
 
   // Lead filter options derive from the FULL project set (not `visible`) so
   // toggling another dimension never makes a lead chip disappear — same rule
@@ -230,6 +261,14 @@ export function ProjectsScreen({
 
   const batchPin = useBatchPinToggle();
   const batchDelete = useBatchDeleteProjects();
+
+  // Archive flow (iteration 302). Mounted ONCE for the whole list — the
+  // mutations take the project id as their variable rather than binding it at
+  // hook construction, so a list of any length shares one instance. Web has the
+  // same shape (`useArchiveProjects` holds no per-row state).
+  const archiveFlow = useProjectArchiveActions();
+  const requestRowArchive = archiveFlow.requestArchive;
+  const requestRowRestore = archiveFlow.requestRestore;
 
   // Row-level writes (MYS-2197). Both go through the SAME mutations the batch
   // toolbar uses: `batchPin` already wraps the shared pin pair, and the delete
@@ -288,6 +327,8 @@ export function ProjectsScreen({
       canDelete: isWorkspaceAdmin,
       onTogglePin: toggleRowPin,
       onDelete: confirmRowDelete,
+      onArchive: requestRowArchive,
+      onRestore: requestRowRestore,
     }),
     [
       pinnedProjectIds,
@@ -295,6 +336,8 @@ export function ProjectsScreen({
       isWorkspaceAdmin,
       toggleRowPin,
       confirmRowDelete,
+      requestRowArchive,
+      requestRowRestore,
     ],
   );
 
@@ -414,6 +457,53 @@ export function ProjectsScreen({
     <View className="flex-1">
       {/* Search + toolbar row */}
       <View className="px-4 pt-2 pb-2 gap-2 border-b border-border">
+        {/* Lifecycle scope (iteration 302, web `ProjectScope`). A horizontal
+            scroller rather than a wrapping row: four labels including
+            「已归档的项目」 do not fit a 360dp phone, and wrapping would push the
+            search field off the first screen. The counts come from the full
+            project set so they do not change as filter chips are toggled. */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerClassName="flex-row items-center gap-1.5"
+        >
+          {PROJECT_SCOPES.map((value) => {
+            const active = scope === value;
+            const count = scopeCounts[value];
+            return (
+              <Pressable
+                key={value}
+                onPress={() => setScope(value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                className={cn(
+                  "flex-row items-center gap-1 rounded-md border px-2.5 py-1.5 active:opacity-70",
+                  active
+                    ? "border-brand bg-brand/10"
+                    : "border-border bg-secondary/50",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-caption",
+                    active ? "text-brand font-medium" : "text-muted-foreground",
+                  )}
+                >
+                  {t(PROJECT_SCOPE_LABEL_KEY[value])}
+                </Text>
+                <Text
+                  className={cn(
+                    "text-micro tabular-nums",
+                    active ? "text-brand" : "text-muted-foreground/70",
+                  )}
+                >
+                  {count}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
         <View className="flex-row items-center gap-2">
           <View className="flex-1">
             <TextField
@@ -503,7 +593,15 @@ export function ProjectsScreen({
         maxToRenderPerBatch={10}
         updateCellsBatchingPeriod={40}
         ListEmptyComponent={
-          <EmptyState icon="search-outline" title={t("projects.noMatches")} className="py-10" />
+          <EmptyState
+            icon="search-outline"
+            title={
+              scope === "archived" && activeFilterCount === 0 && !search.trim()
+                ? t("projects.noArchived")
+                : t("projects.noMatches")
+            }
+            className="py-10"
+          />
         }
         renderItem={({ item }) => (
           <ProjectRow

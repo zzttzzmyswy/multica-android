@@ -645,6 +645,13 @@ export const ProjectSchema = z.object({
   // default to "private": that would hide a public project from every
   // non-member on the phone alone. Read it through resolveProjectVisibility.
   visibility: z.string().default("workspace"),
+  // Archive state (MUL-8861). Orthogonal to `status`; read it through
+  // `isProjectArchived`, never by comparing status. `.default(null)` only
+  // covers an older response shape — an absent field means "not archived",
+  // because archiving is what writes this column.
+  archived_at: z.string().nullable().default(null),
+  archived_by_type: z.string().nullable().default(null),
+  archived_by_id: z.string().nullable().default(null),
   created_at: z.string(),
   updated_at: z.string(),
   issue_count: z.number().default(0),
@@ -661,6 +668,17 @@ export const EMPTY_LIST_PROJECTS_RESPONSE: ListProjectsResponse = {
   projects: [],
   total: 0,
 };
+
+/**
+ * `POST /api/projects/{id}/archive` — the archived project plus the autopilots
+ * the archive paused. `paused_autopilot_ids` defaults to `[]` so a response
+ * that omits it reads as "nothing was paused" rather than failing the parse;
+ * the project body itself is the same shape every other project read returns,
+ * so a malformed archive response degrades to the ordinary project fallback.
+ */
+export const ArchiveProjectResponseSchema = ProjectSchema.extend({
+  paused_autopilot_ids: z.array(z.string()).default([]),
+}).loose();
 
 /**
  * A project's member row (MUL-8472). Distinct from the workspace `Member`
@@ -711,6 +729,9 @@ export const EMPTY_PROJECT: Project = {
   // Absent means public — see ProjectSchema's visibility note. Stated
   // explicitly so a reader does not have to infer it from the optional type.
   visibility: "workspace",
+  archived_at: null,
+  archived_by_type: null,
+  archived_by_id: null,
   created_at: "",
   updated_at: "",
   issue_count: 0,

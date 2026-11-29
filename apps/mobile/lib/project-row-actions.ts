@@ -53,13 +53,17 @@
  * an empty sheet.
  */
 import type { Project } from "@multica/core/types";
+import { isProjectArchived } from "@multica/core/projects/archive";
 
 /**
  * `pin` / `unpin` are one action in two directions, exactly as web's single
  * `togglePin` is; they stay distinct codes so the menu routes each to its own
  * mutation and no caller has to re-derive the direction.
+ *
+ * `archive` / `restore` follow the same pattern for the same reason (iteration
+ * 302, MUL-8861): one entry whose direction is read off `archived_at`.
  */
-export type ProjectRowAction = "pin" | "unpin" | "delete";
+export type ProjectRowAction = "pin" | "unpin" | "archive" | "restore" | "delete";
 
 /** What the gating reads. `pinned` is only meaningful when `pinsResolved`. */
 export interface ProjectRowActionInput {
@@ -68,6 +72,12 @@ export interface ProjectRowActionInput {
   /** The pin list settled (`ready` | `empty`), so `pinned === false` is
    *  measured rather than merely unread. */
   pinsResolved: boolean;
+  /**
+   * The project is archived. Optional so the pre-302 callers keep compiling;
+   * absent reads as "not archived", which matches the wire contract (archiving
+   * is what writes the column, so there is no third state).
+   */
+  archived?: boolean;
 }
 
 /**
@@ -82,29 +92,38 @@ export function projectRowActions(
   // No pin entry until the pin list is the whole answer: in an unresolved state
   // both directions are unsupported, so neither is offered.
   if (row.pinsResolved) actions.push(row.pinned ? "unpin" : "pin");
+  // Archive is NOT gated on the pin read: it is a property of the project, not
+  // of the viewer's pin list, and hiding it because an unrelated read has not
+  // settled would remove the only put-away entry on a phone.
+  actions.push(row.archived ? "restore" : "archive");
   if (options.canDelete) actions.push("delete");
   return actions;
 }
 
 /** The i18n key for a row action. `pin` / `unpin` are the projects namespace's
- *  own verbs (already carried for this action; unused until this round), and
- *  the destructive entry reuses the batch toolbar's `delete` so one verb names
- *  one action across the list. */
+ *  own verbs, and the destructive entry reuses the batch toolbar's `delete` so
+ *  one verb names one action across the list. */
 export const PROJECT_ROW_ACTION_LABEL_KEY: Record<ProjectRowAction, string> = {
   pin: "projects.pin",
   unpin: "projects.unpin",
+  archive: "project.archiveAction",
+  restore: "project.restoreAction",
   delete: "projects.batchDelete",
 };
 
 /** Convenience for the callers that hold a `Project` plus the list's pin set. */
 export function projectRowActionsFor(
-  project: Pick<Project, "id">,
+  project: Pick<Project, "id"> & Partial<Pick<Project, "archived_at">>,
   pinnedIds: ReadonlySet<string>,
   pinsResolved: boolean,
   options: { canDelete: boolean },
 ): ProjectRowAction[] {
   return projectRowActions(
-    { pinned: pinnedIds.has(project.id), pinsResolved },
+    {
+      pinned: pinnedIds.has(project.id),
+      pinsResolved,
+      archived: isProjectArchived(project as Pick<Project, "archived_at">),
+    },
     options,
   );
 }

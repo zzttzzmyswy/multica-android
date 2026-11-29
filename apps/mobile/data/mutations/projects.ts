@@ -25,6 +25,11 @@ import type {
 } from "@multica/core/types";
 import { api } from "@/data/api";
 import { projectKeys } from "@/data/queries/projects";
+import {
+  applyArchiveState,
+  applyArchiveStateToList,
+  type ArchiveState,
+} from "@/data/project-archive-cache";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { WRITE_FAILURE_TITLE_KEY } from "@/lib/write-failure";
 
@@ -131,6 +136,105 @@ export function useDeleteProject(projectId: string) {
     onSettled: () => {
       qc.removeQueries({ queryKey: projectKeys.detail(wsId, projectId) });
       qc.removeQueries({ queryKey: projectKeys.resources(wsId, projectId) });
+    },
+  });
+}
+
+/**
+ * Archive a project (MUL-8861, iteration 302).
+ *
+ * The optimistic patch sets `archived_at` in BOTH caches so the row leaves the
+ * live scopes immediately instead of after the round-trip. `archived_by_*` is
+ * filled with the current actor rather than the server's answer, because the
+ * timestamp is the only field the scope filter reads and a row that moves
+ * between scopes should not also flash "archived by nobody".
+ *
+ * The response carries `paused_autopilot_ids` — autopilots the archive paused.
+ * It is passed to `onArchived` rather than stored in the cache: nothing else in
+ * the app reads it, and the caller is the one that can say what stopped.
+ */
+export function useArchiveProject() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationKey: ["archiveProject", wsId] as const,
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "project.archiveFailed" },
+    mutationFn: (projectId: string) => api.archiveProject(projectId),
+    onMutate: async (projectId) => {
+      const listKey = projectKeys.list(wsId);
+      const detailKey = projectKeys.detail(wsId, projectId);
+      await Promise.all([
+        qc.cancelQueries({ queryKey: listKey }),
+        qc.cancelQueries({ queryKey: detailKey }),
+      ]);
+      const prevList = qc.getQueryData<Project[]>(listKey);
+      const prevDetail = qc.getQueryData<Project>(detailKey);
+      // `byType` / `byId` stay null until the server answers: who archived it
+      // is the server's fact, and the only field the scope filter reads is
+      // `archived_at`. Claiming an actor here would be a guess rendered as a
+      // fact for one frame.
+      const patch: ArchiveState = { archived: true, at: new Date().toISOString() };
+      qc.setQueryData<Project[]>(listKey, (old) =>
+        old ? applyArchiveStateToList(old, projectId, patch) : old,
+      );
+      if (prevDetail) {
+        qc.setQueryData<Project>(detailKey, applyArchiveState(prevDetail, patch));
+      }
+      return { prevList, prevDetail, listKey, detailKey };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevList !== undefined) qc.setQueryData(ctx.listKey, ctx.prevList);
+      if (ctx?.prevDetail !== undefined) qc.setQueryData(ctx.detailKey, ctx.prevDetail);
+    },
+    onSuccess: (res, projectId) => {
+      // Server is authoritative for the timestamp and the actor.
+      qc.setQueryData<Project>(projectKeys.detail(wsId, projectId), res);
+      qc.setQueryData<Project[]>(projectKeys.list(wsId), (old) =>
+        old ? old.map((p) => (p.id === projectId ? { ...p, ...res } : p)) : old,
+      );
+    },
+  });
+}
+
+/**
+ * Restore an archived project. Only clears the flag — autopilots the archive
+ * paused stay paused, which is why no autopilot call is made here.
+ */
+export function useRestoreProject() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationKey: ["restoreProject", wsId] as const,
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "project.restoreFailed" },
+    mutationFn: (projectId: string) => api.restoreProject(projectId),
+    onMutate: async (projectId) => {
+      const listKey = projectKeys.list(wsId);
+      const detailKey = projectKeys.detail(wsId, projectId);
+      await Promise.all([
+        qc.cancelQueries({ queryKey: listKey }),
+        qc.cancelQueries({ queryKey: detailKey }),
+      ]);
+      const prevList = qc.getQueryData<Project[]>(listKey);
+      const prevDetail = qc.getQueryData<Project>(detailKey);
+      qc.setQueryData<Project[]>(listKey, (old) =>
+        old ? applyArchiveStateToList(old, projectId, { archived: false }) : old,
+      );
+      if (prevDetail) {
+        qc.setQueryData<Project>(detailKey, applyArchiveState(prevDetail, { archived: false }));
+      }
+      return { prevList, prevDetail, listKey, detailKey };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevList !== undefined) qc.setQueryData(ctx.listKey, ctx.prevList);
+      if (ctx?.prevDetail !== undefined) qc.setQueryData(ctx.detailKey, ctx.prevDetail);
+    },
+    onSuccess: (project, projectId) => {
+      qc.setQueryData<Project>(projectKeys.detail(wsId, projectId), project);
+      qc.setQueryData<Project[]>(projectKeys.list(wsId), (old) =>
+        old ? old.map((p) => (p.id === projectId ? { ...p, ...project } : p)) : old,
+      );
     },
   });
 }

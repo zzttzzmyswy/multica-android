@@ -45,6 +45,27 @@ export interface Project {
    * which folds "absent" to `workspace` — never to `private`.
    */
   visibility?: ProjectVisibility;
+  /**
+   * Set while the project is archived: hidden from default lists and pickers
+   * and closed to new issues, otherwise intact. **Orthogonal to `status`** — a
+   * `completed` project may be archived or still live, and a `planned` one can
+   * be archived too. Read it through `isProjectArchived`; never infer it from
+   * `status`. Optional because older servers do not send it, and an absent
+   * field means "not archived" (there is no third state: archiving is exactly
+   * what writes this column). (MUL-8861)
+   */
+  archived_at?: string | null;
+  archived_by_type?: "member" | "agent" | null;
+  archived_by_id?: string | null;
+}
+
+/**
+ * `POST /api/projects/{id}/archive` returns the archived project plus the
+ * autopilots the archive paused, so the caller can say what stopped rather
+ * than only that the project went away.
+ */
+export interface ArchiveProjectResponse extends Project {
+  paused_autopilot_ids: string[];
 }
 
 export interface CreateProjectRequest {

@@ -118,6 +118,7 @@ import type {
   ListProjectMembersResponse,
   ListProjectResourcesResponse,
   ListProjectsResponse,
+  ArchiveProjectResponse,
   ListPropertiesResponse,
   ListIssueStatusesResponse,
   ListIssueWorkflowsResponse,
@@ -427,6 +428,7 @@ import {
   PinnedItemSchema,
   PendingChatTasksSchema,
   ProjectSchema,
+  ArchiveProjectResponseSchema,
   AssigneeFrequencyListSchema,
   EMPTY_ASSIGNEE_FREQUENCY_LIST,
   RuntimeListSchema,
@@ -5132,10 +5134,26 @@ class ApiClient {
   // --- Projects ---
   async listProjects(opts?: {
     signal?: AbortSignal;
+    /**
+     * Include archived projects. Defaults to FALSE, matching the server's own
+     * default (`project_list.go`: archived projects are opt-in so agents
+     * resolving a project by name only see ones that still accept work).
+     *
+     * The project-list query (`data/queries/projects.ts`) passes `true`: that
+     * cache doubles as the id → project lookup for issue rows, breadcrumbs and
+     * filter chips, and an issue sitting in an archived project still needs its
+     * project's name. Only the projects BROWSER filters archived rows out — via
+     * `inProjectScope`, not by hiding them from the fetch.
+     */
+    include_archived?: boolean;
   }): Promise<ListProjectsResponse> {
-    const raw = await this.fetch<unknown>("/api/projects", {
-      signal: opts?.signal,
-    });
+    const search = new URLSearchParams();
+    if (opts?.include_archived) search.set("include_archived", "true");
+    const qs = search.toString();
+    const raw = await this.fetch<unknown>(
+      `/api/projects${qs ? `?${qs}` : ""}`,
+      { signal: opts?.signal },
+    );
     return parseWithFallback(
       raw,
       ListProjectsResponseSchema,
@@ -5205,6 +5223,39 @@ class ApiClient {
 
   async deleteProject(id: string): Promise<void> {
     await this.fetch<void>(`/api/projects/${id}`, { method: "DELETE" });
+  }
+
+  // --- Archive / restore (MUL-8861, v0.13) ---
+  //
+  // Archive is not delete: the project stays readable and every issue in it
+  // keeps its project, but it leaves the default lists and pickers and stops
+  // accepting new issues (the server answers 409 `project_archived`). Restore
+  // only clears the flag — the autopilots the archive paused do NOT resume, so
+  // the copy must never promise "restore everything".
+  //
+  // Both writes return the project body; archive additionally carries
+  // `paused_autopilot_ids` so the caller can say what stopped. Parsed rather
+  // than cast for the same reason as every other read: a response shape change
+  // must not reach the cache as a half-built project.
+  async archiveProject(id: string): Promise<ArchiveProjectResponse> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/archive`, {
+      method: "POST",
+    });
+    return parseWithFallback(
+      raw,
+      ArchiveProjectResponseSchema,
+      { ...EMPTY_PROJECT, paused_autopilot_ids: [] },
+      { endpoint: "POST /api/projects/:id/archive" },
+    );
+  }
+
+  async restoreProject(id: string): Promise<Project> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/restore`, {
+      method: "POST",
+    });
+    return parseWithFallback(raw, ProjectSchema, EMPTY_PROJECT, {
+      endpoint: "POST /api/projects/:id/restore",
+    });
   }
 
   // --- Project members (MUL-8472, private projects) ---

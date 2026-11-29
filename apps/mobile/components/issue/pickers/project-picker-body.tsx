@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useColorScheme } from "nativewind";
 import type { Project } from "@multica/core/types";
+import { selectableProjects } from "@multica/core/projects/archive";
 import { Text } from "@/components/ui/text";
 import { ProjectIcon } from "@/components/ui/project-icon";
 import { MOBILE_PLACEHOLDER_COLOR } from "@/components/ui/input-tokens";
@@ -46,11 +47,16 @@ export function ProjectPickerBody({ value, query, onChange }: Props) {
 
   const rows = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
+    // Archived projects are no longer a CHOICE, but the currently selected one
+    // must stay visible: without it an issue sitting in an archived project
+    // opens this picker reading "no project", and confirming that picker would
+    // clear the field. `selectableProjects` is the same rule web applies.
+    const offerable = selectableProjects(projects, value?.id ?? null);
     // Project titles are searched pinyin-aware, matching web's project picker
     // (projects/components/project-picker.tsx:64: `title.includes(q) ||
     // matchesPinyin(title, q)`) — which is what makes 「数据透明化」 reachable
     // by typing `sjtmh`.
-    const projectRows: Row[] = [...projects]
+    const projectRows: Row[] = [...offerable]
       .filter((p) => matchesNameOrPinyin(p.title, query))
       .sort((a, b) => a.title.localeCompare(b.title))
       .map((p) => ({ kind: "project" as const, project: p }));
