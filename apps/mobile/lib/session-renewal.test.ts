@@ -12,11 +12,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const refreshSession = vi.fn();
 const setToken = vi.fn();
 const commitRenewedToken = vi.fn();
+/** Whether a credential exists. `renewSessionNow` returns early without one
+ *  (iteration 305) — every case below is about what happens WITH a session, so
+ *  the default is `true`; the signed-out case has its own test. */
+const hasToken = vi.fn(() => true);
 
 vi.mock("@/data/api", () => ({
   api: {
     refreshSession: (...args: unknown[]) => refreshSession(...args),
     setToken: (...args: unknown[]) => setToken(...args),
+    hasToken: () => hasToken(),
   },
   ApiError: class ApiError extends Error {
     constructor(
@@ -44,6 +49,8 @@ beforeEach(() => {
   setToken.mockReset();
   commitRenewedToken.mockReset();
   commitRenewedToken.mockResolvedValue(undefined);
+  hasToken.mockReset();
+  hasToken.mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -51,6 +58,21 @@ afterEach(() => {
 });
 
 describe("renewSessionNow", () => {
+  it("sends nothing at all when there is no credential (iteration 305)", async () => {
+    // `POST /api/auth/refresh` without a credential can only be refused. Firing
+    // it on a signed-out launch was measured to cost a round trip on the
+    // critical path of the screen the user actually opened (a share-link
+    // landing page), which mounted and immediately waited on a request that
+    // could never succeed.
+    hasToken.mockReturnValue(false);
+
+    await renewSessionNow();
+
+    expect(refreshSession).not.toHaveBeenCalled();
+    expect(setToken).not.toHaveBeenCalled();
+    expect(commitRenewedToken).not.toHaveBeenCalled();
+  });
+
   it("commits and adopts a renewed token", async () => {
     refreshSession.mockResolvedValue({
       renewed: true,
