@@ -110,3 +110,66 @@ export interface Invitation {
   inviter_email?: string;
   workspace_name?: string;
 }
+
+/**
+ * One workspace share link — a code anyone holding it can redeem to join.
+ *
+ * `expires_at` and `max_uses` are `| null` rather than optional: the server
+ * sends both keys as `omitempty` pointers, and the UI must tell "no limit"
+ * apart from "zero of something". `max_uses: null` renders as ∞, not 0.
+ *
+ * `role` is a plain string, NOT `MemberRole`. The server accepts and stores a
+ * growing set of roles (`guest` already exists behind a flag) and returns
+ * whatever the row holds; narrowing here would either crash the row or, worse,
+ * silently relabel an admin link as a member one. Callers that need to
+ * preselect a role in their own picker narrow it themselves (see
+ * `shareLinkRoleOption`).
+ */
+export interface ShareLink {
+  id: string;
+  workspace_id: string;
+  code: string;
+  created_by: string;
+  role: string;
+  expires_at: string | null;
+  max_uses: number | null;
+  use_count: number;
+  is_active: boolean;
+  created_at: string;
+  creator_name?: string;
+  creator_email?: string;
+}
+
+/**
+ * The public, pre-join preview of a share link.
+ *
+ * Deliberately narrow: the endpoint is unauthenticated, so it exposes only
+ * what a stranger needs to decide whether to join — the workspace's name and
+ * slug, who invited them, and the role the link grants. No workspace id, no
+ * code echo, no email.
+ */
+export interface ShareLinkInfo {
+  workspace_name: string;
+  workspace_slug: string;
+  creator_name?: string;
+  role: string;
+}
+
+/** What `POST /api/share-links/join` answers on success. */
+export interface JoinShareLinkResult {
+  member: MemberWithUser;
+  workspace_id: string;
+  workspace_slug: string;
+}
+
+/** The body `POST /api/workspaces/{id}/share-links` accepts. */
+export interface CreateShareLinkRequest {
+  role?: string;
+  /**
+   * Hours from now — NOT days. Web's default is 168 (7 days); sending 7
+   * would mint a link that dies tomorrow. Omit for a link that never expires.
+   */
+  expires_in?: number;
+  /** Redeem cap. Omit for unlimited; the server rejects 0 and negatives. */
+  max_uses?: number;
+}

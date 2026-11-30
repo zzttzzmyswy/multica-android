@@ -32,19 +32,23 @@ import {
 import { Stack, router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { Invitation, MemberRole, MemberWithUser } from "@multica/core/types";
+import type { Invitation, MemberRole, MemberWithUser, ShareLink } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { MemberRowMenu } from "@/components/member/member-row-menu";
-import { memberListOptions, invitationListOptions } from "@/data/queries/members";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ShareLinksSection } from "@/components/member/share-links-section";
+import { memberListOptions, invitationListOptions, shareLinkListOptions } from "@/data/queries/members";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import {
   useInviteMember,
   useRemoveMember,
   useRevokeInvitation,
   useUpdateMemberRole,
+  useCreateShareLink,
+  useRevokeShareLink,
 } from "@/data/mutations/members";
 import { useAuthStore } from "@/data/auth-store";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
@@ -97,6 +101,69 @@ export default function MembersPage() {
 
   const { role } = useCurrentMemberRole();
   const canManage = canManageRole(role);
+
+  // ── Share links (iteration 305) ──────────────────────────────────────────
+  // Web's fifth members view. The request itself is gated on `canManage`
+  // (`shareLinkListOptions`), so a plain member never fires the admin-only
+  // endpoint and never sees a 403 they cannot act on.
+  const [view, setView] = useState<"members" | "links">("members");
+  const {
+    data: shareLinks,
+    isLoading: shareLinksLoading,
+    error: shareLinksError,
+  } = useQuery(shareLinkListOptions(wsId, canManage));
+  const createShareLink = useCreateShareLink();
+  const revokeShareLink = useRevokeShareLink();
+
+  const onCreateShareLink = useCallback(
+    ({ role: linkRole, expiresInHours }: { role: MemberRole; expiresInHours: number | null }) => {
+      createShareLink.mutate(
+        {
+          role: linkRole,
+          // `expires_in` is HOURS. Omitting the key is how the API expresses
+          // "never expires"; sending 0 would be rejected as out of range.
+          ...(expiresInHours === null ? {} : { expires_in: expiresInHours }),
+        },
+        {
+          onSuccess: () => Alert.alert(t("members.shareLinkCreatedToast")),
+          // Failure keeps the server's own sentence: it is the only thing that
+          // explains which bound was violated.
+          onError: (err) =>
+            Alert.alert(
+              t("members.shareLinkCreateFailed"),
+              err instanceof Error ? err.message : t("common.unknownError"),
+            ),
+        },
+      );
+    },
+    [createShareLink, t],
+  );
+
+  const onRevokeShareLink = useCallback(
+    (link: ShareLink) => {
+      Alert.alert(
+        t("members.shareLinkRevokeTitle"),
+        t("members.shareLinkRevokeMessage"),
+        [
+          { text: t("common.cancel"), style: "cancel" },
+          {
+            text: t("members.shareLinkRevoke"),
+            style: "destructive",
+            onPress: () =>
+              revokeShareLink.mutate(link.id, {
+                onSuccess: () => Alert.alert(t("members.shareLinkRevoked")),
+                onError: (err) =>
+                  Alert.alert(
+                    t("members.shareLinkRevokeFailed"),
+                    err instanceof Error ? err.message : t("common.unknownError"),
+                  ),
+              }),
+          },
+        ],
+      );
+    },
+    [revokeShareLink, t],
+  );
   // The workspace's display name, for the remove confirm's sentence. Same read
   // the detail page makes (a workspace is only listed to its own members); the
   // fallback is the key `invite/[id].tsx` already uses for the same gap.
@@ -233,93 +300,127 @@ export default function MembersPage() {
         }
       >
         {/* Invite entry — owner/admin only */}
-        {canManage && (
+        {canManage && view === "members" && (
           <InviteEntry onPress={() => setInviteVisible(true)} />
         )}
 
-        {/* Pending invitations */}
-        {(invitations ?? []).length > 0 && (
-          <View>
-            <SectionTitle>
-              {t("members.pendingTitle", { count: (invitations ?? []).length })}
-            </SectionTitle>
-            <View className="mx-4 rounded-xl border border-border bg-background overflow-hidden">
-              {(invitations ?? []).map((inv, idx) => (
-                <View key={inv.id} className={cn(idx > 0 && "border-t border-border")}>
-                  <InvitationRow
-                    invitation={inv}
-                    canManage={canManage}
-                    busy={
-                      revokeInvitation.isPending &&
-                      revokeInvitation.variables === inv.id
-                    }
-                    revokeDisabled={revokeInvitation.isPending}
-                    onRevoke={() => onRevoke(inv)}
-                  />
-                </View>
-              ))}
-            </View>
+        {/* 成员 / 链接 switcher — web's fifth members view, reachable only for
+            managers (the server gates all three link endpoints behind
+            owner/admin, so offering the tab to a member would only produce a
+            403 they cannot act on). */}
+        {canManage && (
+          <View className="px-4 pt-3">
+            <SegmentedControl
+              options={[
+                { value: "members", label: t("members.tabMembers") },
+                { value: "links", label: t("members.tabLinks") },
+              ]}
+              value={view}
+              onChange={setView}
+            />
           </View>
         )}
-        {invitationsError && !invitationsLoading ? (
-          <View className="px-4 pt-3">
-            <Text className="text-caption text-destructive">
-              {t("members.loadError")}
-              {invitationsError instanceof Error
-                ? invitationsError.message
-                : t("common.unknownError")}
-            </Text>
-          </View>
-        ) : null}
 
-        {/* Member list */}
-        {isLoading ? (
-          <View className="flex-1 items-center justify-center pt-24">
-            <ActivityIndicator />
-          </View>
-        ) : error ? (
-          <View className="px-4 gap-3 pt-4">
-            <Text className="text-body text-destructive">
-              {t("members.loadError")}
-              {error instanceof Error ? error.message : t("common.unknownError")}
-            </Text>
-            <Button variant="outline" onPress={() => refetch()}>
-              <Text>{t("workspace.retry")}</Text>
-            </Button>
-          </View>
-        ) : showBlank ? (
-          <View className="pt-16 items-center justify-center px-6 gap-1">
-            <Ionicons name="people-outline" size={32} color={theme.mutedForeground} />
-            <Text className="text-body text-muted-foreground text-center mt-2">
-              {t("members.emptyTitle")}
-            </Text>
-            <Text className="text-caption text-muted-foreground/70 text-center">
-              {t("members.emptyDescription")}
-            </Text>
-          </View>
+        {view === "links" && canManage ? (
+          <ShareLinksSection
+            links={shareLinks ?? []}
+            isLoading={shareLinksLoading}
+            error={shareLinksError}
+            canManage={canManage}
+            creating={createShareLink.isPending}
+            revokingId={
+              revokeShareLink.isPending ? (revokeShareLink.variables ?? null) : null
+            }
+            onCreate={onCreateShareLink}
+            onRevoke={onRevokeShareLink}
+          />
         ) : (
-          <View>
-            <SectionTitle>
-              {t("members.sectionTitle", { count: sorted.length })}
-            </SectionTitle>
-            <View className="mx-4 rounded-xl border border-border bg-background overflow-hidden">
-              {sorted.map((member, idx) => (
-                <View key={member.id} className={cn(idx > 0 && "border-t border-border")}>
-                  <MemberRow
-                    member={member}
-                    currentUserId={user?.id}
-                    currentRole={role}
-                    ownerCount={ownerCount}
-                    onPress={() => {
-                      if (wsSlug) router.push(`/${wsSlug}/more/members/${member.id}`);
-                    }}
-                    onRoleChange={onRoleChange}
-                    onRemove={onRemoveMember}
-                  />
+          <>
+            {/* Pending invitations */}
+            {(invitations ?? []).length > 0 && (
+              <View>
+                <SectionTitle>
+                  {t("members.pendingTitle", { count: (invitations ?? []).length })}
+                </SectionTitle>
+                <View className="mx-4 rounded-xl border border-border bg-background overflow-hidden">
+                  {(invitations ?? []).map((inv, idx) => (
+                    <View key={inv.id} className={cn(idx > 0 && "border-t border-border")}>
+                      <InvitationRow
+                        invitation={inv}
+                        canManage={canManage}
+                        busy={
+                          revokeInvitation.isPending &&
+                          revokeInvitation.variables === inv.id
+                        }
+                        revokeDisabled={revokeInvitation.isPending}
+                        onRevoke={() => onRevoke(inv)}
+                      />
+                    </View>
+                  ))}
                 </View>
-              ))}
-            </View>
-          </View>
+              </View>
+            )}
+            {invitationsError && !invitationsLoading ? (
+              <View className="px-4 pt-3">
+                <Text className="text-caption text-destructive">
+                  {t("members.loadError")}
+                  {invitationsError instanceof Error
+                    ? invitationsError.message
+                    : t("common.unknownError")}
+                </Text>
+              </View>
+            ) : null}
+
+            {/* Member list */}
+            {isLoading ? (
+              <View className="flex-1 items-center justify-center pt-24">
+                <ActivityIndicator />
+              </View>
+            ) : error ? (
+              <View className="px-4 gap-3 pt-4">
+                <Text className="text-body text-destructive">
+                  {t("members.loadError")}
+                  {error instanceof Error ? error.message : t("common.unknownError")}
+                </Text>
+                <Button variant="outline" onPress={() => refetch()}>
+                  <Text>{t("workspace.retry")}</Text>
+                </Button>
+              </View>
+            ) : showBlank ? (
+              <View className="pt-16 items-center justify-center px-6 gap-1">
+                <Ionicons name="people-outline" size={32} color={theme.mutedForeground} />
+                <Text className="text-body text-muted-foreground text-center mt-2">
+                  {t("members.emptyTitle")}
+                </Text>
+                <Text className="text-caption text-muted-foreground/70 text-center">
+                  {t("members.emptyDescription")}
+                </Text>
+              </View>
+            ) : (
+              <View>
+                <SectionTitle>
+                  {t("members.sectionTitle", { count: sorted.length })}
+                </SectionTitle>
+                <View className="mx-4 rounded-xl border border-border bg-background overflow-hidden">
+                  {sorted.map((member, idx) => (
+                    <View key={member.id} className={cn(idx > 0 && "border-t border-border")}>
+                      <MemberRow
+                        member={member}
+                        currentUserId={user?.id}
+                        currentRole={role}
+                        ownerCount={ownerCount}
+                        onPress={() => {
+                          if (wsSlug) router.push(`/${wsSlug}/more/members/${member.id}`);
+                        }}
+                        onRoleChange={onRoleChange}
+                        onRemove={onRemoveMember}
+                      />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+          </>
         )}
       </ScrollView>
 

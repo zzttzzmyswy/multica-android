@@ -13,9 +13,13 @@
  * `memberListOptions` cache, so a refreshed list refreshes them too.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { MemberRole } from "@multica/core/types";
+import type { CreateShareLinkRequest, MemberRole } from "@multica/core/types";
 import { api } from "@/data/api";
-import { memberListOptions, invitationListOptions } from "@/data/queries/members";
+import {
+  memberListOptions,
+  invitationListOptions,
+  shareLinkListOptions,
+} from "@/data/queries/members";
 import { useWorkspaceStore } from "@/data/workspace-store";
 
 export function useUpdateMemberRole() {
@@ -80,6 +84,69 @@ export function useRevokeInvitation() {
       void qc.invalidateQueries({
         queryKey: invitationListOptions(wsId).queryKey,
       });
+    },
+  });
+}
+/**
+ * The cache keys a share-link write must invalidate (iteration 305).
+ *
+ * Extracted as a pure function for the same reason
+ * `project-access.ts`'s `projectAccessInvalidationKeys` is: the choice of which
+ * cache to drop is the part that can silently go wrong, and the mobile vitest
+ * lane is Node-only (`vitest.config.ts`), so it has no renderer to observe a
+ * hook through.
+ *
+ * **Why invalidate instead of patching — the whole point of this list.**
+ * `POST /api/workspaces/{id}/share-links` deactivates the workspace's previous
+ * link in the same transaction that inserts the new one
+ * (`DeactivateWorkspaceShareLinks` plus the partial unique index on
+ * `WHERE is_active`). An optimistic append would therefore leave the cached
+ * array holding the OLD row — already dead on the server — beside the new one,
+ * so the UI would show two links that both look usable when only one is. Web
+ * reaches the same conclusion (`invalidateQueries(workspaceKeys.shareLinks)`).
+ */
+export function shareLinkInvalidationKeys(wsId: string) {
+  return [shareLinkListOptions(wsId, true).queryKey];
+}
+
+/**
+ * Create a workspace share link (iteration 305).
+ *
+ * No optimistic write, and not the usual "patch with the response" either —
+ * see `shareLinkInvalidationKeys` for why the rotation makes both wrong. The
+ * settle invalidates and lets the list re-read the server's truth, which is
+ * also why the create dialog can close immediately: both the row and the tab's
+ * count come back from that one refetch.
+ */
+export function useCreateShareLink() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: (data: CreateShareLinkRequest) =>
+      api.createShareLink(wsId!, data),
+    onSettled: () => {
+      if (!wsId) return;
+      for (const queryKey of shareLinkInvalidationKeys(wsId)) {
+        void qc.invalidateQueries({ queryKey });
+      }
+    },
+  });
+}
+
+/** Revoke a share link. Idempotent on the server, so a repeat from a second
+ *  admin is a success; the list is re-read either way. */
+export function useRevokeShareLink() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: (linkId: string) => api.revokeShareLink(wsId!, linkId),
+    onSettled: () => {
+      if (!wsId) return;
+      for (const queryKey of shareLinkInvalidationKeys(wsId)) {
+        void qc.invalidateQueries({ queryKey });
+      }
     },
   });
 }

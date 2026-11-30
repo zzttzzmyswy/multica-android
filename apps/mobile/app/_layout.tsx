@@ -221,6 +221,12 @@ export default function RootLayout() {
                         <Stack.Screen name="index" />
                         <Stack.Screen name="(auth)" />
                         <Stack.Screen name="(app)" />
+                        {/* Share-link landing page. A ROOT route, outside
+                            `(app)`: its whole job is showing the invite
+                            preview to someone who is not signed in yet, and
+                            `(app)/_layout` would redirect them to /login
+                            before the preview request fired. */}
+                        <Stack.Screen name="join" />
                       </Stack>
                     </ActionSheetProvider>
                     <PortalHost />

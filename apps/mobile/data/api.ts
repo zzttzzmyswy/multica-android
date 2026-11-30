@@ -61,6 +61,10 @@ import type {
   SnoozedInboxIssue,
   InboxWorkspaceUnread,
   Invitation,
+  ShareLink,
+  ShareLinkInfo,
+  JoinShareLinkResult,
+  CreateShareLinkRequest,
   IssueEnvironmentCommand,
   IssueEnvironmentsResponse,
   StartIssueEnvironmentRequest,
@@ -418,6 +422,12 @@ import {
   UnsnoozeInboxResponseSchema,
   InvitationSchema,
   InvitationListSchema,
+  ShareLinkListSchema,
+  ShareLinkInfoSchema,
+  JoinShareLinkResultSchema,
+  EMPTY_SHARE_LINK_LIST,
+  EMPTY_SHARE_LINK_INFO,
+  EMPTY_JOIN_SHARE_LINK_RESULT,
   NotificationPreferenceResponseSchema,
   ListAutopilotRunsResponseSchema,
   ListLabelsResponseSchema,
@@ -785,6 +795,22 @@ class ApiClient {
     this.token = token;
   }
 
+  /**
+   * Whether requests currently carry a credential.
+   *
+   * The `onUnauthorized` hook needs this to tell two very different 401s
+   * apart. A 401 on a request that DID carry a token means the session is
+   * gone. A 401 on one that carried nothing means the request was anonymous —
+   * `/api/auth/refresh` runs at every cold start (before any token exists on a
+   * fresh install) and `/api/share-links/{code}` is public on purpose — and
+   * treating that as a session ending signs the user out and navigates to
+   * /login for no reason. That is exactly what ejected a signed-out visitor
+   * from the share-link landing page.
+   */
+  hasToken(): boolean {
+    return this.token !== null && this.token !== "";
+  }
+
   setOptions(options: ApiClientOptions) {
     this.options = { ...this.options, ...options };
   }
@@ -815,6 +841,9 @@ class ApiClient {
     if (this.token) {
       headers["Authorization"] = `Bearer ${this.token}`;
     }
+    // Captured before the request so the 401 handler can tell "this session
+    // expired" from "this request was anonymous" — see the `!res.ok` block.
+    const sentCredential = !!this.token;
     // Backend middleware (server/internal/middleware/workspace.go) resolves
     // slug → ws UUID and gates membership. Mirrors packages/core/api/client.ts.
     const slug = getCurrentSlug();
@@ -895,7 +924,16 @@ class ApiClient {
       // 401 sign-out hook: invoke once, let the platform layer (auth-store)
       // clear the token + navigate. Subsequent requests in flight will also
       // 401 and re-enter here, so the callback must be idempotent.
-      if (res.status === 401) {
+      //
+      // ONLY when a credential was actually sent. A request that carried no
+      // token cannot have had a session expire: `/api/auth/refresh` runs on
+      // every cold start (a fresh install reaches it with no token at all) and
+      // public endpoints like `/api/share-links/{code}` are meant to answer
+      // anonymous callers. Firing the hook for those signed the visitor out
+      // and navigated to /login — measured on device: opening a share link on a
+      // fresh install, the preview loaded correctly and then the page was
+      // replaced by the sign-in screen.
+      if (res.status === 401 && sentCredential) {
         this.options.onUnauthorized?.();
       }
 
@@ -1574,6 +1612,142 @@ class ApiClient {
     await this.fetch<void>(`/api/invitations/${invitationId}/decline`, {
       method: "POST",
     });
+  }
+
+  // ── Workspace share links (iteration 305) ────────────────────────────────
+  //
+  // Five endpoints, mirroring `share_link.go` on the server. Two rules shape
+  // every one of them:
+  //
+  //   1. **Reads parse with a drift-safe schema; writes go raw.** Same rule as
+  //      the rest of this file. The three read paths degrade to an empty list
+  //      rather than taking out the members page.
+  //   2. **`getShareLinkInfo` must work before login.** It is the only
+  //      unauthenticated call in this file: a recipient opening the link on a
+  //      fresh install has no token yet, yet must see "you're invited to X"
+  //      *before* being asked to sign in. Handing it the build-time default
+  //      host is also why it takes no workspace context — the code alone
+  //      identifies the workspace.
+
+  /**
+   * `GET /api/workspaces/{id}/share-links` — admin-only.
+   *
+   * The server enforces the role (`RequireWorkspaceRoleFromURL`); the UI gates
+   * the request itself so a plain member never fires a 403 on page load.
+   */
+  async listShareLinks(
+    workspaceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ShareLink[]> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/share-links`,
+      { signal: opts?.signal },
+    );
+    return parseWithFallback(raw, ShareLinkListSchema, EMPTY_SHARE_LINK_LIST, {
+      endpoint: "listShareLinks",
+    });
+  }
+
+  /**
+   * `POST /api/workspaces/{id}/share-links` — admin-only.
+   *
+   * **This deactivates the workspace's previous link inside the same
+   * transaction** (share_link.go's `DeactivateWorkspaceShareLinks` plus the
+   * partial unique index on `WHERE is_active`). So the caller must RE-READ the
+   * list rather than push the new row into its cache: the old row is now dead
+   * on the server, and a locally-appended new one would leave a list showing
+   * two links that both look live when only one is.
+   *
+   * Write endpoint per the mobile rule: raw fetch, so a refusal reaches the
+   * dialog's own error path instead of being swallowed by a fallback.
+   */
+  async createShareLink(
+    workspaceId: string,
+    data: CreateShareLinkRequest,
+  ): Promise<ShareLink> {
+    return this.fetch<ShareLink>(`/api/workspaces/${workspaceId}/share-links`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  /**
+   * `DELETE /api/workspaces/{id}/share-links/{linkId}` — admin-only, 204.
+   *
+   * Idempotent on the server (it is a plain UPDATE of a row already scoped by
+   * workspace), so a second revoke of a link another admin just killed is a
+   * success, not an error.
+   */
+  async revokeShareLink(
+    workspaceId: string,
+    linkId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/workspaces/${workspaceId}/share-links/${linkId}`,
+      { method: "DELETE" },
+    );
+  }
+
+  /**
+   * `GET /api/share-links/{code}` — PUBLIC, no auth.
+   *
+   * Mounted outside the authenticated group precisely so a not-yet-signed-in
+   * visitor can preview what they were invited to. It returns the workspace
+   * name/slug, the inviter's display name and the granted role — no ids, no
+   * email.
+   *
+   * Two consequences the landing page depends on:
+   *
+   *   - A 404 here means "invalid or expired", and that is the ONLY failure
+   *     this call can produce that the page should report. It must not be
+   *     conflated with "not logged in" — the request carries no credential in
+   *     the first place, so a 401 here would be the server's mistake, not the
+   *     user's. (`fetch` still fires `onUnauthorized` on a 401; that hook is
+   *     idempotent and the landing page re-reads the preview on return, so a
+   *     spurious sign-out cannot strand the visitor on a dead screen.)
+   *   - The response has no workspace id, by design. Navigation after a
+   *     successful join uses `joinByShareLink`'s own `workspace_slug`, never
+   *     this preview.
+   */
+  async getShareLinkInfo(
+    code: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ShareLinkInfo> {
+    const raw = await this.fetch<unknown>(
+      `/api/share-links/${encodeURIComponent(code)}`,
+      { signal: opts?.signal },
+    );
+    return parseWithFallback(
+      raw,
+      ShareLinkInfoSchema,
+      EMPTY_SHARE_LINK_INFO,
+      { endpoint: "getShareLinkInfo" },
+    );
+  }
+
+  /**
+   * `POST /api/share-links/join` — authenticated, no workspace context.
+   *
+   * `code` goes in the BODY, not the path: this route sits in the user-scoped
+   * group (router.go:2188), alongside `/api/invitations`, because the caller
+   * has no membership yet and therefore no workspace to scope the request to.
+   *
+   * Answers 409 `you are already a member of this workspace` — which the
+   * landing page treats as success (see `classifyShareLinkJoinError`) — plus
+   * `member_limit_reached` / `seat_capacity_full` / `seat_capacity_unavailable`
+   * for the three capacity refusals.
+   */
+  async joinByShareLink(code: string): Promise<JoinShareLinkResult> {
+    const raw = await this.fetch<unknown>("/api/share-links/join", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    return parseWithFallback(
+      raw,
+      JoinShareLinkResultSchema,
+      EMPTY_JOIN_SHARE_LINK_RESULT,
+      { endpoint: "joinByShareLink" },
+    );
   }
 
   async listAgents(opts?: {

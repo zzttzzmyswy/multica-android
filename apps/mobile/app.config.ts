@@ -37,7 +37,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? "Multica (Staging)"
         : "Multica (Dev)",
     slug: "multica-mobile",
-    version: "0.6.150",
+    version: "0.6.151",
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: "multica",
@@ -54,7 +54,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Convention: minor*100 + patch — keep it monotonic with every
       // `version` bump so self-hosted APK updates always upgrade. Shown as the
       // About-page "build" number (Constants.platform.android.versionCode).
-      versionCode: 750,
+      versionCode: 751,
       // Adaptive icon: separate full-bleed background + centered foreground so
       // Android launchers can mask them into circles / squiggles cleanly.
       adaptiveIcon: {
@@ -149,6 +149,21 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // cannot name the .dev package while its manifest names the production
       // one. See the plugin and docs/android-build.md.
       "./plugins/with-app-config-env.js",
+      // Claims `https://<web host>/join?code=...` for the app. The web members
+      // page's copy button hands out exactly that URL, and without an intent
+      // filter Android gives it to the browser — so a recipient who HAS the app
+      // installed still got a signed-out web tab.
+      //
+      // The host comes from EXPO_PUBLIC_WEB_URL (plus optional
+      // EXPO_PUBLIC_DEEPLINK_HOSTS), NOT hard-coded: an intent filter is
+      // compiled into the manifest while the server is a runtime setting, so a
+      // wildcard was tried first — and measured to lose intent resolution to
+      // Chrome, opening a first-run browser instead of the app. Naming the
+      // deployment is what actually works. Scoped by path (`/join`) so every
+      // other web URL stays in the browser, and no autoVerify (this deployment
+      // serves no assetlinks.json; a failed verification makes Android drop the
+      // filter entirely). `multica://join/<code>` covers every other host.
+      "./plugins/with-share-link-intent.js",
     ],
     extra: { APP_ENV: env },
   };

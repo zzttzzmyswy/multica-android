@@ -44,6 +44,17 @@ export function __resetRenewalScheduleForTests(): void {
  * surfacing it would report a session problem the reader does not have.
  */
 export async function renewSessionNow(): Promise<void> {
+  // Nothing to renew. `POST /api/auth/refresh` without a credential answers 401
+  // ("missing authorization"), and asking for one on a signed-out launch is
+  // pure downside: the server has nothing to renew, the response can only be a
+  // refusal, and it burns a round trip on the critical path of whatever the
+  // user actually opened. Measured in iteration 305: opening a share link cold
+  // made exactly one such call before the invite was even readable.
+  //
+  // (The 401 interceptor no longer signs anyone out for an anonymous request —
+  // see `data/api.ts`'s `sentCredential` — so this is no longer a correctness
+  // fix, but it is still the right request not to make.)
+  if (!api.hasToken()) return;
   if (inFlight) return inFlight;
   inFlight = (async () => {
     try {
