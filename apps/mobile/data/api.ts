@@ -224,6 +224,8 @@ import type {
   CommentSubIssueManualIssue,
   CommentSubIssueQuickCreate,
   WorkflowHandoffPreview,
+  ProjectProgressDetail,
+  ProjectActivityPage,
 } from "@multica/core/types";
 import type {
   CloudRuntimeNode,
@@ -432,6 +434,10 @@ import {
   ArchiveProjectResponseSchema,
   ProjectSubscriptionSchema,
   EMPTY_PROJECT_SUBSCRIPTION,
+  ProjectProgressDetailSchema,
+  EMPTY_PROJECT_PROGRESS_DETAIL,
+  ProjectActivityPageSchema,
+  EMPTY_PROJECT_ACTIVITY_PAGE,
   AssigneeFrequencyListSchema,
   EMPTY_ASSIGNEE_FREQUENCY_LIST,
   RuntimeListSchema,
@@ -5331,6 +5337,56 @@ class ApiClient {
       );
     }
     return parsed.data;
+  }
+
+  /**
+   * `GET /api/projects/{id}/progress` — the summary (also carried inline on
+   * the project itself) plus the weekly history, the forecast and the
+   * assignee / label breakdown (iteration 304).
+   *
+   * Read-shaped, so it degrades through `parseWithFallback`: a drifted body
+   * yields `EMPTY_PROJECT_PROGRESS_DETAIL` and the panel renders the summary
+   * from `project.progress` alone instead of failing the whole screen. The
+   * empty fallback's `forecast: null` is also what the panel reads as "no
+   * prediction available", which is the honest answer for a body we could not
+   * parse.
+   */
+  async getProjectProgress(
+    id: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProjectProgressDetail> {
+    return this.fetchValidated(
+      `/api/projects/${id}/progress`,
+      ProjectProgressDetailSchema,
+      EMPTY_PROJECT_PROGRESS_DETAIL,
+      { ...opts, endpoint: "GET /api/projects/:id/progress" },
+    );
+  }
+
+  /**
+   * `GET /api/projects/{id}/activity?before=<cursor>&limit=<n>` — one page of
+   * the project's issue activity, newest first (iteration 304).
+   *
+   * `before` is the previous page's `next_cursor`, echoed verbatim. It is a
+   * CURSOR, not an offset: paging by offset skips or repeats rows as soon as
+   * something new lands at the head of the feed, which is exactly what happens
+   * while a user is scrolling this list.
+   */
+  async listProjectActivity(
+    id: string,
+    params: { before?: string; limit?: number } = {},
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProjectActivityPage> {
+    const search = new URLSearchParams();
+    if (params.before) search.set("before", params.before);
+    if (params.limit) search.set("limit", String(params.limit));
+    const qs = search.toString();
+    return this.fetchValidated(
+      `/api/projects/${id}/activity${qs ? `?${qs}` : ""}`,
+      ProjectActivityPageSchema,
+      EMPTY_PROJECT_ACTIVITY_PAGE,
+      { ...opts, endpoint: "GET /api/projects/:id/activity" },
+    );
   }
 
   // --- Project members (MUL-8472, private projects) ---

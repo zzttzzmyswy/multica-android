@@ -87,6 +87,7 @@
     "./projects/mutations": "./projects/mutations.ts",
     "./projects/config": "./projects/config.ts",
     "./projects/archive": "./projects/archive.ts",
+    "./projects/progress": "./projects/progress.ts",
     "./plugins": "./plugins/index.ts",
     "./plugins/queries": "./plugins/queries.ts",
     "./plugins/mutations": "./plugins/mutations.ts",

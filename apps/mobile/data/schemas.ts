@@ -64,7 +64,15 @@ import type {
   PendingChatTasksResponse,
   PrioritizeQueuedChatTaskResponse,
   Project,
+  ProjectActivityEntry,
+  ProjectActivityPage,
   ProjectMember,
+  ProjectProgress,
+  ProjectProgressAssignee,
+  ProjectProgressDetail,
+  ProjectProgressForecast,
+  ProjectProgressLabel,
+  ProjectProgressPoint,
   ProjectResource,
   ProjectSubscription,
   ResourceLabelsResponse,
@@ -622,6 +630,136 @@ export const EMPTY_WORKFLOW_HANDOFF_PREVIEW: WorkflowHandoffPreview = {
   brief: "",
 };
 
+/**
+ * A project's progress summary (`Project.progress`, and the `progress` key of
+ * `GET /api/projects/{id}/progress`).
+ *
+ * `unit` is `.catch("issues")` rather than a strict literal: the only value the
+ * server sends today is "issues", and a future "points" unit must degrade to a
+ * readable number instead of failing the project parse.
+ */
+export const ProjectProgressSchema: z.ZodType<ProjectProgress> = z
+  .object({
+    unit: z.literal("issues").catch("issues"),
+    scope: z.number().default(0),
+    completed: z.number().default(0),
+    started: z.number().default(0),
+    unstarted: z.number().default(0),
+    cancelled: z.number().default(0),
+    percent: z.number().default(0),
+  })
+  .loose();
+
+const ProjectProgressAssigneeSchema: z.ZodType<ProjectProgressAssignee> = z
+  .object({
+    // Null is the UNASSIGNED bucket, a real row: filtering it out would make
+    // the breakdown's totals disagree with `scope`.
+    assignee_type: z.enum(["member", "agent", "squad"]).nullable().catch(null),
+    assignee_id: z.string().nullable().default(null),
+    scope: z.number().default(0),
+    completed: z.number().default(0),
+    started: z.number().default(0),
+  })
+  .loose();
+
+const ProjectProgressLabelSchema: z.ZodType<ProjectProgressLabel> = z
+  .object({
+    // Null is the "no label" bucket, for the same reason as the assignee row.
+    label_id: z.string().nullable().default(null),
+    scope: z.number().default(0),
+    completed: z.number().default(0),
+    started: z.number().default(0),
+  })
+  .loose();
+
+const ProjectProgressPointSchema: z.ZodType<ProjectProgressPoint> = z
+  .object({
+    // Calendar day ("YYYY-MM-DD"). Parsed as UTC midnight by the renderer —
+    // see `projects/progress.ts` — so it is deliberately left a string here.
+    date: z.string(),
+    scope: z.number().default(0),
+    started: z.number().default(0),
+    completed: z.number().default(0),
+  })
+  .loose();
+
+const ProjectProgressForecastSchema: z.ZodType<ProjectProgressForecast> = z
+  .object({
+    completion_date: z.string(),
+    weekly_velocity: z.number().default(0),
+  })
+  .loose();
+
+/**
+ * `GET /api/projects/{id}/progress` — the summary plus everything the progress
+ * panel draws. Every sub-list defaults to empty and the forecast to null, so a
+ * server that sends only `progress` still renders a usable panel.
+ */
+export const ProjectProgressDetailSchema: z.ZodType<ProjectProgressDetail> = z
+  .object({
+    progress: ProjectProgressSchema,
+    by_assignee: z.array(ProjectProgressAssigneeSchema).default([]),
+    by_label: z.array(ProjectProgressLabelSchema).default([]).catch([]),
+    history: z.array(ProjectProgressPointSchema).default([]),
+    // Null is an ANSWER here ("not enough recent data to forecast"), not a
+    // missing field — the panel then says so instead of showing a date.
+    forecast: ProjectProgressForecastSchema.nullable().default(null).catch(null),
+  })
+  .loose();
+
+export const EMPTY_PROJECT_PROGRESS_DETAIL: ProjectProgressDetail = {
+  progress: {
+    unit: "issues",
+    scope: 0,
+    completed: 0,
+    started: 0,
+    unstarted: 0,
+    cancelled: 0,
+    percent: 0,
+  },
+  by_assignee: [],
+  by_label: [],
+  history: [],
+  forecast: null,
+};
+
+/**
+ * One entry of `GET /api/projects/{id}/activity`.
+ *
+ * `action` / `details` deliberately mirror the issue timeline's vocabulary so
+ * the existing `formatActivity` renders both — and an action this client does
+ * not know must still render (API Response Compatibility), which is why
+ * `action` is a plain string with no enum.
+ */
+const ProjectActivityEntrySchema: z.ZodType<ProjectActivityEntry> = z
+  .object({
+    id: z.string(),
+    issue_id: z.string(),
+    issue_identifier: z.string().default(""),
+    issue_title: z.string().default(""),
+    issue_status: z.string().default(""),
+    actor_type: z.string().default(""),
+    actor_id: z.string().default(""),
+    action: z.string(),
+    details: z.record(z.string(), z.unknown()).default({}).catch({}),
+    created_at: z.string(),
+  })
+  .loose();
+
+/** One page of the project activity feed. `next_cursor: null` is the last
+ *  page — it is a CURSOR, not an offset, so it must be echoed back verbatim. */
+export const ProjectActivityPageSchema: z.ZodType<ProjectActivityPage> = z
+  .object({
+    entries: z.array(ProjectActivityEntrySchema).default([]),
+    next_cursor: z.string().nullable().default(null),
+  })
+  .loose();
+
+export const EMPTY_PROJECT_ACTIVITY_PAGE: ProjectActivityPage = {
+  entries: [],
+  next_cursor: null,
+};
+
 export const ProjectSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),
@@ -653,6 +791,12 @@ export const ProjectSchema = z.object({
   archived_at: z.string().nullable().default(null),
   archived_by_type: z.string().nullable().default(null),
   archived_by_id: z.string().nullable().default(null),
+  // The progress summary. `.optional()` — NOT `.default(...)` — because the
+  // two states are different answers: an ABSENT field means "this server does
+  // not compute progress" (fall back to issue_count / done_count), while a
+  // present all-zero object means "this project has no issues". Defaulting
+  // would erase that distinction and make every old-server project read 0%.
+  progress: ProjectProgressSchema.optional().catch(undefined),
   created_at: z.string(),
   updated_at: z.string(),
   issue_count: z.number().default(0),

@@ -12,6 +12,97 @@ export type ProjectPriority = "urgent" | "high" | "medium" | "low" | "none";
  */
 export type ProjectVisibility = "workspace" | "private";
 
+/**
+ * A project's progress by issue count (`GET /api/projects/{id}` carries it, and
+ * `GET /api/projects/{id}/progress` returns it alongside the breakdown).
+ *
+ * `scope` is the number of issues that COUNT toward progress: cancelled issues
+ * are excluded and reported separately in `cancelled`. That is why
+ * `completed / scope` is not the same ratio as `done_count / issue_count` —
+ * the latter's numerator and denominator both include cancelled issues.
+ */
+export interface ProjectProgress {
+  unit: "issues";
+  scope: number;
+  completed: number;
+  started: number;
+  unstarted: number;
+  cancelled: number;
+  /** completed / scope, rounded down; 0 when scope is 0. */
+  percent: number;
+}
+
+/** One assignee's slice of a project's issues. `assignee_type` is null for the
+ *  unassigned bucket, which is a real row rather than a gap. */
+export interface ProjectProgressAssignee {
+  assignee_type: "member" | "agent" | "squad" | null;
+  assignee_id: string | null;
+  scope: number;
+  completed: number;
+  started: number;
+}
+
+/** Issues carrying one label; an issue with several labels counts under each.
+ *  `label_id: null` is the "no label" bucket — dropping it makes the label
+ *  breakdown's totals disagree with `scope`. */
+export interface ProjectProgressLabel {
+  label_id: string | null;
+  scope: number;
+  completed: number;
+  started: number;
+}
+
+/** One weekly sample; `date` is a calendar day ("YYYY-MM-DD"), the last one is
+ *  the day the request was served. */
+export interface ProjectProgressPoint {
+  date: string;
+  scope: number;
+  started: number;
+  completed: number;
+}
+
+export interface ProjectProgressForecast {
+  completion_date: string;
+  weekly_velocity: number;
+}
+
+/** `GET /api/projects/{id}/progress` — the summary plus everything the
+ *  progress panel draws. */
+export interface ProjectProgressDetail {
+  progress: ProjectProgress;
+  by_assignee: ProjectProgressAssignee[];
+  by_label: ProjectProgressLabel[];
+  history: ProjectProgressPoint[];
+  forecast: ProjectProgressForecast | null;
+}
+
+/**
+ * One activity on an issue in the project, carrying the issue it happened on.
+ *
+ * Deliberately NOT a `TimelineEntry`: the project feed has no comments, and it
+ * must name its issue so a row can link out. `action` / `details` are the same
+ * vocabulary as the issue timeline, so `formatActivity` renders both.
+ */
+export interface ProjectActivityEntry {
+  id: string;
+  issue_id: string;
+  issue_identifier: string;
+  issue_title: string;
+  issue_status: string;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+/** One page of `GET /api/projects/{id}/activity`. */
+export interface ProjectActivityPage {
+  entries: ProjectActivityEntry[];
+  /** Reads the next older page; null on the last one. */
+  next_cursor: string | null;
+}
+
 export interface Project {
   id: string;
   workspace_id: string;
@@ -57,6 +148,17 @@ export interface Project {
   archived_at?: string | null;
   archived_by_type?: "member" | "agent" | null;
   archived_by_id?: string | null;
+  /**
+   * The project's progress summary. Optional because older servers omit it —
+   * read it through `getProjectProgress` (`projects/progress.ts`), which
+   * falls back to `issue_count` / `done_count` when the field is absent.
+   *
+   * Do NOT derive the percentage locally when this IS present: `scope`
+   * excludes cancelled issues while `issue_count` includes them, so a local
+   * division reports a different number than the browser shows for the same
+   * project.
+   */
+  progress?: ProjectProgress;
 }
 
 /**

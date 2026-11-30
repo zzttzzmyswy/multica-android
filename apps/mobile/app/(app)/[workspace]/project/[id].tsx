@@ -1,6 +1,7 @@
 /**
- * Project detail screen. Collapsible header + full issue workbench:
+ * Project detail screen. Three sub-tabs (iteration 304) over one project read:
  *
+ *   ── 概览 (overview, the default) ──
  *   Header card (icon + title + description, tap → edit)
  *   Properties section (Status / Priority / Lead — tap chip → picker)
  *   Resources section (read-only by default, "Add" button → resource form)
@@ -11,6 +12,16 @@
  *   above the board in board mode. Replaces the old read-only
  *   ProjectRelatedIssues list.
  *
+ *   ── 进度 (progress) ──
+ *   The server's summary bar (completed / started over `scope`, which excludes
+ *   cancelled issues), the weekly trend with the forecast and due-date lines,
+ *   the predicted-finish sentence, and the per-assignee / per-label breakdown.
+ *   Tapping a breakdown row narrows the overview's issue list to it.
+ *
+ *   ── 活动 (activity) ──
+ *   Every status / assignee / priority / date change across the project's
+ *   issues, newest first, cursor-paginated. Each row opens its issue.
+ *
  * Per-record realtime: `useProjectRealtime(id, onDeleted=back)` subscribes
  * to `project:updated` (full replace) and `project:deleted` (pop back).
  *
@@ -20,8 +31,15 @@
  * (iteration 303 — 「订阅全部任务」 ⇄ 「取消订阅项目」, present only once the
  * subscription read has answered) and Archive / Restore (iteration 302).
  */
-import { useCallback } from "react";
-import { ActivityIndicator, Alert, Linking, View } from "react-native";
+import { useCallback, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  RefreshControl,
+  ScrollView,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,6 +52,11 @@ import { ProjectPropertiesSection } from "@/components/project/project-propertie
 import { ProjectIssueSurface } from "@/components/project/project-issue-surface";
 import { ProjectResourcesSection } from "@/components/project/project-resources-section";
 import { ProjectArchivedNotice } from "@/components/project/project-archived-notice";
+import { ProjectProgressPanel } from "@/components/project/project-progress-panel";
+import { ProjectBreakdown, type BreakdownFilter } from "@/components/project/project-breakdown";
+import { ProjectActivityFeed } from "@/components/project/project-activity-feed";
+import { ProjectTabs, type ProjectDetailTab } from "@/components/project/project-tabs";
+import { useProjectIssuesViewStore } from "@/data/stores/project-issues-view-store";
 import {
   projectDetailOptions,
   projectResourcesOptions,
@@ -100,6 +123,46 @@ export default function ProjectDetail() {
   // EMPTY_PROJECT carries an empty id — parseWithFallback returned the
   // fallback because the response shape drifted. Treat as "not found".
   const projectMissing = !project || project.id === "";
+
+  // Sub-tabs (iteration 304): 概览 / 进度 / 活动, mirroring web's project
+  // detail split. Overview keeps the existing header + properties + resources
+  // + issue workbench; 进度 adds the trend, forecast and per-assignee split;
+  // 活动 is the project-wide issue history.
+  const [tab, setTab] = useState<ProjectDetailTab>("overview");
+
+  // Breakdown rows narrow the issue surface. They write through the SAME
+  // store the filter sheet writes to, so a tapped row shows up as a filter
+  // chip the user can clear — rather than a hidden second filter layer that
+  // would leave them unable to see (or undo) what they had done.
+  const clearFilters = useProjectIssuesViewStore((s) => s.clearFilters);
+  const toggleAssigneeFilter = useProjectIssuesViewStore((s) => s.toggleAssigneeFilter);
+  const toggleNoAssignee = useProjectIssuesViewStore((s) => s.toggleNoAssignee);
+  const toggleLabelFilter = useProjectIssuesViewStore((s) => s.toggleLabelFilter);
+  // Built here, not at module scope: the labels are localized.
+  const TABS: { value: ProjectDetailTab; label: string }[] = [
+    { value: "overview", label: t("project.tabOverview") },
+    { value: "progress", label: t("project.tabProgress") },
+    { value: "activity", label: t("project.tabActivity") },
+  ];
+
+  const onBreakdownFilter = useCallback(
+    (filter: BreakdownFilter) => {
+      // Replace, not add: tapping "Alice" after "Bob" means "show me Alice",
+      // and stacking the two would show an empty list on a project where
+      // nobody is both.
+      clearFilters();
+      if (filter.kind === "assignee") {
+        toggleAssigneeFilter({ type: filter.type, id: filter.id });
+      } else if (filter.kind === "unassigned") {
+        toggleNoAssignee();
+      } else {
+        toggleLabelFilter(filter.id);
+      }
+      // Land on the list that now reflects the filter.
+      setTab("overview");
+    },
+    [clearFilters, toggleAssigneeFilter, toggleNoAssignee, toggleLabelFilter],
+  );
 
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const { data: pins } = useQuery(pinListOptions(wsId, userId));
@@ -237,90 +300,135 @@ export default function ProjectDetail() {
         </View>
       ) : (
         <View className="flex-1">
-          <ProjectIssueSurface
-            projectId={id}
-            onRefreshMeta={onRefreshMeta}
-            refreshingMeta={detail.isRefetching}
-            header={
-              <View>
-                {isProjectArchived(project) ? (
-                  <ProjectArchivedNotice
-                    onRestore={() => archiveFlow.requestRestore(project)}
-                    restoring={archiveFlow.pending}
-                  />
-                ) : null}
-                <ProjectHeaderCard
-                  project={project}
-                  onEdit={() => {
-                    if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
-                  }}
+          {/* Pinned above every panel, including the overview. It was
+              originally inside the overview's scrolling header, which put the
+              same control in two different places on one screen — it scrolled
+              away here and stayed put on the other two tabs, so switching tabs
+              moved the thing you had just tapped. */}
+          <ProjectTabs tabs={TABS} value={tab} onChange={setTab} />
+
+          {tab === "progress" ? (
+            <ScrollView
+              className="flex-1"
+              contentContainerStyle={{ paddingBottom: 32 }}
+              refreshControl={
+                <RefreshControl
+                  refreshing={detail.isRefetching}
+                  onRefresh={() => void onRefreshMeta()}
                 />
-                <ProjectPropertiesSection
-                  project={project}
-                  onPressStatus={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/status",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressPriority={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/priority",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressLead={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/lead",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressStartDate={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/start-date",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressDueDate={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/due-date",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressWorkflow={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/workflow",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                  onPressAccess={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/picker/access",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                />
-                <ProjectResourcesSection
-                  projectId={id}
-                  onAdd={() => {
-                    if (wsSlug)
-                      router.push({
-                        pathname: "/[workspace]/project/[id]/add-resource",
-                        params: { workspace: wsSlug, id },
-                      });
-                  }}
-                />
-                <View className="h-3" />
+              }
+            >
+              <View className="px-4 pt-3">
+                <ProjectProgressPanel project={project} />
               </View>
-            }
-          />
+              <View className="mt-4 px-4">
+                <ProjectBreakdown project={project} onFilter={onBreakdownFilter} />
+              </View>
+            </ScrollView>
+          ) : tab === "activity" ? (
+            <ScrollView
+              className="flex-1"
+              contentContainerStyle={{ paddingBottom: 32 }}
+              refreshControl={
+                <RefreshControl
+                  refreshing={detail.isRefetching}
+                  onRefresh={() => void onRefreshMeta()}
+                />
+              }
+            >
+              <View className="px-4 pt-3 pb-2">
+                <Text className="text-caption text-muted-foreground">
+                  {t("project.activityHint")}
+                </Text>
+              </View>
+              <ProjectActivityFeed projectId={id} />
+            </ScrollView>
+          ) : (
+            <ProjectIssueSurface
+              projectId={id}
+              onRefreshMeta={onRefreshMeta}
+              refreshingMeta={detail.isRefetching}
+              header={
+                <View>
+                  {isProjectArchived(project) ? (
+                    <ProjectArchivedNotice
+                      onRestore={() => archiveFlow.requestRestore(project)}
+                      restoring={archiveFlow.pending}
+                    />
+                  ) : null}
+                  <ProjectHeaderCard
+                    project={project}
+                    onEdit={() => {
+                      if (wsSlug) router.push(`/${wsSlug}/project/${id}/edit`);
+                    }}
+                  />
+                  <ProjectPropertiesSection
+                    project={project}
+                    onPressStatus={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/status",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressPriority={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/priority",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressLead={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/lead",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressStartDate={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/start-date",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressDueDate={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/due-date",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressWorkflow={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/workflow",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                    onPressAccess={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/picker/access",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                  />
+                  <ProjectResourcesSection
+                    projectId={id}
+                    onAdd={() => {
+                      if (wsSlug)
+                        router.push({
+                          pathname: "/[workspace]/project/[id]/add-resource",
+                          params: { workspace: wsSlug, id },
+                        });
+                    }}
+                  />
+                  <View className="h-3" />
+                </View>
+              }
+            />
+          )}
         </View>
       )}
     </SafeAreaView>

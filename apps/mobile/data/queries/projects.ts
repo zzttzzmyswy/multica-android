@@ -43,6 +43,14 @@ export const projectKeys = {
   // Under the detail prefix on purpose: leaving the project forgets it.
   subscription: (wsId: string | null, id: string) =>
     [...projectKeys.all(wsId), "detail", id, "subscription"] as const,
+  // The progress panel's series / forecast / breakdown (iteration 304). Under
+  // the detail prefix for the same reason web puts it there: every issue
+  // mutation that invalidates the project detail also refreshes the trend and
+  // the per-assignee split, which are nothing but aggregates OF those issues.
+  progress: (wsId: string | null, id: string) =>
+    [...projectKeys.all(wsId), "detail", id, "progress"] as const,
+  activity: (wsId: string | null, id: string) =>
+    [...projectKeys.all(wsId), "detail", id, "activity"] as const,
 };
 
 /**
@@ -108,6 +116,53 @@ export const projectDetailOptions = (wsId: string | null, id: string) =>
   queryOptions({
     queryKey: projectKeys.detail(wsId, id),
     queryFn: ({ signal }) => api.getProject(id, { signal }),
+    enabled: !!wsId && !!id,
+  });
+
+/**
+ * `GET /api/projects/{id}/progress` (iteration 304) — the weekly series, the
+ * forecast and the assignee / label breakdown.
+ *
+ * Separate from the detail read even though the detail also carries
+ * `progress`: the summary is cheap and comes with the project, while the
+ * series costs a query of its own, and the header must render its percentage
+ * from the detail alone rather than waiting on this. `enabled` mirrors the
+ * other project queries — asking about a project the screen has not loaded is
+ * a request whose answer the caller throws away.
+ */
+export const projectProgressOptions = (wsId: string | null, id: string) =>
+  queryOptions({
+    queryKey: projectKeys.progress(wsId, id),
+    queryFn: ({ signal }) => api.getProjectProgress(id, { signal }),
+    enabled: !!wsId && !!id,
+  });
+
+/**
+ * `GET /api/projects/{id}/activity` (iteration 304) — newest first, a page at
+ * a time.
+ *
+ * The page param is the previous page's `next_cursor`, echoed verbatim.
+ * `undefined` starts the feed. It is a CURSOR, not an offset: paging by
+ * offset skips or repeats rows the moment something lands at the head of the
+ * feed, which on a busy project is every few seconds.
+ */
+export const PROJECT_ACTIVITY_PAGE_SIZE = 30;
+
+export const projectActivityOptions = (
+  wsId: string | null,
+  id: string,
+  pageSize: number = PROJECT_ACTIVITY_PAGE_SIZE,
+) =>
+  infiniteQueryOptions({
+    queryKey: [...projectKeys.activity(wsId, id), pageSize],
+    queryFn: ({ pageParam, signal }) =>
+      api.listProjectActivity(
+        id,
+        { before: pageParam, limit: pageSize },
+        { signal },
+      ),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: !!wsId && !!id,
   });
 
