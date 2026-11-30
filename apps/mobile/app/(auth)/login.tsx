@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { KeyboardAvoidingView, ScrollView, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
@@ -25,12 +25,20 @@ import {
 } from "@/data/server-config";
 import { isConnectionError, mapAuthError } from "@/lib/auth-error";
 import { keyboardBehavior } from "@/lib/keyboard";
+import { safeNextPath } from "@/lib/auth-next-path";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { useTranslation } from "@/lib/i18n/react";
 
 export default function Login() {
   const { t } = useTranslation();
   const palette = useThemePalette();
+  // Where to go once the session exists. Set by the share-link landing page
+  // (`app/join`), which must be reachable while signed out: a recipient taps
+  // "Sign in to join", signs in here, and has to land back on the invite
+  // rather than on the default workspace inbox. Only an in-app relative path
+  // is honoured — see `safeNextPath`.
+  const { next } = useLocalSearchParams<{ next?: string }>();
+  const nextTarget = safeNextPath(next);
   const sendCode = useAuthStore((s) => s.sendCode);
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -59,7 +67,12 @@ export default function Login() {
     setFailedServer(null);
     try {
       await sendCode(trimmed);
-      router.push({ pathname: "/verify", params: { email: trimmed } });
+      router.push({
+        pathname: "/verify",
+        params: nextTarget
+          ? { email: trimmed, next: nextTarget }
+          : { email: trimmed },
+      });
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(mapAuthError(err, t("login.sendCodeError"), t));

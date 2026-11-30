@@ -42,6 +42,9 @@ import type {
   InboxItem,
   SnoozedInboxIssue,
   Invitation,
+  ShareLink,
+  ShareLinkInfo,
+  JoinShareLinkResult,
   IssueLabelsResponse,
   IssueStatusCategory,
   IssueStatusEntry,
@@ -1957,6 +1960,105 @@ export const EMPTY_INVITATION: Invitation = {
 
 export const InvitationListSchema = z.array(InvitationSchema).default([]);
 export const EMPTY_INVITATION_LIST: Invitation[] = [];
+
+/**
+ * A workspace share link (iteration 305).
+ *
+ * Two fields carry deliberate looseness and both come from the live server:
+ *
+ *   - `expires_at` / `max_uses` are nullable rather than optional because the
+ *     API sends them with `omitempty`, and "no cap" must stay distinguishable
+ *     from "zero". `.nullable().default(null)` handles both a missing key and
+ *     an explicit null — an old backend and a new one mean the same thing here.
+ *   - `role` stays `z.string()`. The server stores and returns whatever role
+ *     the row holds (`guest` already exists behind a flag); narrowing it to
+ *     `MemberRole` would relabel an admin link as a member one. The UI narrows
+ *     for its own picker via `shareLinkRoleOption`.
+ *
+ * `use_count` is coerced from a number and floored: a malformed negative would
+ * otherwise print as "-3 uses".
+ */
+export const ShareLinkSchema: z.ZodType<ShareLink> = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string().default(""),
+    code: z.string().default(""),
+    created_by: z.string().default(""),
+    role: z.string().default("member"),
+    expires_at: z.string().nullable().default(null),
+    max_uses: z.number().nullable().default(null),
+    use_count: z.number().default(0),
+    is_active: z.boolean().default(true),
+    created_at: z.string().default(""),
+    creator_name: z.string().optional(),
+    creator_email: z.string().optional(),
+  })
+  .loose();
+
+export const ShareLinkListSchema = z.array(ShareLinkSchema).default([]);
+export const EMPTY_SHARE_LINK_LIST: ShareLink[] = [];
+
+/**
+ * The unauthenticated pre-join preview.
+ *
+ * `workspace_slug` is required rather than defaulted: the landing page's whole
+ * job after a successful join is navigating into that workspace, and a preview
+ * without a slug cannot do it. Falling back to `""` would render a "join" card
+ * whose confirmation goes nowhere.
+ */
+export const ShareLinkInfoSchema: z.ZodType<ShareLinkInfo> = z
+  .object({
+    workspace_name: z.string().default(""),
+    workspace_slug: z.string().default(""),
+    creator_name: z.string().optional(),
+    role: z.string().default("member"),
+  })
+  .loose();
+
+export const JoinShareLinkResultSchema: z.ZodType<JoinShareLinkResult> = z
+  .object({
+    member: MemberWithUserSchema,
+    workspace_id: z.string().default(""),
+    workspace_slug: z.string().default(""),
+  })
+  .loose();
+
+/**
+ * The pre-join preview's fallback.
+ *
+ * Deliberately carries an EMPTY name and slug rather than a plausible-looking
+ * one: schema drift must render as "we could not load this invite", never as a
+ * card inviting the user into a workspace called "". `workspace_name === ""`
+ * is what the landing page branches on.
+ */
+export const EMPTY_SHARE_LINK_INFO: ShareLinkInfo = {
+  workspace_name: "",
+  workspace_slug: "",
+  role: "member",
+};
+
+/**
+ * The join response's fallback.
+ *
+ * Same reasoning as above, one step sharper: `workspace_slug === ""` is the
+ * only signal that the join response was unreadable, and the landing page
+ * refuses to navigate on it (a navigation to `//inbox` is a dead route). The
+ * member's `id` is what distinguishes a real response.
+ */
+export const EMPTY_JOIN_SHARE_LINK_RESULT: JoinShareLinkResult = {
+  member: {
+    id: "",
+    workspace_id: "",
+    user_id: "",
+    role: "member",
+    created_at: "",
+    name: "",
+    email: "",
+    avatar_url: null,
+  },
+  workspace_id: "",
+  workspace_slug: "",
+};
 
 const AgentInvocationTargetSchema: z.ZodType<AgentInvocationTarget> = z
   .object({

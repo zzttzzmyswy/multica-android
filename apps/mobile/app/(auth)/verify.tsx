@@ -17,6 +17,7 @@ import {
 } from "@/data/server-config";
 import { classifyError, isConnectionError, mapAuthError } from "@/lib/auth-error";
 import { keyboardBehavior } from "@/lib/keyboard";
+import { safeNextPath } from "@/lib/auth-next-path";
 import { useTranslation } from "@/lib/i18n/react";
 
 const CODE_LENGTH = 6;
@@ -26,7 +27,15 @@ export default function Verify() {
   const { t } = useTranslation();
   const sendCode = useAuthStore((s) => s.sendCode);
   const verifyCode = useAuthStore((s) => s.verifyCode);
-  const { email = "" } = useLocalSearchParams<{ email?: string }>();
+  const { email = "", next } = useLocalSearchParams<{
+    email?: string;
+    next?: string;
+  }>();
+  // Where to land once the session exists. The share-link landing page sends
+  // this so a recipient returns to the invite instead of the default inbox;
+  // `safeNextPath` is what stops a crafted link from turning sign-in into an
+  // open redirect. Absent for every other entry point.
+  const nextTarget = safeNextPath(next);
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +92,10 @@ export default function Verify() {
     try {
       await verifyCode(email, value);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.replace("/");
+      // Back to whatever asked for the sign-in (the share-link invite), else
+      // the normal entry redirect. `replace`, not `push`: the auth screens
+      // must not stay on the stack behind a live session.
+      router.replace(nextTarget ?? "/");
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(mapAuthError(err, t("verify.codeError"), t));

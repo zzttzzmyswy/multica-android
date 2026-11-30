@@ -78,7 +78,7 @@ export type {
   AgentConversationStarter,
 } from "./agent";
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES } from "./agent";
-export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation } from "./workspace";
+export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo, JoinShareLinkResult, CreateShareLinkRequest } from "./workspace";
 export type {
   PluginBinding,
   PluginInstallation,
