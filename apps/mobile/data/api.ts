@@ -109,6 +109,8 @@ import type {
   ListLarkInstallationsResponse,
   ListSlackInstallationsResponse,
   ListDingTalkInstallationsResponse,
+  ListDingTalkGroupsResponse,
+  ListDingTalkGroupsParams,
   ListWecomInstallationsResponse,
   RegisterSlackBYORequest,
   RegisterDingTalkBYORequest,
@@ -512,6 +514,8 @@ import {
   EMPTY_SLACK_INSTALLATION,
   DingTalkInstallationSchema,
   EMPTY_DINGTALK_INSTALLATION,
+  ListDingTalkGroupsResponseSchema,
+  EMPTY_LIST_DINGTALK_GROUPS_RESPONSE,
   WecomInstallationSchema,
   EMPTY_WECOM_INSTALLATION,
   ResourceLabelsResponseSchema,
@@ -685,6 +689,22 @@ const CHAT_MESSAGES_PAGE_LIMIT = 50;
  *  handler enforces `listChildrenByParentsLimit = 200`). This path pages a
  *  LIST response, so the list's 100-row clamp is the binding constraint. */
 export const ISSUES_BY_IDS_CHUNK_SIZE = 100;
+
+/** Build the query string for a DingTalk group listing. Mirrors core's
+ *  `dingTalkGroupSearch` (packages/core/api/client.ts) one-for-one.
+ *
+ *  Only the four documented params are forwarded: the server rejects an unknown
+ *  `activity` value with 400 and demands `installation_id` whenever `activity`
+ *  is set, so forwarding a stray key would turn a legitimate read into a 400. */
+function dingTalkGroupSearch(params: ListDingTalkGroupsParams): string {
+  const search = new URLSearchParams();
+  if (params.activity) search.set("activity", params.activity);
+  if (params.installationId) search.set("installation_id", params.installationId);
+  if (params.offset !== undefined) search.set("offset", String(params.offset));
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  const encoded = search.toString();
+  return encoded ? `?${encoded}` : "";
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -2739,6 +2759,95 @@ class ApiClient {
   ): Promise<void> {
     await this.fetch<void>(
       `/api/workspaces/${workspaceId}/dingtalk/installations/${installationId}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // ── DingTalk observed-group inventory ────────────────────────────────
+  //
+  // Read-only since MUL-6426 retired mutable group routing: an inbound group
+  // message always targets the installation's own agent, so there is no
+  // "reassign this group" call any more. What remains is the inventory of
+  // groups each bot has been @mentioned in, plus "forget" (drop the
+  // observation, keep every message).
+  //
+  // Two scopes, because the server authorizes them differently even though the
+  // body shape is identical:
+  //   * workspace — owners/admins get everything, members only the bots of
+  //     Agents they can already open;
+  //   * agent     — the Agent detail gate itself, so the phone never has to
+  //     re-derive visibility client-side.
+
+  /** Workspace-level inventory. `activity: "inactive"` pages observations older
+   *  than the server's 90-day window and REQUIRES `installationId`. */
+  async listDingTalkGroups(
+    workspaceId: string,
+    params: ListDingTalkGroupsParams = {},
+  ): Promise<ListDingTalkGroupsResponse> {
+    const search = dingTalkGroupSearch(params);
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>(
+        `/api/workspaces/${workspaceId}/dingtalk/groups${search}`,
+      );
+    } catch (error) {
+      // An installed client can be newer than the server it points at. A
+      // backend predating group discovery 404s this additive endpoint, and the
+      // first admin-only version answered 403 to members; both mean "this
+      // client cannot use the workspace inventory", which is the same answer as
+      // "no groups". Every other failure stays visible — a 500 must not read as
+      // an empty inventory.
+      if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        return EMPTY_LIST_DINGTALK_GROUPS_RESPONSE;
+      }
+      throw error;
+    }
+    return parseWithFallback(
+      raw,
+      ListDingTalkGroupsResponseSchema,
+      EMPTY_LIST_DINGTALK_GROUPS_RESPONSE,
+      { endpoint: "listDingTalkGroups" },
+    );
+  }
+
+  /** Agent-scoped inventory. Only a 404 degrades to empty here: this endpoint
+   *  is gated by the Agent's own view permission, so a 403 is a REAL
+   *  authorization answer the caller must see rather than a version-skew
+   *  artifact (matching core's `listAgentDingTalkGroups`). */
+  async listAgentDingTalkGroups(
+    agentId: string,
+    params: ListDingTalkGroupsParams = {},
+  ): Promise<ListDingTalkGroupsResponse> {
+    const search = dingTalkGroupSearch(params);
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>(
+        `/api/agents/${agentId}/dingtalk/groups${search}`,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return EMPTY_LIST_DINGTALK_GROUPS_RESPONSE;
+      }
+      throw error;
+    }
+    return parseWithFallback(
+      raw,
+      ListDingTalkGroupsResponseSchema,
+      EMPTY_LIST_DINGTALK_GROUPS_RESPONSE,
+      { endpoint: "listAgentDingTalkGroups" },
+    );
+  }
+
+  /** Remove one observation from the inventory. Owner/admin only (the router
+   *  enforces it); nothing in DingTalk is deleted and a later @mention makes the
+   *  group reappear. 204 on success. */
+  async forgetDingTalkGroup(
+    workspaceId: string,
+    installationId: string,
+    conversationId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/workspaces/${workspaceId}/dingtalk/installations/${installationId}/groups/${encodeURIComponent(conversationId)}`,
       { method: "DELETE" },
     );
   }

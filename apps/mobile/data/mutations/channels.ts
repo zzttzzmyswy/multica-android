@@ -77,6 +77,33 @@ export function useDisconnectDingTalkInstallation() {
   });
 }
 
+/** Drop ONE observed DingTalk group from the inventory.
+ *
+ *  Invalidation, never an optimistic removal. The server's `DELETE` answers 204
+ *  and the row's absence is what the list is: patching the cache would show a
+ *  group as gone while the request was still in flight, and a failure would
+ *  have to put it back — a flicker on a row the user just decided to remove.
+ *
+ *  Both subtrees are invalidated because the same group appears twice with
+ *  different filtering: the workspace inventory (`groups`) and the per-Agent
+ *  one (`agentGroups`). Refetching only the surface that was tapped would leave
+ *  the other claiming the group still exists until its next 5s poll, which is
+ *  the "two screens disagree" failure this codebase keeps closing.
+ *
+ *  `installations` is deliberately NOT invalidated: forgetting an observation
+ *  does not change any bot's binding, and refetching it would re-render the
+ *  whole channel card for nothing. */
+export function useForgetDingTalkGroup() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  return useMutation({
+    mutationFn: (vars: { installationId: string; conversationId: string }) =>
+      api.forgetDingTalkGroup(wsId ?? "", vars.installationId, vars.conversationId),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: dingtalkKeys.groups(wsId) }),
+  });
+}
+
 export function useRegisterWecomBYO() {
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);

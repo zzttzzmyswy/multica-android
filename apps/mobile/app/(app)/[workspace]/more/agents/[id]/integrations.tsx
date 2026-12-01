@@ -40,6 +40,10 @@ import { Button } from "@/components/ui/button";
 import { CatalogStatus } from "@/components/catalog/catalog-status";
 import { LarkInstallDialog, type LarkRegion } from "@/components/agent/lark-install-dialog";
 import { ChannelByoDialog } from "@/components/agent/channel-byo-dialog";
+import {
+  DingTalkBotGroups,
+  shouldMountGroupInventory,
+} from "@/components/agent/dingtalk-bot-groups";
 import { ActionSheet } from "@/lib/action-sheet";
 import { recordRead } from "@/lib/catalog-read";
 import { actorNameText, type ActorNameState } from "@/lib/actor-name-state";
@@ -313,6 +317,8 @@ export default function AgentIntegrationsPage() {
               onBindInBrowser={openBindInBrowser}
               onDisconnect={(install) => confirmDisconnect(channel.key, install)}
               resolveActorName={resolveActorName}
+              wsId={wsId}
+              agentId={agent.id}
             />
           ))
         )}
@@ -354,10 +360,16 @@ function ChannelSection({
   onBindInBrowser,
   onDisconnect,
   resolveActorName,
+  wsId,
+  agentId,
 }: {
   channel: ChannelConfig;
   canManage: boolean;
   state: ChannelStateView;
+  /** Needed by the DingTalk group inventory, whose query keys are
+   *  workspace-scoped and whose endpoint is agent-scoped. */
+  wsId: string | null;
+  agentId: string;
   /** The listing's own read state. A failure means we never learned whether
    *  this channel is configured, so the card must not claim it is not. */
   loadState: CatalogState;
@@ -376,6 +388,8 @@ function ChannelSection({
   const { t } = useTranslation();
   const theme = useThemePalette();
   const name = t(CHANNEL_NAME_KEY[channel.key]);
+  // Named once so the group-inventory guard below narrows it for `id`.
+  const activeInstall = state.activeInstall;
 
   let body: React.ReactNode;
   if (loadState === "error" || loadState === "loading") {
@@ -431,6 +445,30 @@ function ChannelSection({
         </View>
       </View>
       <View className="border-t border-border px-4 py-3">{body}</View>
+      {/* DingTalk is the one channel with an observed-group inventory behind it:
+          which groups this bot has been @mentioned in, when, and how often —
+          plus "forget". It renders INSIDE the connected card because the
+          inventory is per-installation, and only a connected installation has
+          one. Web mounts the same list in the same place
+          (agent-channels-section.tsx → DingTalkBotGroups).
+          Gated on an ACTIVE install: a revoked installation still has rows but
+          cannot receive messages, so its group list would be a frozen snapshot
+          presented as live activity. */}
+      {shouldMountGroupInventory({
+        channel: channel.key,
+        installStatus: activeInstall?.status,
+        hasAgentId: !!agentId,
+      }) && activeInstall ? (
+        // No wrapper here on purpose: the component draws its own top border,
+        // so returning null (a server without group discovery) removes the
+        // whole strip instead of leaving an empty bordered band behind.
+        <DingTalkBotGroups
+          wsId={wsId}
+          installationId={activeInstall.id}
+          scope={{ kind: "agent", agentId }}
+          canForget={canManage}
+        />
+      ) : null}
     </View>
   );
 }

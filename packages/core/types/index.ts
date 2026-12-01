@@ -278,8 +278,12 @@ export type {
 export type {
   DingTalkInstallation,
   DingTalkGroupRoute,
+  DingTalkGroup,
+  DingTalkGroupBot,
   ListDingTalkInstallationsResponse,
   ListDingTalkGroupRoutesResponse,
+  ListDingTalkGroupsResponse,
+  ListDingTalkGroupsParams,
   RegisterDingTalkBYORequest,
   RedeemDingTalkBindingTokenResponse,
   UpdateDingTalkGroupRouteRequest,
