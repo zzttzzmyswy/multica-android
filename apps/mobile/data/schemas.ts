@@ -107,6 +107,9 @@ import type {
   ListSlackInstallationsResponse,
   DingTalkInstallation,
   ListDingTalkInstallationsResponse,
+  DingTalkGroup,
+  DingTalkGroupBot,
+  ListDingTalkGroupsResponse,
   WecomInstallation,
   ListWecomInstallationsResponse,
   Workspace,
@@ -3321,6 +3324,15 @@ const DingTalkInstallationObjectSchema = z
     installed_at: z.string().default(""),
     created_at: z.string().default(""),
     updated_at: z.string().default(""),
+    // False only when an admin is looking at an installation whose Agent row is
+    // gone (the Agent was hard-deleted). Absent on older backends, so it stays
+    // optional — `.default(true)` would turn "the server never said" into an
+    // assertion that the agent exists.
+    agent_available: z.boolean().optional(),
+    // DingTalk staff ids linked by the CURRENT user only. Absent means "none
+    // linked"; the server scopes this per member so it can never leak another
+    // member's DingTalk identity.
+    bound_dingtalk_user_ids: z.array(z.string()).optional(),
   })
   .loose();
 
@@ -3333,8 +3345,55 @@ export const ListDingTalkInstallationsResponseSchema: z.ZodType<ListDingTalkInst
       installations: z.array(DingTalkInstallationSchema).default([]),
       configured: z.boolean().default(false),
       install_supported: z.boolean().optional(),
+      // Retired upstream in MUL-6426 along with the group-routes endpoints.
+      // Declared so a drifted value cannot ride `.loose()` into a truthiness
+      // check; nothing in mobile branches on it any more (group discovery has
+      // its own gate, `group_discovery_supported`).
+      group_routing_supported: z.boolean().optional(),
     })
     .loose() as unknown as z.ZodType<ListDingTalkInstallationsResponse>;
+
+/** One bot of one installation inside one observed group. */
+export const DingTalkGroupBotSchema: z.ZodType<DingTalkGroupBot> = z
+  .object({
+    installation_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    bot_name: z.string().default(""),
+    bot_identity_issue: z.string().default(""),
+    last_active_at: z.string().optional(),
+    mention_count: z.number().optional(),
+  })
+  .loose() as unknown as z.ZodType<DingTalkGroupBot>;
+
+export const DingTalkGroupSchema: z.ZodType<DingTalkGroup> = z
+  .object({
+    conversation_id: z.string().default(""),
+    conversation_title: z.string().default(""),
+    // `.catch([])` as well as `.default([])`: a group whose `bots` arrived as
+    // something other than an array must degrade to "no bots" — the row then
+    // simply does not belong to any installation — instead of throwing inside
+    // the list render and taking the whole card down.
+    bots: z.array(DingTalkGroupBotSchema).catch([]).default([]),
+  })
+  .loose() as unknown as z.ZodType<DingTalkGroup>;
+
+export const ListDingTalkGroupsResponseSchema: z.ZodType<ListDingTalkGroupsResponse> =
+  z
+    .object({
+      groups: z.array(DingTalkGroupSchema).default([]),
+      // The capability gate. Defaults to FALSE, never true: a body that drifted
+      // must not make the phone poll an endpoint the server may not have.
+      group_discovery_supported: z.boolean().default(false),
+      inactive_group_counts: z.record(z.string(), z.number()).optional(),
+      bot_identities: z.record(z.string(), DingTalkGroupBotSchema).optional(),
+      next_offset: z.number().optional(),
+    })
+    .loose() as unknown as z.ZodType<ListDingTalkGroupsResponse>;
+
+export const EMPTY_LIST_DINGTALK_GROUPS_RESPONSE: ListDingTalkGroupsResponse = {
+  groups: [],
+  group_discovery_supported: false,
+};
 
 export const EMPTY_DINGTALK_INSTALLATION: DingTalkInstallation = {
   id: "",
