@@ -17,14 +17,43 @@ import { addDaysIso, todayIso, weekStartIso, formatShortDate, diffDaysIso } from
 export type Dim = "daily" | "weekly";
 
 /**
+ * Every window the usage screen can ask for, mirroring web's `TIME_RANGES`
+ * (packages/views/dashboard/components/dashboard-shared.tsx).
+ *
+ * 365d is gated: web exposes it only when the deployment reports
+ * `feature_flags.dashboard_history_365d`, because a year of rows is a much
+ * heavier query and a deployment can turn it off (MUL-9490). The phone has to
+ * follow the same flag or the two clients disagree about which windows exist
+ * on the same server.
+ */
+export const BASE_USAGE_RANGES = [1, 7, 30, 90, 180] as const;
+export const YEAR_USAGE_RANGE = 365;
+
+export type UsageRange =
+  | (typeof BASE_USAGE_RANGES)[number]
+  | typeof YEAR_USAGE_RANGE;
+
+/**
+ * The windows to offer, given whether the deployment enabled year-long
+ * history. Ascending so the segmented control and the picker both read
+ * narrowest→widest, and 30 (the page's opening range) is always present.
+ */
+export function usageRanges(allowYear: boolean): readonly UsageRange[] {
+  return allowYear
+    ? [...BASE_USAGE_RANGES, YEAR_USAGE_RANGE]
+    : [...BASE_USAGE_RANGES];
+}
+
+/**
  * Which chart dimensions each range may be drawn at, mirroring web's
- * TIME_RANGES. 1d / 7d at the weekly grain collapse to a single bar; 180d at
- * the daily grain is 180 unreadable bars. Unknown ranges fall back to daily
- * only — the narrowest reading, and the one every range supports.
+ * TIME_RANGES. 1d / 7d at the weekly grain collapse to a single bar; 180d or
+ * 365d at the daily grain would be 180 / 365 unreadable bars. Unknown ranges
+ * fall back to daily only — the narrowest reading, and the one every range
+ * supports.
  */
 export function dimsForDays(days: number): readonly Dim[] {
   if (days === 30 || days === 90) return ["daily", "weekly"];
-  if (days === 180) return ["weekly"];
+  if (days === 180 || days === YEAR_USAGE_RANGE) return ["weekly"];
   return ["daily"];
 }
 

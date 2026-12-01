@@ -7,6 +7,7 @@ import {
   effectiveDim,
   trimToWindow,
   weekCountForDays,
+  usageRanges,
 } from "./usage-dim";
 
 // FROZEN_DAY = Tue 2026-08-25 12:00Z → the current week starts Mon 2026-08-24.
@@ -23,6 +24,30 @@ describe("usage dim helpers", () => {
 
   // Web TIME_RANGES parity: 1d / 7d at the weekly grain collapse to a single
   // bar, 180d at the daily grain is 180 unreadable bars.
+  describe("usageRanges", () => {
+    it("offers the classic five ranges when the year flag is off", () => {
+      expect(usageRanges(false)).toEqual([1, 7, 30, 90, 180]);
+    });
+
+    it("appends 365d when the deployment turned the year on", () => {
+      // Live server (v0.13.0-myswy.1) reports dashboard_history_365d = true.
+      expect(usageRanges(true)).toEqual([1, 7, 30, 90, 180, 365]);
+    });
+
+    it("keeps the ranges in ascending order so the control reads naturally", () => {
+      for (const allowYear of [true, false]) {
+        const ranges = usageRanges(allowYear);
+        expect([...ranges].sort((a, b) => a - b)).toEqual([...ranges]);
+      }
+    });
+
+    it("always includes the default 30d range the page opens on", () => {
+      for (const allowYear of [true, false]) {
+        expect(usageRanges(allowYear)).toContain(30);
+      }
+    });
+  });
+
   describe("dimsForDays", () => {
     it("offers only daily for the ranges that cannot be read weekly", () => {
       expect(dimsForDays(1)).toEqual(["daily"]);
@@ -34,8 +59,11 @@ describe("usage dim helpers", () => {
       expect(dimsForDays(90)).toEqual(["daily", "weekly"]);
     });
 
-    it("offers only weekly for the widest range", () => {
+    it("offers only weekly for the widest ranges", () => {
       expect(dimsForDays(180)).toEqual(["weekly"]);
+      // 365d is 52 weekly bars — 365 daily ones would be unreadable, and web
+      // draws it weekly for the same reason.
+      expect(dimsForDays(365)).toEqual(["weekly"]);
     });
 
     it("falls back to daily for a range it does not know", () => {
@@ -66,6 +94,9 @@ describe("usage dim helpers", () => {
       expect(weekCountForDays(30)).toBe(5);
       expect(weekCountForDays(90)).toBe(13);
       expect(weekCountForDays(180)).toBe(26);
+      // 365 days is 52.14 weeks; a weekly chart needs the 53rd partial week or
+      // the oldest days fall outside every bar.
+      expect(weekCountForDays(365)).toBe(53);
     });
 
     it("never returns zero weeks", () => {
@@ -82,11 +113,25 @@ describe("usage dim helpers", () => {
       expect(chartFetchDays(30)).toBe(35);
       expect(chartFetchDays(90)).toBe(91);
       expect(chartFetchDays(180)).toBe(182);
+      // 53 weeks = 371 days, which is exactly the server's own cap
+      // (`dashboardMaxDaysParam` in server/internal/handler/dashboard_history.go
+      // — "53 weeks, because a 365-day weekly chart rounds its fetch up to
+      // whole weeks"). Fetching more would be clamped server-side anyway; this
+      // pins that the clamp is not silently cutting the window.
+      expect(chartFetchDays(365)).toBe(371);
     });
 
     it("never fetches fewer days than the window asks for", () => {
-      for (const days of [1, 7, 30, 90, 180]) {
+      for (const days of [1, 7, 30, 90, 180, 365]) {
         expect(chartFetchDays(days)).toBeGreaterThanOrEqual(days);
+      }
+    });
+
+    it("never exceeds what the server accepts", () => {
+      // server/internal/handler/dashboard.go:23 — "at most 371". A larger
+      // value would be a 400 or a silently clamped window.
+      for (const days of [1, 7, 30, 90, 180, 365]) {
+        expect(chartFetchDays(days)).toBeLessThanOrEqual(371);
       }
     });
   });

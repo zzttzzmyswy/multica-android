@@ -4317,6 +4317,7 @@
   "usage.range1": "1d",
   "usage.range180": "180d",
   "usage.range30": "30d",
+  "usage.range365": "365d",
   "usage.range7": "7d",
   "usage.range90": "90d",
   "usage.tasksShort": "tasks",
