@@ -529,46 +529,29 @@ export default function UsagePage() {
                 parity, phone-sized. */}
             <View className="flex-row items-center justify-between gap-2 px-4 pt-3 pb-1">
               {/*
-                Six pills + the project filter no longer fit one phone width
-                once 365d is offered, and this row is the ONLY range control
-                (the range Modal below is unreachable — nothing opens it). So
-                the pills scroll horizontally inside a shrinkable container
-                instead of squeezing: a squeezed pill truncates its own label,
-                which for "180天"/"365天" leaves two digits that look identical.
-                `flex-shrink` + the nested ScrollView keeps the project filter
-                pinned at the right edge.
+                A compact trigger showing only the ACTIVE range, opening the
+                picker — the same shape web uses (dashboard-filters.tsx: a
+                DropdownMenu whose trigger prints `current.label`, not a row of
+                pills). Six side-by-side pills cannot fit one phone width, and
+                the failure is not cosmetic: measured on device, 365天 was
+                clipped to "365" while 180天 sat next to it, so two different
+                ranges looked like the same two digits. A trigger that prints
+                one label cannot overflow, and it costs one tap — which is what
+                web already charges for the same control.
               */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                className="flex-shrink"
-                contentContainerStyle={{ gap: 4, alignItems: "center" }}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("usage.periodLabel")}
+                accessibilityValue={{ text: t(`usage.range${effectiveRange}`) }}
+                onPress={() => setRangeModalOpen(true)}
+                className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-1"
               >
-                {ranges.map((r) => {
-                  const active = effectiveRange === r;
-                  return (
-                    <Pressable
-                      key={r}
-                      accessibilityRole="button"
-                      accessibilityLabel={t(`usage.range${r}`)}
-                      onPress={() => setRange(r)}
-                      className={cn(
-                        "rounded-full px-2 py-1",
-                        active ? "bg-foreground" : "bg-muted",
-                      )}
-                    >
-                      <Text
-                        className={cn(
-                          "text-caption font-medium",
-                          active ? "text-background" : "text-muted-foreground",
-                        )}
-                      >
-                        {t(`usage.range${r}`)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                <Ionicons name="calendar-outline" size={13} color={muted} />
+                <Text className="text-caption font-medium text-foreground">
+                  {t(`usage.range${effectiveRange}`)}
+                </Text>
+                <Ionicons name="chevron-down" size={12} color={muted} />
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("usage.projectFilterLabel")}
