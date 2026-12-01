@@ -91,8 +91,10 @@ import {
   dimsForDays,
   effectiveDim,
   trimToWindow,
+  usageRanges,
   weekCountForDays,
   type Dim,
+  type UsageRange,
 } from "@/lib/usage-dim";
 import {
   aggregateAgentFailures,
@@ -130,19 +132,22 @@ import {
 } from "@/lib/usage-freshness";
 import { resolveViewingTimezone } from "@/lib/timezone";
 import { useAuthStore } from "@/data/auth-store";
+import { useFeatureEnabled } from "@/data/queries/config";
+import { DASHBOARD_HISTORY_365D_FLAG } from "@multica/core/feature-flags";
 import { useTranslation } from "@/lib/i18n/react";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
-type Range = 1 | 7 | 30 | 90 | 180;
+type Range = UsageRange;
 type ViewMode = "trend" | "leaderboard" | "errors";
 type UsageMetric = "tokens" | "cost" | "time" | "tasks";
 
 // Iteration 87: web TIME_RANGES parity (packages/views/dashboard/dashboard-shared).
-// The 1d/7d/30d/90d/180d set mirrors the web dashboard's page-scoped
-// TimeRangeFilter.
-const RANGES: Range[] = [1, 7, 30, 90, 180];
+// Iteration 307: 365d joined the set, gated on the same flag web reads. The
+// constant that used to live here is now `usageRanges(allowYear)` in
+// @/lib/usage-dim so the gated set is unit-tested rather than re-derived in
+// the screen.
 
 const CHART_HEIGHT = 112;
 
@@ -160,6 +165,23 @@ export default function UsagePage() {
   const [range, setRange] = useState<Range>(30);
   const [mode, setMode] = useState<ViewMode>("trend");
   const [metric, setMetric] = useState<UsageMetric>("tokens");
+
+  // Which windows this deployment offers (iteration 307). Same flag web reads
+  // (packages/views/dashboard/components/dashboard-page.tsx:190), same
+  // default-false, so a server that never enabled year-long history shows
+  // exactly the five ranges it showed before — and a dashboard read is never
+  // made wider than the backend agreed to serve.
+  const allowYear = useFeatureEnabled(DASHBOARD_HISTORY_365D_FLAG, false);
+  const ranges = useMemo(() => usageRanges(allowYear), [allowYear]);
+
+  // A range can leave the set under the reader: the flag is read from a cached
+  // config that refreshes, so a deployment can turn 365d off while the screen
+  // is open. Narrowing to 180d here (rather than in an effect that writes back
+  // into state) keeps the page from querying a window the control no longer
+  // offers — the same "derive, don't correct" rule the card grains follow.
+  // `allowYear` can only ever remove 365, and 180 is always in the set, so this
+  // is a safe floor rather than a general clamp.
+  const effectiveRange: Range = ranges.includes(range) ? range : 180;
   // Card-scoped grains (iteration 169). Each card owns its own so the trend
   // chart and the errors trend can be read at different grains without one
   // reaching up and rewriting a page-scoped control (web MUL-5759). Both are
@@ -182,11 +204,11 @@ export default function UsagePage() {
   const user = useAuthStore((s) => s.user);
   const viewTZ = useMemo(() => resolveViewingTimezone(user), [user]);
 
-  const weekCount = weekCountForDays(range);
+  const weekCount = weekCountForDays(effectiveRange);
   // Per-date rollups over-fetch to whole weeks so a weekly bar is not
   // truncated at the window's left edge; per-agent rollups carry no date to
   // trim, so their window stays exactly `range` server-side (web MUL-5551).
-  const chartDays = chartFetchDays(range);
+  const chartDays = chartFetchDays(effectiveRange);
 
   // Project list feeds the page-level project filter (iteration 87). Same
   // query as web's projectListOptions for the dashboard ProjectFilter.
@@ -209,14 +231,14 @@ export default function UsagePage() {
     dashboardUsageDailyOptions(wsId, chartDays, effectiveProjectId, viewTZ),
   );
   const byAgent = useQuery(
-    dashboardUsageByAgentOptions(wsId, range, effectiveProjectId, viewTZ),
+    dashboardUsageByAgentOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
   );
   // Run-time / task-count rollups power the Time/Tasks metric toggle, the
   // Run time / Tasks KPI tiles and the leaderboard's run-time column
   // (iteration 45). Fetched up front like the token rollups — smaller than
   // the failure payloads, and the KPI row always shows them.
   const runTime = useQuery({
-    ...dashboardAgentRunTimeOptions(wsId, range, effectiveProjectId, viewTZ),
+    ...dashboardAgentRunTimeOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
     // These power the KPI row and the Time/Tasks trend; the Errors tab
     // shows neither, so skip the per-second refetch while it is open.
     enabled: !!wsId && mode !== "errors",
@@ -240,7 +262,7 @@ export default function UsagePage() {
     enabled: !!wsId && mode === "errors",
   });
   const failuresByAgent = useQuery({
-    ...dashboardFailuresByAgentOptions(wsId, range, effectiveProjectId, viewTZ),
+    ...dashboardFailuresByAgentOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
     enabled: !!wsId && mode === "errors",
   });
 
@@ -266,7 +288,7 @@ export default function UsagePage() {
   // weekly grain needs change nothing the daily grain shows. The weekly folds
   // below read the UNTRIMMED rows on purpose — trimming first would cut the
   // days off the leftmost week that the over-fetch exists to include.
-  const cutoff = useMemo(() => dailyCutoffIso(range, viewTZ), [range, viewTZ]);
+  const cutoff = useMemo(() => dailyCutoffIso(effectiveRange, viewTZ), [effectiveRange, viewTZ]);
   const dailyInWindow = useMemo(
     () => trimToWindow(daily.data ?? [], cutoff),
     [daily.data, cutoff],
@@ -506,32 +528,30 @@ export default function UsagePage() {
                 (iteration 87) — web dashboard TimeRangeFilter / ProjectFilter
                 parity, phone-sized. */}
             <View className="flex-row items-center justify-between gap-2 px-4 pt-3 pb-1">
-              <View className="flex-row items-center gap-1">
-                {RANGES.map((r) => {
-                  const active = range === r;
-                  return (
-                    <Pressable
-                      key={r}
-                      accessibilityRole="button"
-                      accessibilityLabel={t(`usage.range${r}`)}
-                      onPress={() => setRange(r)}
-                      className={cn(
-                        "rounded-full px-2 py-1",
-                        active ? "bg-foreground" : "bg-muted",
-                      )}
-                    >
-                      <Text
-                        className={cn(
-                          "text-caption font-medium",
-                          active ? "text-background" : "text-muted-foreground",
-                        )}
-                      >
-                        {t(`usage.range${r}`)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              {/*
+                A compact trigger showing only the ACTIVE range, opening the
+                picker — the same shape web uses (dashboard-filters.tsx: a
+                DropdownMenu whose trigger prints `current.label`, not a row of
+                pills). Six side-by-side pills cannot fit one phone width, and
+                the failure is not cosmetic: measured on device, 365天 was
+                clipped to "365" while 180天 sat next to it, so two different
+                ranges looked like the same two digits. A trigger that prints
+                one label cannot overflow, and it costs one tap — which is what
+                web already charges for the same control.
+              */}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("usage.periodLabel")}
+                accessibilityValue={{ text: t(`usage.range${effectiveRange}`) }}
+                onPress={() => setRangeModalOpen(true)}
+                className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-1"
+              >
+                <Ionicons name="calendar-outline" size={13} color={muted} />
+                <Text className="text-caption font-medium text-foreground">
+                  {t(`usage.range${effectiveRange}`)}
+                </Text>
+                <Ionicons name="chevron-down" size={12} color={muted} />
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("usage.projectFilterLabel")}
@@ -586,12 +606,12 @@ export default function UsagePage() {
               <View className="flex-row gap-3 px-4 py-3">
                 <KpiCard
                   icon="cash-outline"
-                  label={t("usage.totalCostLabel", { days: range })}
+                  label={t("usage.totalCostLabel", { days: effectiveRange })}
                   value={formatUsd(totals.cost)}
                 />
                 <KpiCard
                   icon="flash"
-                  label={t("usage.totalTokensLabel", { days: range })}
+                  label={t("usage.totalTokensLabel", { days: effectiveRange })}
                   value={formatTokens(totals.total)}
                   hint={t("usage.totalTokensHint", {
                     input: formatTokens(totals.input),
@@ -600,7 +620,7 @@ export default function UsagePage() {
                 />
                 <KpiCard
                   icon="time-outline"
-                  label={t("usage.totalRunTimeLabel", { days: range })}
+                  label={t("usage.totalRunTimeLabel", { days: effectiveRange })}
                   value={formatDuration(
                     runTimeTotals.totalSeconds,
                     t("usage.lessThanMinute"),
@@ -609,7 +629,7 @@ export default function UsagePage() {
                 />
                 <KpiCard
                   icon="checkmark-circle-outline"
-                  label={t("usage.totalTasksLabel", { days: range })}
+                  label={t("usage.totalTasksLabel", { days: effectiveRange })}
                   value={String(runTimeTotals.taskCount)}
                   hint={t("usage.totalTasksHint", { failed: runTimeTotals.failedCount })}
                 />
@@ -635,8 +655,8 @@ export default function UsagePage() {
               <TrendSection
                 metric={metric}
                 onMetricChange={setMetric}
-                allowedDims={dimsForDays(range)}
-                dim={effectiveDim(dimsForDays(range), trendDim)}
+                allowedDims={dimsForDays(effectiveRange)}
+                dim={effectiveDim(dimsForDays(effectiveRange), trendDim)}
                 onDimChange={setTrendDim}
                 dailyTokens={dailyRows}
                 dailyCost={dailyCost}
@@ -657,12 +677,12 @@ export default function UsagePage() {
               />
             ) : (
               <ErrorsSection
-                days={range}
+                days={effectiveRange}
                 totals={errorTotals}
                 dailyErrors={dailyErrors}
                 weeklyErrors={weeklyErrors}
-                allowedDims={dimsForDays(range)}
-                dim={effectiveDim(dimsForDays(range), errorsDim)}
+                allowedDims={dimsForDays(effectiveRange)}
+                dim={effectiveDim(dimsForDays(effectiveRange), errorsDim)}
                 onDimChange={setErrorsDim}
                 classRows={classRows}
                 reasonRows={reasonRows}
@@ -675,7 +695,8 @@ export default function UsagePage() {
         )}
         <RangePickerModal
           visible={rangeModalOpen}
-          range={range}
+          range={effectiveRange}
+          ranges={ranges}
           onPick={(r) => {
             setRange(r);
             setRangeModalOpen(false);
@@ -702,11 +723,15 @@ export default function UsagePage() {
 function RangePickerModal({
   visible,
   range,
+  ranges,
   onPick,
   onClose,
 }: {
   visible: boolean;
   range: Range;
+  /** The gated set, passed in rather than read here so the flag is consumed
+   *  once, in the page that already needs it for the queries. */
+  ranges: readonly Range[];
   onPick: (next: Range) => void;
   onClose: () => void;
 }) {
@@ -730,7 +755,7 @@ function RangePickerModal({
                 </Text>
               </View>
               <View className="py-1">
-                {RANGES.map((r) => {
+                {ranges.map((r) => {
                   const active = range === r;
                   return (
                     <Pressable

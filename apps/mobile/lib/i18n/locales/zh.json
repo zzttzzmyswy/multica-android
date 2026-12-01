@@ -4317,6 +4317,7 @@
   "usage.range1": "1天",
   "usage.range180": "180天",
   "usage.range30": "30天",
+  "usage.range365": "365天",
   "usage.range7": "7天",
   "usage.range90": "90天",
   "usage.tasksShort": "task",
