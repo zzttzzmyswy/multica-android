@@ -156,11 +156,26 @@ export const TASK_STATUS_KEYS: Record<AgentTask["status"], string> = {
   cancelled: "cancelled",
 };
 
-/** `members.role.*` */
+/** `members.role.*` — every `MemberRole`, including the guest role the live
+ *  deployment's `workspace_guests` flag exposes (iteration 309). */
 export const MEMBER_ROLE_KEYS: Record<MemberRole, string> = {
   owner: "owner",
   admin: "admin",
   member: "member",
+  guest: "guest",
+};
+
+/** `members.roleDesc.*` — the one-line explanation web shows under each role
+ *  (`packages/views/locales/<lang>/settings.json` →
+ *  `members.roles.<role>.description`).
+ *  Mobile keeps the same sentences so the two clients describe a role the same
+ *  way; the guest line is the load-bearing one, because "cannot run agents" is
+ *  the whole point of the role. */
+export const MEMBER_ROLE_DESC_KEYS: Record<MemberRole, string> = {
+  owner: "owner",
+  admin: "admin",
+  member: "member",
+  guest: "guest",
 };
 
 /** `labels.scope.*` — the two scopes the label screens offer. `agent` is a
@@ -551,6 +566,10 @@ export const DYNAMIC_FAMILIES: Record<string, readonly string[]> = {
   "members.role.<role>": prefixed(
     "members.role.",
     Object.values(MEMBER_ROLE_KEYS),
+  ),
+  "members.roleDesc.<role>": prefixed(
+    "members.roleDesc.",
+    Object.values(MEMBER_ROLE_DESC_KEYS),
   ),
   "labels.scope.<scope>": prefixed(
     "labels.scope.",

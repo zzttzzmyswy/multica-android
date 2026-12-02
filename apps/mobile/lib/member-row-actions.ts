@@ -38,7 +38,7 @@
 import type { MemberRole, MemberWithUser } from "@multica/core/types";
 import { memberManageGuards, roleChangeOptions } from "./member-guards";
 
-export type MemberRowAction = "change-role" | "remove";
+export type MemberRowAction = "change-role" | "manage-projects" | "remove";
 
 /** One entry of the role submenu — the role plus why it may be unchoosable. */
 export interface MemberRoleChoice {
@@ -59,6 +59,8 @@ export interface MemberRowActionInputs {
   currentUserId: string | null | undefined;
   /** Owners in the workspace — feeds the last-owner demotion guard. */
   ownerCount: number;
+  /** The deployment offers guests (`workspace_guests`; live: true). */
+  guestsEnabled?: boolean;
 }
 
 export interface MemberRowActions {
@@ -92,6 +94,10 @@ export function memberRowActions(
 
   const actions: MemberRowAction[] = [];
   if (canEditRole) actions.push("change-role");
+  // Web adds "Manage projects" for a guest (`members-tab.tsx:336-346`): a
+  // guest's whole access is its project list, and the role sheet is not where
+  // that is edited.
+  if (canEditRole && row.role === "guest") actions.push("manage-projects");
   if (canRemove) actions.push("remove");
 
   // Web iterates its `roleConfig` (owner/admin/member) and drops the owner
@@ -99,7 +105,11 @@ export function memberRowActions(
   // (`requester.Role != "owner"` → 403), so listing it would only produce a
   // failed mutation. `roleChangeOptions` owns that cut.
   const roleChoices: MemberRoleChoice[] = canEditRole
-    ? roleChangeOptions({ canManageOwners }).map((role) => ({
+    ? roleChangeOptions({
+        canManageOwners,
+        guestsEnabled: inputs.guestsEnabled ?? false,
+        targetIsGuest: row.role === "guest",
+      }).map((role) => ({
         role,
         current: role === row.role,
         // Web: `wouldDemoteLastOwner = isLastOwner && role !== "owner"`.

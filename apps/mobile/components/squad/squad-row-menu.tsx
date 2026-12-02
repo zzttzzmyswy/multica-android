@@ -20,7 +20,7 @@
  * pattern) rather than a rendered dropdown.
  */
 import { useCallback } from "react";
-import type { Squad } from "@multica/core/types";
+import type { MemberRole, Squad } from "@multica/core/types";
 import { IconButton } from "@/components/ui/icon-button";
 import { ActionSheet } from "@/lib/action-sheet";
 import { squadRowActions, type SquadRowAction } from "@/lib/squad-row-actions";
@@ -40,7 +40,7 @@ export function SquadRowMenu({
 }: {
   squad: Squad;
   /** Role of the current user's own workspace membership row. */
-  currentRole: "owner" | "admin" | "member" | null | undefined;
+  currentRole: MemberRole | null | undefined;
   /** Current user's User UUID — the creator half of the gate (MUL-4223). */
   currentUserId: string | null | undefined;
   /** Open the archive confirm for this row. The menu does not own the dialog:

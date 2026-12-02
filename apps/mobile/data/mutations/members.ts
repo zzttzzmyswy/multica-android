@@ -30,10 +30,48 @@ export function useUpdateMemberRole() {
     mutationFn: ({
       memberId,
       role,
+      projectIds,
     }: {
       memberId: string;
       role: MemberRole;
-    }) => api.updateMemberRole(wsId!, memberId, { role }),
+      /**
+       * Required when the target BECOMES a guest (iteration 309) — the server
+       * rejects a guest with no projects, and the same request is what carries
+       * them (web's `UpdateMemberRequest.project_ids`).
+       */
+      projectIds?: string[];
+    }) =>
+      api.updateMemberRole(wsId!, memberId, {
+        role,
+        ...(projectIds ? { project_ids: projectIds } : {}),
+      }),
+    onSettled: () => {
+      if (!wsId) return;
+      void qc.invalidateQueries({ queryKey: memberListOptions(wsId).queryKey });
+    },
+  });
+}
+
+/**
+ * Replace the projects a guest can see (iteration 309).
+ *
+ * Separate from `useUpdateMemberRole` because the server exposes it as its own
+ * endpoint and its own permission path: a role change moves a seat, this only
+ * widens or narrows an existing guest's visibility. Web keeps them separate for
+ * the same reason (`api.setMemberProjects` vs `api.updateMember`).
+ */
+export function useSetMemberProjects() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: ({
+      memberId,
+      projectIds,
+    }: {
+      memberId: string;
+      projectIds: string[];
+    }) => api.setMemberProjects(wsId!, memberId, projectIds),
     onSettled: () => {
       if (!wsId) return;
       void qc.invalidateQueries({ queryKey: memberListOptions(wsId).queryKey });

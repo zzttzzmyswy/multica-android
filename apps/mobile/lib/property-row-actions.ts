@@ -32,7 +32,7 @@
  * surfaces this round: a phone has no tabs and the row tap already opens the
  * property.
  */
-import type { IssueProperty } from "@multica/core/types";
+import type { IssueProperty, MemberRole } from "@multica/core/types";
 
 export type PropertyRowAction = "edit" | "archive" | "restore";
 
@@ -45,7 +45,10 @@ export type PropertyRowActionInput = Pick<IssueProperty, "id" | "name" | "archiv
  * the screen uses *this* rule and not a hand-rolled one.
  */
 export function canManageProperties(
-  role: "owner" | "admin" | "member" | null | undefined,
+  // Widened to the full MemberRole union in iteration 309. A guest is NOT a
+  // manager — it falls outside `owner || admin` below, exactly as the server's
+  // `requireWorkspaceRole(owner, admin)` decides.
+  role: MemberRole | null | undefined,
 ): boolean {
   return role === "owner" || role === "admin";
 }

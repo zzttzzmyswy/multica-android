@@ -49,9 +49,13 @@ import {
   useUpdateMemberRole,
   useCreateShareLink,
   useRevokeShareLink,
+  useSetMemberProjects,
 } from "@/data/mutations/members";
 import { useAuthStore } from "@/data/auth-store";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
+import { useFeatureEnabled } from "@/data/queries/config";
+import { WORKSPACE_GUESTS_FLAG } from "@multica/core/feature-flags";
+import { GuestProjectsSheet } from "@/components/member/guest-projects-sheet";
 import { canManageRole } from "@/lib/member-guards";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useActorProfileStore } from "@/data/stores/actor-profile-store";
@@ -62,12 +66,23 @@ import { isValidInviteEmail } from "@/lib/invite-validation";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
-const ROLE_ORDER: Record<MemberRole, number> = { owner: 0, admin: 1, member: 2 };
+// Guests sit below members: they take no seat and cannot run agents, so they
+// are the last tier an admin scans past (web's roleConfig order, then guest).
+const ROLE_ORDER: Record<MemberRole, number> = {
+  owner: 0,
+  admin: 1,
+  member: 2,
+  guest: 3,
+};
 
+// A guest badge is visually distinct from a member's rather than a fourth grey
+//: on a phone the role is one word on a 360px row, and "Guest" vs "Member" is
+// the difference between a seat-holder and a seatless visitor.
 const ROLE_BADGE: Record<MemberRole, string> = {
   owner: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
   admin: "bg-brand/10 text-brand",
   member: "bg-muted text-muted-foreground",
+  guest: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
 };
 
 export default function MembersPage() {
@@ -99,8 +114,32 @@ export default function MembersPage() {
     });
   }, [rawMembers]);
 
+  // Web's `peopleView` (`members-tab.tsx:642`): with guests on, the people list
+  // splits into seated members and guests. "all" is the default here because a
+  // phone shows one list at a time and the split is a filter, not a tab.
+  const [peopleView, setPeopleView] = useState<"all" | "seated" | "guests">(
+    "all",
+  );
+
+  // The people list honours `peopleView`. Applied to the SORTED list so the
+  // ordering rule stays in one place.
+  const visibleMembers = useMemo(() => {
+    if (peopleView === "seated") return sorted.filter((m) => m.role !== "guest");
+    if (peopleView === "guests") return sorted.filter((m) => m.role === "guest");
+    return sorted;
+  }, [sorted, peopleView]);
+
+  const guestCount = useMemo(
+    () => (rawMembers ?? []).filter((m) => m.role === "guest").length,
+    [rawMembers],
+  );
+
   const { role } = useCurrentMemberRole();
   const canManage = canManageRole(role);
+  // Guests (iteration 309): the live deployment reports `workspace_guests`
+  // true. Reading the flag rather than assuming keeps a deployment that turns
+  // guests off from ever offering the role or the guest filter.
+  const guestsEnabled = useFeatureEnabled(WORKSPACE_GUESTS_FLAG, false);
 
   // ── Share links (iteration 305) ──────────────────────────────────────────
   // Web's fifth members view. The request itself is gated on `canManage`
@@ -239,6 +278,61 @@ export default function MembersPage() {
     [removeMember, t, workspaceName],
   );
 
+  // ── Guests (iteration 309) ───────────────────────────────────────────────
+  // Demoting from the LIST opens the same projects sheet the detail page uses:
+  // the role write carries the projects, so the sheet must run first.
+  const [guestDraftRow, setGuestDraftRow] = useState<MemberWithUser | null>(null);
+  const setMemberProjects = useSetMemberProjects();
+
+  const onConfirmGuestDemotion = useCallback(
+    (projectIds: string[]) => {
+      const row = guestDraftRow;
+      if (!row) return;
+      updateMemberRole.mutate(
+        { memberId: row.id, role: "guest", projectIds },
+        {
+          onSuccess: () => {
+            setGuestDraftRow(null);
+            Alert.alert(t("members.detail.roleUpdated"));
+          },
+          onError: (err) => {
+            setGuestDraftRow(null);
+            Alert.alert(
+              t("members.detail.roleUpdateFailed"),
+              err instanceof Error ? err.message : t("common.unknownError"),
+            );
+          },
+        },
+      );
+    },
+    [guestDraftRow, updateMemberRole, t],
+  );
+
+  /** Open the projects editor for an existing guest ("Manage projects"). */
+  const [projectsRow, setProjectsRow] = useState<MemberWithUser | null>(null);
+
+  const onConfirmGuestProjects = useCallback(
+    (projectIds: string[]) => {
+      const row = projectsRow;
+      if (!row) return;
+      setMemberProjects.mutate(
+        { memberId: row.id, projectIds },
+        {
+          onSuccess: () => {
+            setProjectsRow(null);
+            Alert.alert(t("members.guestProjectsSaved"));
+          },
+          onError: (err) =>
+            Alert.alert(
+              t("members.guestProjectsSaveFailed"),
+              err instanceof Error ? err.message : t("common.unknownError"),
+            ),
+        },
+      );
+    },
+    [projectsRow, setMemberProjects, t],
+  );
+
   const [inviteVisible, setInviteVisible] = useState(false);
 
   const showBlank =
@@ -321,6 +415,24 @@ export default function MembersPage() {
           </View>
         )}
 
+        {/* Seated / Guests filter — web splits the people list the same way
+            when guests are offered (`members-tab.tsx:642`). Hidden entirely
+            without the flag, and while there is no guest to filter to, so the
+            control never offers an empty view. */}
+        {view === "members" && guestsEnabled && guestCount > 0 && (
+          <View className="px-4 pt-2">
+            <SegmentedControl
+              options={[
+                { value: "all", label: t("members.guestViews.all") },
+                { value: "seated", label: t("members.guestViews.seated") },
+                { value: "guests", label: t("members.guestViews.guests") },
+              ]}
+              value={peopleView}
+              onChange={setPeopleView}
+            />
+          </View>
+        )}
+
         {view === "links" && canManage ? (
           <ShareLinksSection
             links={shareLinks ?? []}
@@ -399,20 +511,27 @@ export default function MembersPage() {
             ) : (
               <View>
                 <SectionTitle>
-                  {t("members.sectionTitle", { count: sorted.length })}
+                  {t("members.sectionTitle", { count: visibleMembers.length })}
                 </SectionTitle>
                 <View className="mx-4 rounded-xl border border-border bg-background overflow-hidden">
-                  {sorted.map((member, idx) => (
+                  {visibleMembers.map((member, idx) => (
                     <View key={member.id} className={cn(idx > 0 && "border-t border-border")}>
                       <MemberRow
                         member={member}
                         currentUserId={user?.id}
                         currentRole={role}
                         ownerCount={ownerCount}
+                        guestsEnabled={guestsEnabled}
                         onPress={() => {
                           if (wsSlug) router.push(`/${wsSlug}/more/members/${member.id}`);
                         }}
-                        onRoleChange={onRoleChange}
+                        onRoleChange={(row, nextRole) => {
+                          // Becoming a guest needs projects first; everything
+                          // else writes immediately.
+                          if (nextRole === "guest") setGuestDraftRow(row);
+                          else onRoleChange(row, nextRole);
+                        }}
+                        onManageProjects={setProjectsRow}
                         onRemove={onRemoveMember}
                       />
                     </View>
@@ -429,6 +548,29 @@ export default function MembersPage() {
         saving={inviteMember.isPending}
         onInvite={onInvite}
         onClose={() => setInviteVisible(false)}
+      />
+
+      {/* Demoting a member to guest: projects are collected first because the
+          role write carries them (iteration 309). */}
+      <GuestProjectsSheet
+        visible={guestDraftRow !== null}
+        wsId={wsId}
+        initialProjectIds={[]}
+        confirmLabel={t("members.role.guest")}
+        busy={updateMemberRole.isPending}
+        onCancel={() => setGuestDraftRow(null)}
+        onConfirm={onConfirmGuestDemotion}
+      />
+
+      {/* "Manage accessible projects" on an existing guest. */}
+      <GuestProjectsSheet
+        visible={projectsRow !== null}
+        wsId={wsId}
+        initialProjectIds={projectsRow?.project_ids ?? []}
+        confirmLabel={t("common.save")}
+        busy={setMemberProjects.isPending}
+        onCancel={() => setProjectsRow(null)}
+        onConfirm={onConfirmGuestProjects}
       />
     </>
   );
@@ -460,8 +602,10 @@ function MemberRow({
   currentUserId,
   currentRole,
   ownerCount,
+  guestsEnabled = false,
   onPress,
   onRoleChange,
+  onManageProjects,
   onRemove,
 }: {
   member: MemberWithUser;
@@ -469,8 +613,12 @@ function MemberRow({
   currentRole: MemberRole | null | undefined;
   /** Owners in the workspace — the last-owner demote guard reads this. */
   ownerCount: number;
+  /** The deployment offers guests — gates the guest option in the row menu. */
+  guestsEnabled?: boolean;
   onPress: () => void;
   onRoleChange: (row: MemberWithUser, role: MemberRole) => void;
+  /** Open the guest-projects editor (guests only). */
+  onManageProjects?: (row: MemberWithUser) => void;
   onRemove: (row: MemberWithUser) => void;
 }) {
   const palette = useThemePalette();
@@ -520,6 +668,8 @@ function MemberRow({
             never falls through to the row's own onPress. */}
         <MemberRowMenu
           member={member}
+          guestsEnabled={guestsEnabled}
+          onManageProjects={onManageProjects}
           currentRole={currentRole}
           currentUserId={currentUserId}
           ownerCount={ownerCount}

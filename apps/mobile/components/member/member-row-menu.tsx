@@ -42,12 +42,14 @@ import {
   type MemberRowAction,
 } from "@/lib/member-row-actions";
 import { useTranslation } from "@/lib/i18n/react";
+import { seatChangeHint } from "@/lib/member-guards";
 
 const LABEL_KEY: Record<MemberRowAction, string> = {
-  // Web's `members.change_role` / `members.remove_action`. Both already exist on
-  // the detail page's own manage section, so the same verb reads the same way
-  // wherever it is reached from.
+  // Web's `members.change_role` / `members.manage_projects` /
+  // `members.remove_action`. All three read the same way wherever they are
+  // reached from, because the detail page's manage section uses the same verbs.
   "change-role": "members.detail.changeRole",
+  "manage-projects": "members.manageProjects",
   remove: "members.detail.removeAction",
 };
 
@@ -56,7 +58,9 @@ export function MemberRowMenu({
   currentRole,
   currentUserId,
   ownerCount,
+  guestsEnabled = false,
   onRoleChange,
+  onManageProjects,
   onRemove,
 }: {
   member: MemberWithUser;
@@ -66,9 +70,14 @@ export function MemberRowMenu({
   currentUserId: string | null | undefined;
   /** Owners in the workspace — the last-owner demote guard reads this. */
   ownerCount: number;
+  /** The deployment offers guests (`workspace_guests`; live: true). Gates the
+   *  guest entry in the role sheet, exactly as web's `guestsEnabled` does. */
+  guestsEnabled?: boolean;
   /** Apply a role change. Owned by the screen so the kebab and the detail page
    *  share one mutation and one failure copy. */
   onRoleChange: (row: MemberWithUser, role: MemberRole) => void;
+  /** Open the guest-projects editor for a guest row. */
+  onManageProjects?: (row: MemberWithUser) => void;
   /** Open the remove confirm for this row. */
   onRemove: (row: MemberWithUser) => void;
 }) {
@@ -77,6 +86,7 @@ export function MemberRowMenu({
     currentRole,
     currentUserId,
     ownerCount,
+    guestsEnabled,
   });
 
   /** Web's role submenu, flattened into a second sheet. */
@@ -86,11 +96,20 @@ export function MemberRowMenu({
     // appended to the label. A disabled entry shows the cannot-demote hint
     // instead of its own description, web's `:138-141` swap.
     const labels = roleChoices.map((choice) => {
-      const name = t(`members.role.${choice.role}`);
+      const name =
+        member.role === "guest" && choice.role === "member"
+          ? t("members.makeMember")
+          : t(`members.role.${choice.role}`);
       if (choice.disabled) {
         return `${name} — ${t("members.detail.cannotDemoteLastOwner")}`;
       }
-      return choice.current ? `${name} ✓` : name;
+      if (choice.current) return `${name} ✓`;
+      // Crossing the guest line takes or frees a seat; the sheet says so on the
+      // entry, as web does beside each role.
+      const hint = seatChangeHint({ from: member.role, to: choice.role });
+      if (hint === "takes-seat") return `${name} · ${t("members.takesSeat")}`;
+      if (hint === "frees-seat") return `${name} · ${t("members.freesSeat")}`;
+      return name;
     });
     ActionSheet.showActionSheetWithOptions(
       {
@@ -132,10 +151,11 @@ export function MemberRowMenu({
         const action = actions[index];
         if (!action) return;
         if (action === "change-role") openRoleSheet();
+        else if (action === "manage-projects") onManageProjects?.(member);
         else onRemove(member);
       },
     );
-  }, [actions, member, t, openRoleSheet, onRemove]);
+  }, [actions, member, t, openRoleSheet, onManageProjects, onRemove]);
 
   // Web's `showMenu` — you cannot manage yourself, and a non-manager gets no
   // menu on anyone.

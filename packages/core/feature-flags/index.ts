@@ -23,6 +23,7 @@ export {
   DASHBOARD_HISTORY_365D_FLAG,
   PLUGINS_V1_FLAG,
   PRIVATE_PLUGINS_V1_FLAG,
+  WORKSPACE_GUESTS_FLAG,
 } from "./keys";
 export {
   FeatureFlagsProvider,
