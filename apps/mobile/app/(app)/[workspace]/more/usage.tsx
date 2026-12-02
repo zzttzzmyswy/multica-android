@@ -85,6 +85,7 @@ import {
   type DailyTasksRow,
   type DailyTimeRow,
 } from "@/lib/usage-time";
+import { chartDensity, shouldLabel, tickBox } from "@/lib/chart-density";
 import {
   chartFetchDays,
   dailyCutoffIso,
@@ -1073,7 +1074,6 @@ function TrendSection({
             rows={tokenRows}
             max={maxTokens}
             metric="tokens"
-            colorScheme={colorScheme}
             noDataLabel={t("usage.noData")}
           />
         ) : metric === "cost" ? (
@@ -1081,7 +1081,6 @@ function TrendSection({
             rows={costRows}
             max={maxCost}
             metric="cost"
-            colorScheme={colorScheme}
             noDataLabel={t("usage.noData")}
           />
         ) : metric === "time" ? (
@@ -1282,11 +1281,94 @@ function ChartLegendDot({
  * The bar's total height is scaled against the window's largest total, so the
  * segments keep their proportion to each other and to the other days.
  */
+/**
+ * Measured column layout shared by every bar chart on this screen
+ * (iteration 308).
+ *
+ * These charts are hand-rolled flex rows, which works for a week of bars and
+ * silently collapses for a quarter. The row used to carry a fixed `gap-1.5`,
+ * and gap in a flex row does not shrink — the columns do. At 90 daily buckets
+ * the gaps alone asked for 534px inside a ~336dp card, so every column was
+ * squeezed to zero and the plot rendered as an empty box while the breakdown
+ * rows beneath it — same array — listed the days. Reported as "the 90-day
+ * chart is blank"; it was the layout, not the data.
+ *
+ * So the row measures itself and derives its gap and axis stride from the width
+ * it actually got (`chartDensity`). Bars keep a `maxWidth` so a sparse chart
+ * still looks like bars rather than slabs, and the label row places ticks
+ * absolutely so a tick wider than its column overflows rather than clipping.
+ */
+function BarPlot<T extends { date: string; label: string }>({
+  rows,
+  renderBar,
+  noDataLabel,
+}: {
+  rows: readonly T[];
+  /** Draws one column's bar; the caller scales its height to the window max. */
+  renderBar: (row: T) => React.ReactNode;
+  noDataLabel: string;
+}) {
+  const [width, setWidth] = useState(0);
+  // The early return below is why the hook must be called first: `rows` goes
+  // empty → non-empty as a query settles, and a hook skipped on the empty
+  // render would reorder the hook list between renders.
+  if (rows.length === 0) {
+    return <Text className="text-caption text-muted-foreground">{noDataLabel}</Text>;
+  }
+  const { gap, labelStride } = chartDensity(width, rows.length);
+  // Columns split what the gaps leave. Before the first layout pass the width
+  // is 0 and every column takes an equal share of nothing — the bars are
+  // invisible for exactly one frame, which is why nothing below depends on a
+  // measured value to decide *whether* to draw.
+  const columnWidth =
+    width > 0 ? Math.max(0, (width - gap * (rows.length - 1)) / rows.length) : 0;
+  return (
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <View className="flex-row items-end" style={{ height: CHART_HEIGHT }}>
+        {rows.map((d, i) => (
+          <View
+            key={d.date}
+            style={{
+              width: columnWidth > 0 ? columnWidth : undefined,
+              flexGrow: columnWidth > 0 ? 0 : 1,
+              flexBasis: columnWidth > 0 ? "auto" : 0,
+              marginRight: i < rows.length - 1 ? gap : 0,
+              alignItems: "center",
+            }}
+          >
+            {renderBar(d)}
+          </View>
+        ))}
+      </View>
+      <View style={{ height: 14 }}>
+        {rows.map((d, i) =>
+          shouldLabel(i, rows.length, labelStride) ? (
+            // Absolutely placed across exactly one stride (see `tickBox`): a
+            // label confined to its own column would be clipped to nothing at
+            // 90 days, and a fixed spill would overlap its neighbour.
+            <Text
+              key={d.date}
+              className="text-micro text-muted-foreground"
+              numberOfLines={1}
+              style={{
+                position: "absolute",
+                textAlign: "center",
+                ...tickBox(i, rows.length, labelStride, columnWidth + gap),
+              }}
+            >
+              {d.label}
+            </Text>
+          ) : null,
+        )}
+      </View>
+    </View>
+  );
+}
+
 function StackedTrendBars({
   rows,
   max,
   metric,
-  colorScheme,
   noDataLabel,
 }: {
   /** A daily or weekly bucket carrying its token classes; which of them the
@@ -1294,18 +1376,15 @@ function StackedTrendBars({
   rows: ({ date: string; label: string } & Partial<Record<StackSegment["key"], number>>)[];
   max: number;
   metric: string;
-  colorScheme: "light" | "dark";
   noDataLabel: string;
 }) {
   const theme = useThemePalette();
-  if (rows.length === 0) {
-    return <Text className="text-caption text-muted-foreground">{noDataLabel}</Text>;
-  }
   const segments = trendStackSegments(metric);
-  const labelEvery = rows.length > 8 ? 2 : 1;
   return (
-    <View className="flex-row items-end gap-1.5" style={{ height: CHART_HEIGHT + 22 }}>
-      {rows.map((d, i) => {
+    <BarPlot
+      rows={rows}
+      noDataLabel={noDataLabel}
+      renderBar={(d) => {
         const parts = segments.map((seg) => ({ seg, value: d[seg.key] ?? 0 }));
         const total = parts.reduce((sum, p) => sum + p.value, 0);
         const h = max > 0 ? Math.max((total / max) * CHART_HEIGHT, 2) : 2;
@@ -1315,49 +1394,38 @@ function StackedTrendBars({
           total > 0 ? Math.max(Math.round((p.value / total) * h), p.value > 0 ? 1 : 0) : 0,
         );
         return (
-          <View key={d.date} className="flex-1 items-center gap-1">
-            <View
-              style={{
-                height: h,
-                width: "100%",
-                maxWidth: 26,
-                borderRadius: 4,
-                overflow: "hidden",
-                backgroundColor: theme.muted,
-                opacity: total > 0 ? 0.9 : 0.15,
-                justifyContent: "flex-end",
-              }}
-            >
-              {/* Reversed: the last segment in stack order sits on top, so the
-                  first (input) renders at the bottom. */}
-              {parts
-                .map((p, idx) => ({ p, idx }))
-                .reverse()
-                .map(({ p, idx }) => (
-                  <View
-                    key={p.seg.key}
-                    style={{
-                      height: heights[idx],
-                      backgroundColor: theme[
-                        `chart${p.seg.chartToken}` as keyof typeof theme
-                      ] as string,
-                    }}
-                  />
-                ))}
-            </View>
-            {i % labelEvery === 0 ? (
-              <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                {d.label}
-              </Text>
-            ) : (
-              <Text className="text-micro text-transparent" numberOfLines={1}>
-                ·
-              </Text>
-            )}
+          <View
+            style={{
+              height: h,
+              width: "100%",
+              maxWidth: 26,
+              borderRadius: 4,
+              overflow: "hidden",
+              backgroundColor: theme.muted,
+              opacity: total > 0 ? 0.9 : 0.15,
+              justifyContent: "flex-end",
+            }}
+          >
+            {/* Reversed: the last segment in stack order sits on top, so the
+                first (input) renders at the bottom. */}
+            {parts
+              .map((p, idx) => ({ p, idx }))
+              .reverse()
+              .map(({ p, idx }) => (
+                <View
+                  key={p.seg.key}
+                  style={{
+                    height: heights[idx],
+                    backgroundColor: theme[
+                      `chart${p.seg.chartToken}` as keyof typeof theme
+                    ] as string,
+                  }}
+                />
+              ))}
           </View>
         );
-      })}
-    </View>
+      }}
+    />
   );
 }
 
@@ -1373,40 +1441,27 @@ function TrendBars({
   color: string;
   noDataLabel: string;
 }) {
-  if (rows.length === 0) {
-    return <Text className="text-caption text-muted-foreground">{noDataLabel}</Text>;
-  }
-  const labelEvery = rows.length > 8 ? 2 : 1;
   return (
-    <View className="flex-row items-end gap-1.5" style={{ height: CHART_HEIGHT + 22 }}>
-      {rows.map((d, i) => {
+    <BarPlot
+      rows={rows}
+      noDataLabel={noDataLabel}
+      renderBar={(d) => {
         const h = max > 0 ? Math.max((d.value / max) * CHART_HEIGHT, 2) : 2;
         return (
-          <View key={d.date} className="flex-1 items-center gap-1">
-            <View
-              style={{
-                height: h,
-                borderTopLeftRadius: 4,
-                borderTopRightRadius: 4,
-                backgroundColor: color,
-                opacity: d.value > 0 ? 0.85 : 0.15,
-                width: "100%",
-                maxWidth: 26,
-              }}
-            />
-            {i % labelEvery === 0 ? (
-              <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                {d.label}
-              </Text>
-            ) : (
-              <Text className="text-micro text-transparent" numberOfLines={1}>
-                ·
-              </Text>
-            )}
-          </View>
+          <View
+            style={{
+              height: h,
+              borderTopLeftRadius: 4,
+              borderTopRightRadius: 4,
+              backgroundColor: color,
+              opacity: d.value > 0 ? 0.85 : 0.15,
+              width: "100%",
+              maxWidth: 26,
+            }}
+          />
         );
-      })}
-    </View>
+      }}
+    />
   );
 }
 
@@ -1427,47 +1482,34 @@ function TasksStack({
   theme: { brand: string; destructive: string; mutedForeground: string };
   noDataLabel: string;
 }) {
-  if (rows.length === 0) {
-    return <Text className="text-caption text-muted-foreground">{noDataLabel}</Text>;
-  }
-  const labelEvery = rows.length > 8 ? 2 : 1;
   return (
-    <View className="flex-row items-end gap-1.5" style={{ height: CHART_HEIGHT + 22 }}>
-      {rows.map((d, i) => {
+    <BarPlot
+      rows={rows}
+      noDataLabel={noDataLabel}
+      renderBar={(d) => {
         const total = d.completed + d.failed + d.cancelled;
         const h = max > 0 ? Math.max((total / max) * CHART_HEIGHT, 2) : 2;
         return (
-          <View key={d.date} className="flex-1 items-center gap-1">
-            <View
-              style={{
-                height: h,
-                width: "100%",
-                maxWidth: 26,
-                borderRadius: 4,
-                overflow: "hidden",
-                backgroundColor: theme.mutedForeground,
-                opacity: total > 0 ? 0.9 : 0.15,
-                flexDirection: "column-reverse",
-              }}
-            >
-              {/* column-reverse: first child renders at the bottom. */}
-              <View style={{ flex: d.completed, backgroundColor: theme.brand }} />
-              <View style={{ flex: d.cancelled, backgroundColor: theme.mutedForeground }} />
-              <View style={{ flex: d.failed, backgroundColor: theme.destructive }} />
-            </View>
-            {i % labelEvery === 0 ? (
-              <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                {d.label}
-              </Text>
-            ) : (
-              <Text className="text-micro text-transparent" numberOfLines={1}>
-                ·
-              </Text>
-            )}
+          <View
+            style={{
+              height: h,
+              width: "100%",
+              maxWidth: 26,
+              borderRadius: 4,
+              overflow: "hidden",
+              backgroundColor: theme.mutedForeground,
+              opacity: total > 0 ? 0.9 : 0.15,
+              flexDirection: "column-reverse",
+            }}
+          >
+            {/* column-reverse: first child renders at the bottom. */}
+            <View style={{ flex: d.completed, backgroundColor: theme.brand }} />
+            <View style={{ flex: d.cancelled, backgroundColor: theme.mutedForeground }} />
+            <View style={{ flex: d.failed, backgroundColor: theme.destructive }} />
           </View>
         );
-      })}
-    </View>
+      }}
+    />
   );
 }
 
@@ -1840,7 +1882,6 @@ function ErrorsSection({
             allowedDims={allowedDims}
             dim={dim}
             onDimChange={onDimChange}
-            colorScheme={colorScheme}
           />
           <ErrorMixCard
             totals={totals}
@@ -1864,14 +1905,12 @@ function ErrorTrendSection({
   allowedDims,
   dim,
   onDimChange,
-  colorScheme,
 }: {
   dailyRows: DailyErrorsRow[];
   weeklyRows: WeeklyErrorsRow[];
   allowedDims: readonly Dim[];
   dim: Dim;
   onDimChange: (d: Dim) => void;
-  colorScheme: "light" | "dark";
 }) {
   const palette = useThemePalette();
   const { t } = useTranslation();
@@ -1881,7 +1920,6 @@ function ErrorTrendSection({
     ? weeklyRows.map((r) => ({ date: r.weekStart, label: r.label, failed: r.failed }))
     : dailyRows.map((r) => ({ date: r.date, label: r.label, failed: r.failed }));
   const max = rows.reduce((m, r) => Math.max(m, r.failed), 0);
-  const labelEvery = rows.length > 8 ? 2 : 1;
 
   return (
     <View className="rounded-xl border border-border bg-card p-3">
@@ -1894,35 +1932,26 @@ function ErrorTrendSection({
       {rows.length === 0 ? (
         <Text className="text-caption text-muted-foreground">{t("usage.noData")}</Text>
       ) : (
-        <View className="flex-row items-end gap-1.5" style={{ height: CHART_HEIGHT + 22 }}>
-          {rows.map((d, i) => {
+        <BarPlot
+          rows={rows}
+          noDataLabel={t("usage.noData")}
+          renderBar={(d) => {
             const h = max > 0 ? Math.max((d.failed / max) * CHART_HEIGHT, 2) : 2;
             return (
-              <View key={d.date} className="flex-1 items-center gap-1">
-                <View
-                  style={{
-                    height: h,
-                    borderTopLeftRadius: 4,
-                    borderTopRightRadius: 4,
-                    backgroundColor: destructive,
-                    opacity: d.failed > 0 ? 0.85 : 0.15,
-                    width: "100%",
-                    maxWidth: 26,
-                  }}
-                />
-                {i % labelEvery === 0 ? (
-                  <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                    {d.label}
-                  </Text>
-                ) : (
-                  <Text className="text-micro text-transparent" numberOfLines={1}>
-                    ·
-                  </Text>
-                )}
-              </View>
+              <View
+                style={{
+                  height: h,
+                  borderTopLeftRadius: 4,
+                  borderTopRightRadius: 4,
+                  backgroundColor: destructive,
+                  opacity: d.failed > 0 ? 0.85 : 0.15,
+                  width: "100%",
+                  maxWidth: 26,
+                }}
+              />
             );
-          })}
-        </View>
+          }}
+        />
       )}
     </View>
   );
