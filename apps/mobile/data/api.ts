@@ -588,6 +588,7 @@ import { getCurrentSlug } from "./workspace-store";
 import { getApiBaseUrl, getEnvBaseUrl, setApiBaseUrl } from "./server-config";
 import { parseWithFallback } from "@/lib/parse-response";
 import { CHAT_DRAFT_RESTORE_CAPABILITY } from "@/lib/chat-draft-restore";
+import { clientCapabilitiesHeader } from "@/lib/guest-capability";
 import {
   clientIdentityHeaders,
   type ClientIdentitySource,
@@ -1519,13 +1520,22 @@ class ApiClient {
   }
 
   // --- Members & Agents (for actor name/avatar lookup) ---
+  //
+  // Member and invitation READS advertise `workspace-guests-v1`
+  // (`lib/guest-capability.ts`). Without it the server omits guest rows by
+  // design, so a guest was invisible on the phone: not in the list, not
+  // manageable. The token is only on these two reads — it says "this client can
+  // render a guest role", which no other endpoint gates on.
   async listMembers(
     workspaceId: string,
     opts?: { signal?: AbortSignal },
   ): Promise<MemberWithUser[]> {
     const raw = await this.fetch<unknown>(
       `/api/workspaces/${workspaceId}/members`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: { "X-Client-Capabilities": clientCapabilitiesHeader() },
+      },
     );
     return parseWithFallback(raw, MemberListSchema, EMPTY_MEMBER_LIST, {
       endpoint: "listMembers",
@@ -1556,6 +1566,31 @@ class ApiClient {
     });
   }
 
+  /**
+   * Replace the projects a guest can see (iteration 309).
+   *
+   * Mirrors `setMemberProjects` in packages/core/api/client.ts and
+   * `PUT /api/workspaces/{id}/members/{memberId}/projects`
+   * (`server/internal/handler/guest.go:509`). The endpoint is guest-only — it
+   * answers 400 "only a guest's projects are set here" for any other role — and
+   * rejects an empty list, so callers validate with `lib/guest-projects.ts`
+   * first.
+   *
+   * Returns the updated member, whose `project_ids` is authoritative for the
+   * response (the server sets it after publishing the WS event, so the event
+   * deliberately carries none).
+   */
+  async setMemberProjects(
+    workspaceId: string,
+    memberId: string,
+    projectIds: string[],
+  ): Promise<MemberWithUser> {
+    return this.fetch<MemberWithUser>(
+      `/api/workspaces/${workspaceId}/members/${memberId}/projects`,
+      { method: "PUT", body: JSON.stringify({ project_ids: projectIds }) },
+    );
+  }
+
   async inviteMember(
     workspaceId: string,
     data: CreateMemberRequest,
@@ -1575,7 +1610,10 @@ class ApiClient {
   ): Promise<Invitation[]> {
     const raw = await this.fetch<unknown>(
       `/api/workspaces/${workspaceId}/invitations`,
-      { signal: opts?.signal },
+      {
+        signal: opts?.signal,
+        headers: { "X-Client-Capabilities": clientCapabilitiesHeader() },
+      },
     );
     return parseWithFallback(raw, InvitationListSchema, EMPTY_INVITATION_LIST, {
       endpoint: "listWorkspaceInvitations",

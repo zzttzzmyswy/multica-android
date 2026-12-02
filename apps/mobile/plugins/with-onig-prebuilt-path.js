@@ -36,9 +36,32 @@ const path = require("node:path");
 
 const MARKER = "Multica: point ONIG_LIB at the prebuilt";
 
+/**
+ * Whether this CMakeLists already points ONIG_LIB at the vendored prebuilt.
+ *
+ * Judged by EFFECT, not by our own comment. The file lives under node_modules —
+ * machine state that survives across builds on a long-lived host — and it may
+ * carry a DIFFERENT patcher's prose (iter-181 patched it by hand before this
+ * plugin existed). Keying on MARKER alone meant a tree already patched by that
+ * hand edit was treated as pristine: the marker was absent, the
+ * `find_library(ONIG_LIB ...)` call was already gone, and the plugin threw —
+ * failing every `expo prebuild` on this host from 2026-08-14 onward.
+ *
+ * The signature of a correct patch is the `CACHE ... FORCE` assignment of
+ * ONIG_LIB to a jniLibs path: that is exactly what makes CMake stop searching
+ * the host. An unrelated `set(... CACHE ... FORCE)` names a different variable
+ * and does not match.
+ */
+function alreadyPatched(contents) {
+  if (contents.includes(MARKER)) return true;
+  return /set\s*\(\s*ONIG_LIB\b[^)]*jniLibs[^)]*CACHE\s+FILEPATH\s+""\s+FORCE\s*\)/.test(
+    contents,
+  );
+}
+
 /** webpack/vitest-safe twin of the splice, exported for unit tests. */
 function spliceOnigPath(contents) {
-  if (contents.includes(MARKER)) return contents;
+  if (alreadyPatched(contents)) return contents;
 
   const vendored = `if(EXISTS "\${CMAKE_CURRENT_SOURCE_DIR}/src/main/jniLibs/\${ANDROID_ABI}/libonig.so")
     set(ONIG_LIB "\${CMAKE_CURRENT_SOURCE_DIR}/src/main/jniLibs/\${ANDROID_ABI}/libonig.so" CACHE FILEPATH "" FORCE)

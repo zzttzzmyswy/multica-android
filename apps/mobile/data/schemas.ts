@@ -61,6 +61,7 @@ import type {
   ListProjectMembersResponse,
   ListProjectResourcesResponse,
   ListProjectsResponse,
+  MemberRole,
   MemberWithUser,
   PinnedItem,
   PersonalAccessToken,
@@ -1915,15 +1916,48 @@ export const ArchivedInboxFacetsSchema = z
     unreadCount: facets.unread_count,
   }));
 
+/**
+ * A workspace member (iteration 309 — guests).
+ *
+ * `role` is parsed as a plain string, exactly as web does
+ * (`web/main:packages/core/api/schemas.ts:4923`). It used to be
+ * `z.enum(["owner","admin","member"]).catch("member")`, which did two harmful
+ * things at once on the live deployment (`workspace_guests: true`):
+ *
+ *   - a **guest** was silently relabelled a **member** — a seatless visitor
+ *     shown as a seat-holder, sorted into the seated tier, and offered
+ *     member-only affordances;
+ *   - any role the client had not heard of collapsed to the same `"member"`,
+ *     so the coercion was indistinguishable from a role the server really sent.
+ *
+ * A string keeps the server's answer intact and pushes the narrowing to the
+ * places that actually branch on a role (`member-guards`, the row menus), where
+ * an unknown value reads as "the most restrictive role" instead of "member".
+ *
+ * `project_ids` is the projects a guest can see — the server sends it for
+ * guests only, so it stays optional: absent means "not a guest" (or an older
+ * server), never "sees nothing".
+ *
+ * The `as MemberRole` transform is the one cast here, and it is deliberate: the
+ * schema's contract is "keep whatever the server said" (web's `z.string()`),
+ * while the interface's contract is "this is a role the UI has a rule for". The
+ * four known roles are all real; anything else is a role this build predates,
+ * and keeping it verbatim lets the guards fall through to their restrictive
+ * branch instead of silently promoting it to `member`.
+ */
 export const MemberWithUserSchema: z.ZodType<MemberWithUser> = z.object({
   id: z.string(),
   workspace_id: z.string().default(""),
   user_id: z.string().default(""),
-  role: z.enum(["owner", "admin", "member"]).catch("member"),
+  role: z
+    .string()
+    .default("member")
+    .transform((role) => role as MemberRole),
   created_at: z.string().default(""),
   name: z.string().default(""),
   email: z.string().default(""),
   avatar_url: z.string().nullable().default(null),
+  project_ids: z.array(z.string()).optional(),
 }).loose();
 
 export const MemberListSchema = z.array(MemberWithUserSchema).default([]);
@@ -1935,7 +1969,11 @@ export const InvitationSchema: z.ZodType<Invitation> = z.object({
   inviter_id: z.string().default(""),
   invitee_email: z.string().default(""),
   invitee_user_id: z.string().nullable().default(null),
-  role: z.enum(["owner", "admin", "member"]).catch("member"),
+  // Same "keep the server's answer" contract as MemberWithUserSchema's role.
+  role: z
+    .string()
+    .default("member")
+    .transform((role) => role as MemberRole),
   status: z
     .enum(["pending", "accepted", "declined", "expired"])
     .catch("pending")
@@ -1946,6 +1984,8 @@ export const InvitationSchema: z.ZodType<Invitation> = z.object({
   inviter_name: z.string().optional(),
   inviter_email: z.string().optional(),
   workspace_name: z.string().optional(),
+  /** The projects a guest invitation grants (present for guest invitations). */
+  project_ids: z.array(z.string()).optional(),
 }).loose();
 
 export const EMPTY_INVITATION: Invitation = {

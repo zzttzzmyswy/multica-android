@@ -18,7 +18,7 @@
  * members-list invalidate, so badge changes and removals re-read truth.
  * Remove navigates back on success.
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import {
   Alert,
   Pressable,
@@ -43,15 +43,27 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTranslation } from "@/lib/i18n/react";
 import { formatDateTime } from "@/lib/autopilot-format";
 import { ActionSheet } from "@/lib/action-sheet";
-import { memberManageGuards, roleChangeOptions } from "@/lib/member-guards";
+import {
+  memberManageGuards,
+  roleChangeOptions,
+  roleNeedsProjects,
+  seatChangeHint,
+} from "@/lib/member-guards";
+import { WORKSPACE_GUESTS_FLAG } from "@multica/core/feature-flags";
+import { useFeatureEnabled } from "@/data/queries/config";
+import { GuestProjectsSheet } from "@/components/member/guest-projects-sheet";
 import { recordRead } from "@/lib/catalog-read";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
+// Same four-role map as the members list (iteration 309); the guest entry is
+// what used to be a compile error — the detail page had no badge for a role the
+// server can send.
 const ROLE_BADGE: Record<MemberRole, string> = {
   owner: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
   admin: "bg-brand/10 text-brand",
   member: "bg-muted text-muted-foreground",
+  guest: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
 };
 
 export default function MemberDetailPage() {
@@ -92,13 +104,45 @@ export default function MemberDetailPage() {
       ownerCount,
     });
 
+  // Whether this deployment offers guests (iteration 309). Live: true. A flag
+  // read rather than a constant so a self-host deployment that turns guests off
+  // simply never sees the option — matching web's `guestsEnabled` gate.
+  const guestsEnabled = useFeatureEnabled(WORKSPACE_GUESTS_FLAG, false);
+
+  // The picker draft for a pending demotion to guest. `null` means the sheet is
+  // closed; the role change only fires once projects are confirmed, because the
+  // server rejects a guest with none.
+  const [guestDraft, setGuestDraft] = useState<{
+    initialProjectIds: string[];
+  } | null>(null);
+
   const onChangeRolePress = useCallback(() => {
     if (!member) return;
-    const roles = roleChangeOptions({ canManageOwners });
+    const roles = roleChangeOptions({
+      canManageOwners,
+      guestsEnabled,
+      targetIsGuest: member.role === "guest",
+    });
     ActionSheet.showActionSheetWithOptions(
       {
         title: t("members.detail.changeRole"),
-        options: [...roles.map((r) => t(`members.role.${r}`)), t("common.cancel")],
+        // Web pairs each role with what it costs when crossing the guest line
+        // ("Takes 1 seat" / "Frees a seat"). The sheet has one string per
+        // option, so the hint rides on the label — the change is silent on the
+        // server and billing-relevant, so it must not be invisible.
+        options: [
+          ...roles.map((r) => {
+            const hint = seatChangeHint({ from: member.role, to: r });
+            const label =
+              member.role === "guest" && r === "member"
+                ? t("members.makeMember")
+                : t(`members.role.${r}`);
+            if (hint === "takes-seat") return `${label} · ${t("members.takesSeat")}`;
+            if (hint === "frees-seat") return `${label} · ${t("members.freesSeat")}`;
+            return label;
+          }),
+          t("common.cancel"),
+        ],
         cancelButtonIndex: roles.length,
       },
       (index) => {
@@ -115,6 +159,13 @@ export default function MemberDetailPage() {
           );
           return;
         }
+        // Becoming a guest needs projects FIRST: the role write carries them,
+        // and the API 400s a guest with none. Open the picker and let its
+        // confirm run the single write.
+        if (roleNeedsProjects(nextRole)) {
+          setGuestDraft({ initialProjectIds: [] });
+          return;
+        }
         updateRole.mutate(
           { memberId: member.id, role: nextRole },
           {
@@ -128,7 +179,44 @@ export default function MemberDetailPage() {
         );
       },
     );
-  }, [member, updateRole, wsId, t, canManageOwners, wouldDemoteLastOwner]);
+  }, [
+    member,
+    updateRole,
+    wsId,
+    t,
+    canManageOwners,
+    wouldDemoteLastOwner,
+    guestsEnabled,
+  ]);
+
+  /**
+   * Confirm a demotion to guest: one request carries the new role AND its
+   * projects (web's `UpdateMemberRequest.project_ids`). Sending the role alone
+   * first would 400, and sending projects after would be a second write that
+   * can fail on its own — one request, one outcome.
+   */
+  const onConfirmGuestDemotion = useCallback(
+    (projectIds: string[]) => {
+      if (!member) return;
+      updateRole.mutate(
+        { memberId: member.id, role: "guest", projectIds },
+        {
+          onSuccess: () => {
+            setGuestDraft(null);
+            Alert.alert(t("members.detail.roleUpdated"));
+          },
+          onError: (err) => {
+            setGuestDraft(null);
+            Alert.alert(
+              t("members.detail.roleUpdateFailed"),
+              err instanceof Error ? err.message : t("common.unknownError"),
+            );
+          },
+        },
+      );
+    },
+    [member, updateRole, t],
+  );
 
   const onRemovePress = useCallback(() => {
     if (!member || !wsSlug || !workspace) return;
@@ -265,6 +353,19 @@ export default function MemberDetailPage() {
           </>
         )}
       </ScrollView>
+
+      {/* Demotion to guest: the sheet collects the projects the role write
+          carries (iteration 309). Kept outside the ScrollView so it overlays
+          the whole page. */}
+      <GuestProjectsSheet
+        visible={guestDraft !== null}
+        wsId={wsId}
+        initialProjectIds={guestDraft?.initialProjectIds ?? []}
+        confirmLabel={t("members.role.guest")}
+        busy={updateRole.isPending}
+        onCancel={() => setGuestDraft(null)}
+        onConfirm={onConfirmGuestDemotion}
+      />
     </>
   );
 }

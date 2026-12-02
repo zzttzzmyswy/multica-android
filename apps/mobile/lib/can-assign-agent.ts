@@ -38,9 +38,17 @@ import type {
   Agent,
   AgentInvocationTarget,
   AgentPermissionMode,
+  MemberRole,
 } from "@multica/core/types";
 
-type MemberRoleLike = "owner" | "admin" | "member" | null | undefined;
+/**
+ * Widened to the full `MemberRole` union in iteration 309 so a caller holding
+ * a real member row can pass it without a cast. `membershipRole` below is what
+ * keeps a `guest` out: a guest is NOT a workspace member for invocation
+ * purposes (it cannot run agents at all — `server/internal/handler/guest.go`),
+ * and the server's workspace-target branch only admits seated members.
+ */
+type MemberRoleLike = MemberRole | null | undefined;
 
 /** The two fields the rule actually reads — not the whole `Agent`, so a
  *  caller holding a partial row (a list projection, a cached task's agent)

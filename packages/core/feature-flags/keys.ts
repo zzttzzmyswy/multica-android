@@ -7,3 +7,14 @@ export const PRIVATE_PLUGINS_V1_FLAG = "private_plugins_v1";
  *  rows is a much heavier query, so a deployment opts in. Live self-hosted
  *  v0.13.0-myswy.1 reports it as true. */
 export const DASHBOARD_HISTORY_365D_FLAG = "dashboard_history_365d";
+
+/** Whether this deployment offers adding guests (MUL-9420).
+ *
+ *  Not a flag of its own on the server: `guestsReleased`
+ *  (`server/internal/handler/guest.go:47`) derives it from the deployment mode
+ *  and publishes it under this key in `/api/config`'s `feature_flags`. Live
+ *  self-hosted `v0.13.0-myswy.1` reports it as `true`.
+ *
+ *  Sending the config value verbatim is the point: the server is the one that
+ *  knows whether guests exist here, so the clients must not assume. */
+export const WORKSPACE_GUESTS_FLAG = "workspace_guests";

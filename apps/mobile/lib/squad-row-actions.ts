@@ -32,7 +32,7 @@
  * it rather than restating `creator_id === currentUser.id` here, so the list,
  * the detail page and the server's `canManageSquad` stay one rule.
  */
-import type { Squad } from "@multica/core/types";
+import type { MemberRole, Squad } from "@multica/core/types";
 import { squadManageGuards } from "./squad-guards";
 
 export type SquadRowAction = "archive";
@@ -42,7 +42,7 @@ export type SquadRowActionInput = Pick<Squad, "id" | "name" | "creator_id" | "ar
 
 export interface SquadRowActionInputs {
   /** Role of the current user's own workspace membership row. */
-  currentRole: "owner" | "admin" | "member" | null | undefined;
+  currentRole: MemberRole | null | undefined;
   /** Current user's User UUID. */
   currentUserId: string | null | undefined;
 }

@@ -43,7 +43,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, View } from 
 import { useQuery } from "@tanstack/react-query";
 import { Stack, router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { Squad } from "@multica/core/types";
+import type { MemberRole, Squad } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -741,7 +741,7 @@ function SquadRow({
   leaderName: ActorNameState;
   /** Role of the current user's own workspace membership row — the admin half
    *  of web's per-row gate. */
-  currentRole: "owner" | "admin" | "member" | null | undefined;
+  currentRole: MemberRole | null | undefined;
   /** Current user's User UUID — the creator half (MUL-4223). */
   currentUserId: string | null | undefined;
   onPress: () => void;

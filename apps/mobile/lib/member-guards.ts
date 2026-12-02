@@ -28,17 +28,71 @@ export function canManageRole(
   return role === "owner" || role === "admin";
 }
 
-/** Roles a role-change sheet may offer, in display order (web iterates its
- *  roleConfig, members-tab.tsx:129-131). The owner entry is hidden rather
- *  than disabled when the actor isn't an owner: the server rejects that
- *  write outright (`requester.Role != "owner"` → 403), so offering it would
- *  only produce a failed mutation. */
+/**
+ * Roles a role-change sheet may offer, in display order — web's
+ * `roleOptions` (`web/main:packages/views/settings/components/members-tab.tsx:
+ * 252-257`), which filters its `roleConfig` twice:
+ *
+ *   - `owner` is dropped unless the actor is an owner: the server rejects that
+ *     write outright (`requester.Role != "owner"` → 403), so offering it would
+ *     only produce a failed mutation.
+ *   - `guest` is dropped unless the deployment offers guests, OR the target is
+ *     already one — otherwise an admin looking at an existing guest could not
+ *     move them off the role (web: `role !== "guest" || guestsEnabled || isGuest`).
+ *
+ * A GUEST cannot be turned into an owner in one step: web refuses that
+ * combination explicitly (`role !== "owner" || (canManageOwners && !isGuest)`),
+ * because promotion takes the seat the guest gave up. The target goes to
+ * `member` first, and that write is what the server's `promoteGuest` path
+ * expects.
+ */
 export function roleChangeOptions({
   canManageOwners,
+  guestsEnabled = false,
+  targetIsGuest = false,
 }: {
   canManageOwners: boolean;
+  /** The deployment offers guests (`workspace_guests` config; live: true). */
+  guestsEnabled?: boolean;
+  /** The row being changed is currently a guest. */
+  targetIsGuest?: boolean;
 }): MemberRole[] {
-  return canManageOwners ? ["owner", "admin", "member"] : ["admin", "member"];
+  const roles: MemberRole[] = canManageOwners
+    ? ["owner", "admin", "member"]
+    : ["admin", "member"];
+  if (guestsEnabled || targetIsGuest) roles.push("guest");
+  if (targetIsGuest) return roles.filter((role) => role !== "owner");
+  return roles;
+}
+
+/**
+ * What a role change costs in seats — web's `seatHint`
+ * (`members-tab.tsx:309-316`): promoting a guest to a seated role takes a
+ * seat, demoting a member to guest frees one. Anything else is silent.
+ *
+ * The hint exists because the two directions look like a label swap in a menu
+ * but are a billing-relevant move on the server (a guest takes no seat;
+ * `beginMemberSeat` runs on promotion). Without it the change is a surprise on
+ * the invoice, which is exactly the kind of thing a phone user cannot go and
+ * check easily.
+ */
+export function seatChangeHint({
+  from,
+  to,
+}: {
+  from: MemberRole;
+  to: MemberRole;
+}): "takes-seat" | "frees-seat" | null {
+  if (from === "guest" && to !== "guest") return "takes-seat";
+  if (from !== "guest" && to === "guest") return "frees-seat";
+  return null;
+}
+
+/** Whether moving to `role` needs the guest-projects picker first. The API
+ *  rejects a guest with no projects (`parseGuestProjectIDs`: "a guest needs at
+ *  least one project"), so the sheet must collect them before writing. */
+export function roleNeedsProjects(role: MemberRole): boolean {
+  return role === "guest";
 }
 
 export interface MemberManageGuardsInput {
