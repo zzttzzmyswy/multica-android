@@ -5,8 +5,8 @@ import {
   applyDraftRuntimeChange,
   buildCreateAgentRequest,
   buildDuplicateDraft,
+  buildAgentChanges,
   buildInvocationTargets,
-  buildUpdateAgentRequest,
   deriveDuplicateAccess,
   isDraftDescriptionWithinLimit,
   seedDraftFromAgent,
@@ -300,67 +300,6 @@ describe("seedDraftFromAgent", () => {
   });
 });
 
-describe("buildUpdateAgentRequest", () => {
-  it("assembles the PUT body from a draft, clearing overrides explicitly", () => {
-    const request = buildUpdateAgentRequest({
-      draft: {
-        ...draft(),
-        name: "  Renamed ",
-        description: "  New desc  ",
-        model: "",
-        thinkingLevel: "",
-        serviceTier: "",
-      },
-      runtimeId: "runtime-1",
-    });
-
-    expect(request).toMatchObject({
-      name: "Renamed",
-      description: "New desc",
-      runtime_id: "runtime-1",
-      // Tri-state semantics: "" is the explicit "clear / fall back to runtime
-      // default" signal on UPDATE, where an omitted field would preserve the
-      // saved override.
-      model: "",
-      thinking_level: "",
-    });
-    // Instructions ride along (an edit form is a full editor); an empty
-    // avatar_url is omitted so a null avatar preserves the current one.
-    expect(request.instructions).toBe("Old instructions");
-    expect(request.avatar_url).toBeUndefined();
-  });
-
-  it("maps a members scope to public_to grants", () => {
-    const request = buildUpdateAgentRequest({
-      draft: {
-        ...draft(),
-        permissionScope: "members",
-        memberIds: new Set(["member-1"]),
-        teamIds: new Set(["team-1"]),
-      },
-      runtimeId: "runtime-1",
-    });
-
-    expect(request.permission_mode).toBe("public_to");
-    expect(request.invocation_targets).toEqual([
-      { target_type: "member", target_id: "member-1" },
-      { target_type: "team", target_id: "team-1" },
-    ]);
-  });
-
-  it("omits access fields for a non-owner admin edit (owner-only writes)", () => {
-    const request = buildUpdateAgentRequest({
-      draft: { ...draft(), permissionScope: "workspace" },
-      runtimeId: "runtime-1",
-      includeAccess: false,
-    });
-
-    expect(request.permission_mode).toBeUndefined();
-    expect(request.invocation_targets).toBeUndefined();
-    expect(request.name).toBe("Old name");
-  });
-});
-
 // Conversation starters (MUL-6629). Create and update take OPPOSITE rules for
 // an empty list, and that asymmetry is the whole point: create omits the field
 // (an untouched field means "none configured"), while update must send the
@@ -431,39 +370,38 @@ describe("agent conversation starters on the wire", () => {
     ]);
   });
 
-  it("sends the empty array on update so removing every row is expressible", () => {
-    const request = buildUpdateAgentRequest({
-      draft: { ...draft(), conversationStarters: [] },
-      runtimeId: "runtime-1",
-    });
-
-    expect(request.conversation_starters).toEqual([]);
-  });
-
-  it("normalizes the rows on update too", () => {
-    const request = buildUpdateAgentRequest({
-      draft: {
+  it("drops a half-filled row on update until only the complete rows remain", () => {
+    // The edit path normalizes through the same helper, so a row the author
+    // left half-written is never written as a blank button. On UPDATE this can
+    // legitimately EMPTY the list — see the "removing every row" case.
+    const changes = buildAgentChanges(
+      { ...draft(), conversationStarters: [] },
+      {
         ...draft(),
         conversationStarters: [
-          { label: "  Trim me  ", prompt: "  And me.  " },
+          { label: "Complete", prompt: "This one is fine." },
+          { label: "Half", prompt: "  " },
         ],
       },
-      runtimeId: "runtime-1",
-    });
+    );
 
-    expect(request.conversation_starters).toEqual([
-      { label: "Trim me", prompt: "And me." },
+    expect(changes.conversation_starters).toEqual([
+      { label: "Complete", prompt: "This one is fine." },
     ]);
   });
 
-  it("leaves the field out entirely when the deployment does not persist starters", () => {
-    const request = buildUpdateAgentRequest({
-      draft: { ...draft(), conversationStarters: starters },
-      runtimeId: "runtime-1",
-      includeConversationStarters: false,
-    });
+  it("normalizes the rows on update too", () => {
+    const changes = buildAgentChanges(
+      { ...draft(), conversationStarters: [] },
+      {
+        ...draft(),
+        conversationStarters: [{ label: "  Trim me  ", prompt: "  And me.  " }],
+      },
+    );
 
-    expect(request).not.toHaveProperty("conversation_starters");
+    expect(changes.conversation_starters).toEqual([
+      { label: "Trim me", prompt: "And me." },
+    ]);
   });
 
   it("seeds the edit form from the agent WITHOUT filtering incomplete rows", () => {
@@ -482,5 +420,179 @@ describe("agent conversation starters on the wire", () => {
   it("seeds an empty list for an agent the server has never carried the field on", () => {
     const seeded = seedDraftFromAgent(sourceAgent());
     expect(seeded.conversationStarters).toEqual([]);
+  });
+});
+
+// Iteration 311 (MYS-3228): the edit form used to PUT every field it renders.
+// The server's `UpdateAgent` reads field PRESENCE (`rawFields[...]`, agent.go
+// :2069-2500), so an omitted field is left alone — which means a whole-object
+// PUT is not "a save", it is an overwrite of everything that changed elsewhere
+// while the form was open. Web never had this shape: its detail page PATCHes
+// one surface at a time (`agent-overview-pane.tsx:424,441,478,485`,
+// `agent-access-settings.tsx:45`, `agent-concurrency-field.tsx`). This suite
+// pins the mobile mirror.
+//
+// Every case below states the SAME contract from a different field's angle:
+// only what this form moved reaches the wire.
+describe("buildAgentChanges — one save carries only what this form edited", () => {
+  const opened = (): AgentDraft => ({
+    ...draft(),
+    avatarUrl: "🚀",
+  });
+
+  it("sends nothing when nothing moved", () => {
+    expect(buildAgentChanges(opened(), opened())).toEqual({});
+  });
+
+  it("carries only the renamed field — not instructions, not access, not overrides", () => {
+    const changes = buildAgentChanges(opened(), {
+      ...opened(),
+      name: "  New name  ",
+    });
+
+    expect(changes).toEqual({ name: "New name" });
+  });
+
+  it("carries a cleared description as an empty string, not as an omission", () => {
+    // The author deleting the text IS an edit. Omitting the field would leave
+    // the old description in place forever.
+    const changes = buildAgentChanges(opened(), { ...opened(), description: "  " });
+
+    expect(changes).toEqual({ description: "" });
+  });
+
+  it("compares after trimming, so a whitespace-only change is not a save", () => {
+    expect(
+      buildAgentChanges(opened(), { ...opened(), name: "  Old name  " }),
+    ).toEqual({});
+  });
+
+  it("leaves access out when the form could not edit it, even if the draft drifted", () => {
+    // A non-owner admin's radios are disabled and their drafts still hold the
+    // agent's grants; a drifted scope must not become a 403-shaped write.
+    const changes = buildAgentChanges(opened(), {
+      ...opened(),
+      name: "Renamed",
+      permissionScope: "workspace",
+    }, { includeAccess: false });
+
+    expect(changes).toEqual({ name: "Renamed" });
+  });
+
+  it("writes access as a matched pair when the scope moved", () => {
+    const changes = buildAgentChanges(
+      { ...opened(), permissionScope: "private", memberIds: new Set() },
+      {
+        ...opened(),
+        permissionScope: "members",
+        memberIds: new Set(["member-1", "member-2"]),
+      },
+    );
+
+    expect(changes.permission_mode).toBe("public_to");
+    expect(changes.invocation_targets).toEqual([
+      { target_type: "member", target_id: "member-1" },
+      { target_type: "member", target_id: "member-2" },
+    ]);
+  });
+
+  it("treats a grant-set change at the same scope as an access change", () => {
+    const changes = buildAgentChanges(
+      {
+        ...opened(),
+        permissionScope: "members",
+        memberIds: new Set(["member-1"]),
+      },
+      {
+        ...opened(),
+        permissionScope: "members",
+        memberIds: new Set(["member-1", "member-2"]),
+      },
+    );
+
+    expect(changes.invocation_targets).toEqual([
+      { target_type: "member", target_id: "member-1" },
+      { target_type: "member", target_id: "member-2" },
+    ]);
+  });
+
+  it("sends runtime + cleared overrides together when the runtime moved", () => {
+    // Runtime scopes model/thinking/speed: moving it clears all three
+    // (`applyDraftRuntimeChange`), and the clear must reach the server as ""
+    // — an omitted override would preserve a value the new runtime cannot run.
+    const changes = buildAgentChanges(
+      {
+        ...opened(),
+        runtimeId: "runtime-1",
+        model: "gpt-5.6-sol",
+        thinkingLevel: "high",
+        serviceTier: "priority",
+      },
+      {
+        ...opened(),
+        runtimeId: "runtime-2",
+        model: "",
+        thinkingLevel: "",
+        serviceTier: "",
+      },
+    );
+
+    expect(changes).toEqual({
+      runtime_id: "runtime-2",
+      model: "",
+      thinking_level: "",
+      service_tier: "",
+    });
+  });
+
+  it("sends the override that moved and nothing else", () => {
+    const changes = buildAgentChanges(
+      { ...opened(), thinkingLevel: "low" },
+      { ...opened(), thinkingLevel: "high" },
+    );
+
+    expect(changes).toEqual({ thinking_level: "high" });
+  });
+
+  it("carries avatar_url only when the author changed it", () => {
+    expect(
+      buildAgentChanges(opened(), { ...opened(), avatarUrl: "🛠" }),
+    ).toEqual({ avatar_url: "🛠" });
+    // Clearing the emoji is an edit too — the server takes "" as "no avatar".
+    expect(buildAgentChanges(opened(), { ...opened(), avatarUrl: null })).toEqual(
+      { avatar_url: "" },
+    );
+  });
+
+  it("sends conversation_starters as a whole list, empty array included", () => {
+    const withRows = {
+      ...opened(),
+      conversationStarters: [
+        { label: "Review a PR", prompt: "Review the open pull request." },
+      ],
+    };
+    expect(buildAgentChanges(opened(), withRows)).toEqual({
+      conversation_starters: [
+        { label: "Review a PR", prompt: "Review the open pull request." },
+      ],
+    });
+    // Removing the last row must be expressible; omission cannot say it.
+    expect(buildAgentChanges(withRows, { ...opened(), conversationStarters: [] }))
+      .toEqual({ conversation_starters: [] });
+  });
+
+  it("never writes conversation_starters when the deployment cannot store them", () => {
+    const changes = buildAgentChanges(
+      opened(),
+      {
+        ...opened(),
+        name: "Renamed",
+        conversationStarters: [{ label: "a", prompt: "b" }],
+      },
+      { includeConversationStarters: false },
+    );
+
+    expect(changes).toEqual({ name: "Renamed" });
+    expect(changes).not.toHaveProperty("conversation_starters");
   });
 });

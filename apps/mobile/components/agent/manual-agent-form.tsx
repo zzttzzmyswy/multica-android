@@ -15,7 +15,9 @@
  *
  * Create submission uses core's `buildCreateAgentRequest` (draft.ts) → `POST
  * /api/agents`, then pushes the new agent's detail screen. Edit submission
- * uses `buildUpdateAgentRequest` (same draft module) → `PUT /api/agents/{id}`
+ * uses `buildAgentChanges` (same draft module) → `PUT /api/agents/{id}`
+ * carrying ONLY what this form moved, so a phone save cannot revert anything
+ * edited elsewhere while the screen was open (iteration 311, MYS-3228)
  * (+ `setAgentSkills` when the skill set changed), then pops back to the
  * detail screen whose list cache the mutations invalidate. The duplicate-name
  * 409 is classified to the name field inline (web use-create-agent-submit);
@@ -61,8 +63,8 @@ import {
   EMPTY_AGENT_DRAFT,
   applyDraftModelChange,
   applyDraftRuntimeChange,
+  buildAgentChanges,
   buildCreateAgentRequest,
-  buildUpdateAgentRequest,
   conversationStartersWithinLimits,
   seedDraftFromAgent,
   selectConversationStarters,
@@ -165,7 +167,7 @@ export function ManualAgentForm({
   const isEdit = agent != null;
   // The product half of a system agent's prompt (MYS-2162). Derived from the
   // agent, never from the draft: this text has no editing surface and must not
-  // reach `buildUpdateAgentRequest`. Read through the two helpers so "is there
+  // reach the payload builder. Read through the two helpers so "is there
   // a system half" and "what does it say" cannot disagree, and so the same
   // answer drives the detail screen.
   const hasSystemLayer = isEdit && hasSystemPromptLayer(agent);
@@ -177,6 +179,16 @@ export function ManualAgentForm({
   const isDuplicate = !isEdit && duplicateSource != null;
   const [draft, setDraft] = useState<AgentDraft>(() =>
     isEdit ? seedDraftFromAgent(agent) : EMPTY_AGENT_DRAFT,
+  );
+  // The edit baseline (iteration 311, MYS-3228): the draft AS SEEDED, which is
+  // what `buildAgentChanges` diffs against so one save writes only what this
+  // form moved. Taken from the same call that produced the initial draft — not
+  // from the live `agent` prop — because a refetch mid-edit would otherwise
+  // move the baseline and turn fields the reader never touched into writes.
+  // Null outside edit mode: create has no baseline (there is nothing to
+  // overwrite) and never reads this.
+  const openedDraftRef = useRef<AgentDraft | null>(
+    isEdit ? seedDraftFromAgent(agent) : null,
   );
   // Duplicate seeds asynchronously (it waits for the runtime query to
   // settle). Saving before that lands would persist the empty form the seed
@@ -400,19 +412,30 @@ export function ManualAgentForm({
     setFormError(null);
     try {
       if (isEdit && agent) {
-        await updateAgent.mutateAsync(
-          buildUpdateAgentRequest({
-            draft,
-            runtimeId: draft.runtimeId,
-            includeAccess: canEditAccess,
-            // An older server drops the field; sending it there could only
-            // clear a list this build never showed the author.
-            includeConversationStarters: conversationStartersSupported,
-          }),
-        );
+        // Only what THIS form moved (iteration 311, MYS-3228). The server reads
+        // field presence, so a whole-draft PUT silently reverts anything edited
+        // on the web or another device while this screen was open — web's
+        // detail page PATCHes one surface at a time for exactly this reason.
+        const changes = buildAgentChanges(openedDraftRef.current ?? draft, draft, {
+          includeAccess: canEditAccess,
+          // An older server drops the field; sending it there could only
+          // clear a list this build never showed the author.
+          includeConversationStarters: conversationStartersSupported,
+        });
+        // Nothing moved: skip the round-trip rather than bump `updated_at`,
+        // invalidate the caches and wake the daemon for a no-op.
+        if (Object.keys(changes).length > 0) {
+          await updateAgent.mutateAsync(changes);
+        }
         if (skillsChanged) {
           await setSkills.mutateAsync({ skill_ids: [...draft.skillIds] });
         }
+        // Skills were saved through their own endpoint, so the baseline has to
+        // move with them — otherwise a second save would repeat the write.
+        openedDraftRef.current = {
+          ...draft,
+          skillIds: new Set(draft.skillIds),
+        };
         router.back();
       } else {
         const created = await createAgent.mutateAsync(
