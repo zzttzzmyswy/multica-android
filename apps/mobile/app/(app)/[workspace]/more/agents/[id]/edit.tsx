@@ -1,7 +1,8 @@
 /**
  * Agent edit route — reuses the manual create form in edit mode
  * (ManualAgentForm with the agent prop). The form seeds from the agent's
- * current fields, submits `buildUpdateAgentRequest` via PUT /api/agents/{id},
+ * current fields, submits `buildAgentChanges` (only what the form moved) via
+ * PUT /api/agents/{id},
  * and pops back to the detail screen (whose list cache the mutation
  * invalidates). Header title comes from the workspace Stack registration
  * (more/agents/[id]/edit).

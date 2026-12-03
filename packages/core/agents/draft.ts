@@ -293,58 +293,101 @@ export function seedDraftFromAgent(agent: Agent): AgentDraft {
 }
 
 /**
- * Assembles the `PUT /api/agents/{id}` body from an edit form's draft.
+ * The `PUT /api/agents/{id}` body for an EDIT form — only what this form moved.
  *
- * Unlike create (`buildCreateAgentRequest`), empty execution overrides are
- * sent EXPLICITLY as `""` rather than omitted: on UPDATE an omitted field
- * preserves the saved value (tri-state semantics), so a user clearing the
- * form's model / thinking / speed input would silently leave the old override
- * in place. Sending `""` is the documented "clear" signal for
- * model/thinking_level/service_tier and lets the runtime resolve its own
- * default, matching what the create path achieves by omitting.
+ * The whole-draft builder this replaces assembled every field from a draft,
+ * which is correct for a surface that really is a full editor but wrong for the
+ * edit screen: the server branches on field PRESENCE (`UpdateAgent`,
+ * `server/internal/handler/agent.go:1557+`, `rawFields[...]`), so an omitted
+ * field is left alone and a whole-draft PUT is an overwrite of
+ * anything changed on the web or another device while the form was open. A
+ * phone save that only renamed the agent could silently revert its
+ * instructions, its runtime, its grants, everything. Web never had this shape:
+ * its detail page PATCHes one surface at a time
+ * (`agent-overview-pane.tsx:424,441,478,485`, `agent-access-settings.tsx:45`).
  *
- * Access fields are owner-only writes server-side (403 for a real change from
- * a non-owner). Pass `includeAccess: false` when the caller is not the agent
- * owner so a read-only admin edit doesn't resubmit grants they may not touch.
+ * `opened` is a snapshot of the draft taken when the form seeded. The
+ * comparison is always between what would be WRITTEN and what was opened
+ * (`name` trimmed, the effective access targets, the normalized starters), so
+ * a whitespace-only difference the writer normalizes away produces nothing.
  *
- * `conversation_starters` follows the execution-override rule, not the
- * omit-when-empty rule create uses: on UPDATE an empty array is the ONLY way to
- * say "the author removed every row", and omitting it would leave the old list
- * in place forever. Pass `includeConversationStarters: false` when the
- * deployment does not persist starters at all — there the field must not be
- * sent, since nothing on the page can have edited it.
+ * Three rules differ from "diff the strings", and each has a case in
+ * `draft.test.ts`:
+ *
+ *   - A CLEARED field still goes out. `""` is the documented clear signal for
+ *     model / thinking_level / service_tier / avatar_url, and `[]` the only
+ *     way to say "every starter row was removed". Omitting them would leave
+ *     the old value in place forever.
+ *   - `permission_mode` and `invocation_targets` travel together whenever the
+ *     access surface moved at all — the server parses them as one input, and a
+ *     lone half would be read as a different grant set than the form shows.
+ *   - Skills are NOT here: they live behind their own endpoint
+ *     (`PUT /api/agents/{id}/skills`, `useSetAgentSkills`), and putting them in
+ *     this body would make one save two writes.
  */
-export function buildUpdateAgentRequest(options: {
-  draft: AgentDraft;
-  runtimeId: string;
-  includeAccess?: boolean;
-  includeConversationStarters?: boolean;
-}): UpdateAgentRequest {
-  const {
-    draft,
-    runtimeId,
-    includeAccess = true,
-    includeConversationStarters = true,
-  } = options;
-  const request: UpdateAgentRequest = {
-    name: draft.name.trim(),
-    description: draft.description.trim(),
-    instructions: draft.instructions.trim(),
-    avatar_url: draft.avatarUrl ?? undefined,
-    model: draft.model.trim(),
-    thinking_level: draft.thinkingLevel.trim(),
-    service_tier: draft.serviceTier.trim(),
-  };
+export function buildAgentChanges(
+  opened: AgentDraft,
+  next: AgentDraft,
+  options: { includeAccess?: boolean; includeConversationStarters?: boolean } = {},
+): UpdateAgentRequest {
+  const { includeAccess = true, includeConversationStarters = true } = options;
+  const changes: UpdateAgentRequest = {};
+
+  const name = next.name.trim();
+  if (name !== opened.name.trim()) changes.name = name;
+
+  const description = next.description.trim();
+  if (description !== opened.description.trim()) changes.description = description;
+
+  const instructions = next.instructions.trim();
+  if (instructions !== opened.instructions.trim()) changes.instructions = instructions;
+
+  const avatar = next.avatarUrl ?? "";
+  if (avatar !== (opened.avatarUrl ?? "")) changes.avatar_url = avatar;
+
   if (includeConversationStarters) {
-    request.conversation_starters = normalizeConversationStarters(
-      draft.conversationStarters,
-    );
+    const starters = normalizeConversationStarters(next.conversationStarters);
+    if (
+      JSON.stringify(starters) !==
+      JSON.stringify(normalizeConversationStarters(opened.conversationStarters))
+    ) {
+      changes.conversation_starters = starters;
+    }
   }
-  if (runtimeId) request.runtime_id = runtimeId;
-  if (includeAccess) {
-    request.permission_mode =
-      draft.permissionScope === "private" ? "private" : "public_to";
-    request.invocation_targets = buildInvocationTargets(draft);
+
+  if (includeAccess && accessSignature(opened) !== accessSignature(next)) {
+    changes.permission_mode =
+      next.permissionScope === "private" ? "private" : "public_to";
+    changes.invocation_targets = buildInvocationTargets(next);
   }
-  return request;
+
+  const runtimeId = next.runtimeId.trim();
+  if (runtimeId !== opened.runtimeId.trim()) changes.runtime_id = runtimeId;
+
+  const model = next.model.trim();
+  if (model !== opened.model.trim()) changes.model = model;
+
+  const thinkingLevel = next.thinkingLevel.trim();
+  if (thinkingLevel !== opened.thinkingLevel.trim()) {
+    changes.thinking_level = thinkingLevel;
+  }
+
+  const serviceTier = next.serviceTier.trim();
+  if (serviceTier !== opened.serviceTier.trim()) changes.service_tier = serviceTier;
+
+  return changes;
+}
+
+/**
+ * A stable string for "what this draft grants". Scope first, then the target
+ * list sorted, so two drafts that produce the same grants in a different
+ * insertion order do not read as a change (Set iteration order follows
+ * insertion, and a re-seeded form can rebuild the set in any order).
+ */
+function accessSignature(draft: AgentDraft): string {
+  const mode = draft.permissionScope === "private" ? "private" : "public_to";
+  const targets = buildInvocationTargets(draft)
+    .map((target) => `${target.target_type}:${target.target_id ?? ""}`)
+    .sort();
+  return `${mode}|${targets.join(",")}`;
 }

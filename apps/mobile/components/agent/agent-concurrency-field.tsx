@@ -7,8 +7,8 @@
  * Web commits **immediately** (a PATCH per committed edit), not through the
  * edit form's draft — this field is deliberately outside `AgentDraft`
  * (`packages/core/agents/draft.ts` carries only name/description/instructions/
- * model/thinking_level/service_tier, and `buildUpdateAgentRequest` writes
- * exactly those). Mobile keeps that split: the row calls
+ * model/thinking_level/service_tier, and the edit form's `buildAgentChanges`
+ * writes exactly those). Mobile keeps that split: the row calls
  * `api.updateAgent(id, { max_concurrent_tasks })` directly.
  *
  * Commit semantics, reproduced from web's `commit` (`:330-340`):

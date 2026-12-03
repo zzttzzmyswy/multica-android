@@ -90,10 +90,12 @@ describe("the edit form names both halves of a system agent's prompt", () => {
   });
 
   it("sends only the workspace notes on save", () => {
-    // `buildUpdateAgentRequest({ draft, … })` — the request is assembled from
-    // the draft, and the draft only ever held `instructions`. Asserted so a
-    // later "just send it back too" edit has to argue with this line.
-    expect(src).toContain("buildUpdateAgentRequest({");
+    // The edit body is assembled from the draft, and the draft only ever held
+    // `instructions` — the system half is derived from the agent and has no
+    // editing surface. Asserted so a later "just send it back too" edit has to
+    // argue with this line. (Iteration 311 replaced the whole-draft builder
+    // with `buildAgentChanges`; the property under test is unchanged.)
+    expect(src).toContain("buildAgentChanges(");
     expect(src).toContain("draft,");
     expect(src).not.toContain("system_instructions:");
     expect(src).not.toContain("systemInstructions:");
