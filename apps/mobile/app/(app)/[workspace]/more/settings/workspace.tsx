@@ -49,6 +49,8 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useAuthStore } from "@/data/auth-store";
 import { formatDateTime } from "@/lib/autopilot-format";
 import { recordRead } from "@/lib/catalog-read";
+import { useEditedValue } from "@/lib/edited-value";
+import { buildWorkspaceDetailsPatch } from "@/lib/workspace-details-patch";
 import {
   ISSUE_PREFIX_MAX_LENGTH,
   issuePrefixInvalid,
@@ -97,11 +99,24 @@ export default function WorkspaceSettingsScreen() {
   // switcher, so one timed-out list read ejected them from their own settings.
   const read = recordRead(workspace ?? null, [workspacesQ]);
 
-  const [name, setName] = useState(workspace?.name ?? "");
-  const [description, setDescription] = useState(
+  // One tracked field per editable General value. A `useEditedValue` field
+  // follows the saved value until the reader touches it, so:
+  //   - a value changed elsewhere while this tab is open shows up here, and
+  //   - the reader's own in-progress text survives a refetch — which the old
+  //     plain `useState` + whole-object effect could not do (it reseeded only on
+  //     id change, so the opposite held: the field kept a value the server no
+  //     longer had, and the next Save wrote it back).
+  // `edited` is what decides whether a field belongs in the PATCH at all
+  // (web workspace-tab.tsx gates on `nameField.edited` & co — #11495).
+  const nameField = useEditedValue(workspace?.name ?? "", workspace?.id);
+  const descriptionField = useEditedValue(
     workspace?.description ?? "",
+    workspace?.id,
   );
-  const [context, setContext] = useState(workspace?.context ?? "");
+  const contextField = useEditedValue(workspace?.context ?? "", workspace?.id);
+  const name = nameField.value;
+  const description = descriptionField.value;
+  const context = contextField.value;
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   // Issue prefix is its own field with its own blur-triggered save (web
   // workspace-tab.tsx:133-135, 246-258) — it is NOT part of the General
@@ -120,9 +135,6 @@ export default function WorkspaceSettingsScreen() {
   // when an unrelated mutation replaces the cached Workspace object via
   // refetch — same rationale as web workspace-tab.tsx:160-166.
   useEffect(() => {
-    setName(workspace?.name ?? "");
-    setDescription(workspace?.description ?? "");
-    setContext(workspace?.context ?? "");
     setSaveStatus("idle");
     setIssuePrefix(workspace?.issue_prefix ?? "");
     setPrefixStatus("idle");
@@ -131,33 +143,56 @@ export default function WorkspaceSettingsScreen() {
 
   const nameError = workspaceNameValidationError(name);
   // `context` is the workspace briefing agents read (web workspace-tab.tsx
-  // `context_label`) — part of the same dirty/Save flow as name/description.
-  const dirty =
-    !!workspace &&
-    (name.trim() !== (workspace.name ?? "") ||
-      description !== (workspace.description ?? "") ||
-      context !== (workspace.context ?? ""));
+  // `context_label`) — part of the same Save flow as name/description.
+  //
+  // Only fields THIS form edited are candidates for the body. That is the whole
+  // contract: an untouched field must not be written, or the save reverts
+  // whatever changed elsewhere (web workspace-tab.tsx: `nameField.edited` & co,
+  // #11495). `edited` clears itself once a save lands and the server's value
+  // catches up, so a second Save is a no-op.
+  // The body is computed once per render and the Save button reads it, so the
+  // button and the request can never disagree: an untouched field has the saved
+  // value as its baseline and therefore cannot produce a field, and an edit the
+  // reader reverted produces nothing either. A cleared field does produce one
+  // (empty string), which is why "dirty" is not simply "some field was typed in".
+  const detailsPatch = buildWorkspaceDetailsPatch(
+    {
+      name: nameField.edited ? workspace?.name : name,
+      description: descriptionField.edited ? workspace?.description : description,
+      context: contextField.edited ? workspace?.context : context,
+    },
+    { name, description, context },
+  );
+  /** Save is enabled only when there is something to write. */
+  const dirty = !!workspace && Object.keys(detailsPatch).length > 0;
 
   const handleSave = async () => {
     if (!workspace || !canManage || saveStatus === "saving") return;
     if (nameError) return;
+    const patch = detailsPatch;
+    // Nothing moved: skip the request rather than spend a round-trip to write
+    // back exactly what the server already has.
+    if (Object.keys(patch).length === 0) {
+      setSaveStatus("idle");
+      return;
+    }
     setSaveStatus("saving");
     try {
-      const updated = await updateWorkspace.mutateAsync({
+      await updateWorkspace.mutateAsync({
         workspaceId: workspace.id,
-        patch: {
-          name: name.trim(),
-          ...(description !== (workspace.description ?? "")
-            ? { description }
-            : {}),
-          ...(context !== (workspace.context ?? "") ? { context } : {}),
-        },
+        patch,
       });
-      // The server response is the authoritative post-trim shape — sync the
-      // form to it so the dirty check settles (e.g. trailing-space input).
-      setName(updated.name);
-      setDescription(updated.description ?? "");
-      setContext(updated.context ?? "");
+      // Mark what was sent as saved. `useEditedValue` then drops the edit as
+      // soon as the mutation's invalidated refetch brings the server's value
+      // back — which is where the authoritative post-trim shape (the server
+      // trims `name`) actually arrives. Writing `updated` straight into local
+      // state is what the old code did, and it defeated the whole point: the
+      // field stopped following the server.
+      if (patch.name !== undefined) nameField.markSaved(patch.name);
+      if (patch.description !== undefined) {
+        descriptionField.markSaved(patch.description);
+      }
+      if (patch.context !== undefined) contextField.markSaved(patch.context);
       setSaveStatus("saved");
     } catch (err) {
       setSaveStatus("error");
@@ -360,7 +395,7 @@ export default function WorkspaceSettingsScreen() {
               <TextField
                 value={name}
                 onChangeText={(v) => {
-                  setName(v);
+                  nameField.setValue(v);
                   if (saveStatus === "saved" || saveStatus === "error") {
                     setSaveStatus("idle");
                   }
@@ -386,7 +421,7 @@ export default function WorkspaceSettingsScreen() {
                 <AutosizeTextArea
                   value={description}
                   onChangeText={(v) => {
-                    setDescription(v);
+                    descriptionField.setValue(v);
                     if (saveStatus === "saved" || saveStatus === "error") {
                       setSaveStatus("idle");
                     }
@@ -406,7 +441,7 @@ export default function WorkspaceSettingsScreen() {
                 <AutosizeTextArea
                   value={context}
                   onChangeText={(v) => {
-                    setContext(v);
+                    contextField.setValue(v);
                     if (saveStatus === "saved" || saveStatus === "error") {
                       setSaveStatus("idle");
                     }
