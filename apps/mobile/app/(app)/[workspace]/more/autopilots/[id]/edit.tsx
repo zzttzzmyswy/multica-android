@@ -1,8 +1,14 @@
 /**
  * Autopilot edit screen (PATCH). Push target of the detail page's "Edit"
- * action — prefill the shared form from the detail payload, then PATCH the
- * touched fields wholesale (title / description / project / assignee type+id
- * / execution_mode / subscribers), mirroring web's edit-mode dialog.
+ * action — prefill the shared form from the detail payload, then PATCH only
+ * the fields this form changed (title / description / project / assignee
+ * type+id / execution_mode / subscribers), mirroring web's edit-mode dialog.
+ *
+ * Partial, not wholesale: the server keeps a field the body omits, so sending
+ * the whole form would revert anything edited on the web while the sheet was
+ * open. `initial` doubles as the comparison snapshot (`buildAutopilotChanges`
+ * takes it as its `opened` argument) — web's `openedRef` in
+ * autopilot-dialog.tsx does the same job.
  *
  * The form mounts only after the detail payload is present (`key={id}`), so
  * the prefill state is stable — never the empty-initial → late-fill race.
@@ -32,7 +38,7 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTranslation } from "@/lib/i18n/react";
 import { recordRead } from "@/lib/catalog-read";
 import {
-  buildUpdateAutopilotRequest,
+  buildAutopilotChanges,
   type AutopilotFormValues,
 } from "@/lib/autopilot-form-values";
 
@@ -70,10 +76,21 @@ export default function EditAutopilotPage() {
   const handleSubmit = useCallback(
     async (values: AutopilotFormValues) => {
       if (!id) return;
+      // Only what this form changed. The server leaves omitted fields alone
+      // (`UpdateAutopilot` branches on the raw body's field presence, and
+      // `subscribers` is documented "omit to leave untouched"), so submitting
+      // the whole form — which is what this used to do — reverted anything
+      // edited on the web while the sheet was open. Web fixed the same family
+      // in #11499; `initial` is its `openedRef` snapshot.
+      const changes = buildAutopilotChanges(initial, values);
+      // Nothing moved: skip the request entirely. An empty PATCH would still
+      // invalidate the detail query and cost a round-trip for no write.
+      if (Object.keys(changes).length === 0) {
+        router.back();
+        return;
+      }
       try {
-        await updateAutopilot.mutateAsync(
-          buildUpdateAutopilotRequest(id, values),
-        );
+        await updateAutopilot.mutateAsync({ id, ...changes });
         router.back();
       } catch (err) {
         Alert.alert(
@@ -82,7 +99,7 @@ export default function EditAutopilotPage() {
         );
       }
     },
-    [id, updateAutopilot, t],
+    [id, initial, updateAutopilot, t],
   );
 
   const headerRight = useCallback(

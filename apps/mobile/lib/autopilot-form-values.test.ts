@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildAutopilotChanges,
   buildCreateAutopilotRequest,
-  buildUpdateAutopilotRequest,
   resolvedProjectId,
   serializedDescription,
   type AutopilotFormValues,
@@ -82,45 +82,84 @@ describe("buildCreateAutopilotRequest", () => {
   });
 });
 
-describe("buildUpdateAutopilotRequest", () => {
-  it("carries the autopilot id plus every editable field", () => {
-    const req = buildUpdateAutopilotRequest("auto-1", BASE);
-    expect(req.id).toBe("auto-1");
-    expect(req.title).toBe("Daily digest");
-    expect(req.description).toBe("What should the agent do?");
-    expect(req.execution_mode).toBe("create_issue");
-    expect(req.project_id).toBe("proj-1");
-    expect(req.assignee_type).toBe("agent");
-    expect(req.assignee_id).toBe("agent-9");
-    expect(req.subscribers).toEqual([
-      { user_type: "member", user_id: "member-1" },
-      { user_type: "member", user_id: "member-2" },
-    ]);
+/**
+ * The partial-update contract (#11499 on web, not yet ported to mobile).
+ *
+ * `PATCH /api/autopilots/{id}` decides by *presence*: a field the body omits is
+ * left alone (`server/internal/handler/autopilot.go` — `rawFields[...]` checks,
+ * plus "omit to leave subscribers untouched" on the payload type). Mobile sent
+ * every field every time, so saving an edit made on the phone reverted whatever
+ * had changed on the web while the form was open.
+ */
+describe("buildAutopilotChanges", () => {
+  it("sends only the title when only the title moved", () => {
+    const changes = buildAutopilotChanges(BASE, { ...BASE, title: "New title" });
+    expect(changes).toEqual({ title: "New title" });
   });
 
-  it("nulls description when emptied (unlike create)", () => {
-    const req = buildUpdateAutopilotRequest("auto-1", {
-      ...BASE,
-      description: "   ",
-    });
-    expect(req.description).toBeNull();
+  it("sends nothing when nothing moved (after trimming)", () => {
+    // `BASE.title` carries surrounding spaces; the comparison must be on the
+    // trimmed value that would actually be written, or a no-op save would
+    // still PATCH.
+    expect(buildAutopilotChanges(BASE, { ...BASE })).toEqual({});
   });
 
-  it("sends assignee_type together with assignee_id on a type swap", () => {
-    const req = buildUpdateAutopilotRequest("auto-1", {
+  it("compares description in its serialized form, not raw text", () => {
+    // Untouched whitespace-only description serializes to null in edit mode,
+    // so a form that never touched it must not send `description`.
+    const opened: AutopilotFormValues = { ...BASE, description: "   " };
+    expect(buildAutopilotChanges(opened, { ...opened })).toEqual({});
+
+    // ...but clearing a real description IS a change, and must send null.
+    const changes = buildAutopilotChanges(BASE, { ...BASE, description: "  " });
+    expect(changes).toEqual({ description: null });
+  });
+
+  it("keeps assignee_type paired with assignee_id on a type swap", () => {
+    const changes = buildAutopilotChanges(BASE, {
       ...BASE,
       assigneeType: "squad",
       assigneeId: "squad-5",
     });
-    expect(req.assignee_type).toBe("squad");
-    expect(req.assignee_id).toBe("squad-5");
+    expect(changes).toEqual({ assignee_type: "squad", assignee_id: "squad-5" });
   });
 
-  it("nulls project_id when switching to run_only", () => {
-    const req = buildUpdateAutopilotRequest("auto-1", {
+  it("re-sends assignee_type and id together when only the id moved", () => {
+    // The server validates these as a pair and expects both on any change
+    // (`autopilot.go` — "The client is expected to send both fields on any
+    // change"). A squad swap that only changed the id would be rejected.
+    const changes = buildAutopilotChanges(BASE, { ...BASE, assigneeId: "agent-2" });
+    expect(changes).toEqual({ assignee_type: "agent", assignee_id: "agent-2" });
+  });
+
+  it("compares the effective project id, so a mode flip that nulls it counts", () => {
+    const changes = buildAutopilotChanges(BASE, {
       ...BASE,
       executionMode: "run_only",
     });
-    expect(req.project_id).toBeNull();
+    expect(changes).toEqual({ execution_mode: "run_only", project_id: null });
+  });
+
+  it("sends subscribers only when the member set actually changed", () => {
+    const sameSet = buildAutopilotChanges(BASE, {
+      ...BASE,
+      subscriberUserIds: ["member-2", "member-1"],
+    });
+    // Order is not a change: the server stores a set, and a reordered list
+    // would otherwise rewrite the column on every save.
+    expect(sameSet.subscribers).toBeUndefined();
+
+    const removed = buildAutopilotChanges(BASE, {
+      ...BASE,
+      subscriberUserIds: ["member-1"],
+    });
+    expect(removed.subscribers).toEqual([
+      { user_type: "member", user_id: "member-1" },
+    ]);
+  });
+
+  it("never includes the id — the caller owns it", () => {
+    const changes = buildAutopilotChanges(BASE, { ...BASE, title: "T" });
+    expect(changes).not.toHaveProperty("id");
   });
 });

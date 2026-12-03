@@ -17,7 +17,7 @@
  * store via setUser — same source-of-truth pattern as web (server response
  * is authoritative, never the local form state).
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,8 @@ import { AvatarUploadControl } from "@/components/ui/avatar-upload-control";
 import { Separator } from "@/components/ui/separator";
 import { useAuthStore } from "@/data/auth-store";
 import { api } from "@/data/api";
+import { useEditedValue } from "@/lib/edited-value";
+import { buildProfilePatch, profileFormDirty } from "@/lib/profile-patch";
 import { useTranslation } from "@/lib/i18n/react";
 
 // Mirrors server/internal/handler/auth.go:MaxProfileDescriptionLen. Counted in
@@ -40,23 +42,45 @@ export default function ProfileSettingsScreen() {
   const user = useAuthStore((s) => s.user);
   const setUser = useAuthStore((s) => s.setUser);
 
-  const [name, setName] = useState(user?.name ?? "");
-  const [description, setDescription] = useState(user?.profile_description ?? "");
+  // Tracked fields, one per editable value. Two defects lived in the plain
+  // `useState` pair this replaces:
+  //
+  //  1. The resync effect depended on the whole `user` object, and every avatar
+  //     upload here plus the timezone / language PATCHes on the parent Settings
+  //     screen call `setUser(updated)`. A new object identity reset both fields
+  //     mid-edit — uploading a photo wiped whatever name or about text was
+  //     being typed, with no undo.
+  //  2. The save sent both fields regardless, so an untouched field's stale
+  //     value was written back over a change made on another device.
+  //
+  // `useEditedValue` fixes both: an untouched field follows the server (so a
+  // change made elsewhere shows up), a touched one keeps the reader's text (so
+  // an upload cannot wipe it), and `edited` decides what the PATCH carries.
+  // Resetting on `user?.id` matches web `account-tab.tsx` (`[user?.id]`).
+  const nameField = useEditedValue(user?.name ?? "", user?.id);
+  const descriptionField = useEditedValue(
+    user?.profile_description ?? "",
+    user?.id,
+  );
+  const name = nameField.value;
+  const description = descriptionField.value;
   const [saving, setSaving] = useState(false);
 
-  // Resync if `user` updates from outside (avatar upload, refetch, login as
-  // different user). Without this the form would render stale init forever.
-  useEffect(() => {
-    setName(user?.name ?? "");
-    setDescription(user?.profile_description ?? "");
-  }, [user]);
-
-  const trimmedName = name.trim();
   const descriptionTooLong = description.length > MAX_PROFILE_DESCRIPTION_LEN;
+  // The payload decides "is there anything to save": an untouched field already
+  // equals the saved value, so only edited fields can produce a diff, and an
+  // empty name produces none (the server rejects it — Save stays disabled).
   const dirty =
     !descriptionTooLong &&
-    ((trimmedName !== (user?.name ?? "") && trimmedName.length > 0) ||
-      description !== (user?.profile_description ?? ""));
+    profileFormDirty(
+      {
+        name: nameField.edited ? user?.name : name,
+        profileDescription: descriptionField.edited
+          ? user?.profile_description
+          : description,
+      },
+      { name, profileDescription: description },
+    );
 
   // The PATCH is owned here, not by the control: the control reports only its
   // own upload failures, so the Alert for a failed write is this screen's.
@@ -74,15 +98,31 @@ export default function ProfileSettingsScreen() {
 
   const handleSave = async () => {
     if (!dirty) return;
+    // Only the fields this form changed. `PATCH /api/me` keeps whatever the
+    // body omits, so resubmitting both fields — which this did — writes the
+    // stale value of the field you did not touch back over a change made on
+    // another device. (The old comment here claimed the opposite: that a
+    // partial payload would drop the untouched field. It does not; the server
+    // is omit-to-keep, which is what `profile-patch.ts` relies on.)
+    const patch = buildProfilePatch(
+      {
+        name: nameField.edited ? user?.name : name,
+        profileDescription: descriptionField.edited
+          ? user?.profile_description
+          : description,
+      },
+      { name, profileDescription: description },
+    );
+    if (Object.keys(patch).length === 0) return;
     setSaving(true);
     try {
-      // Both fields go in one PATCH: the server returns the authoritative
-      // user and setUser replaces the store, so a partial payload would
-      // silently drop the untouched field back to its stored value.
-      const updated = await api.updateMe({
-        name: trimmedName,
-        profile_description: description,
-      });
+      const updated = await api.updateMe(patch);
+      // Mark what was sent; the store's new value then ends the edit (rule 3 in
+      // edited-value.ts), so the next Save is a no-op instead of a re-write.
+      if (patch.name !== undefined) nameField.markSaved(patch.name);
+      if (patch.profile_description !== undefined) {
+        descriptionField.markSaved(patch.profile_description);
+      }
       setUser(updated);
     } catch (err) {
       Alert.alert(
@@ -122,7 +162,7 @@ export default function ProfileSettingsScreen() {
           <Text className="text-caption text-muted-foreground mb-1.5">{t("settings.name")}</Text>
           <TextField
             value={name}
-            onChangeText={setName}
+            onChangeText={nameField.setValue}
             placeholder={t("settings.namePlaceholder")}
             autoCapitalize="words"
             autoCorrect={false}
@@ -135,7 +175,7 @@ export default function ProfileSettingsScreen() {
           </Text>
           <AutosizeTextArea
             value={description}
-            onChangeText={setDescription}
+            onChangeText={descriptionField.setValue}
             placeholder={t("profile.aboutPlaceholder")}
             editable={!saving}
             maxLength={MAX_PROFILE_DESCRIPTION_LEN}
