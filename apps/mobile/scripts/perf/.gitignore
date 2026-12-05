@@ -1,0 +1,3 @@
+node_modules/
+.bench-issue-detail.mjs
+.bench-open-path.mjs

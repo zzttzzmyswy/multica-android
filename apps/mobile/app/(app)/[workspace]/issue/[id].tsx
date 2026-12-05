@@ -74,12 +74,17 @@ import {
   stepMatch,
   type FindMatch,
 } from "@/lib/issue-find";
+import { createLazyFindIndex } from "@/lib/lazy-find-index";
 import { activityBlockIndex } from "@/lib/activity-search";
 import { useActorLookup } from "@/data/use-actor-name";
 import { useStatusLabel } from "@/lib/status-options";
 import { resolveCatalogState } from "@/lib/catalog-state";
 import { showMarkDuplicateAction } from "@/lib/issue-duplicates";
 import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
+
+/** No matches, as a shared frozen value: handing a fresh `[]` to a `useMemo`
+ *  consumer on every keystroke would defeat its dependency check. */
+const NO_MATCHES: readonly FindMatch[] = Object.freeze([]);
 
 /** Labels for header controls that moved into the overflow menu. */
 type FoldableActionKey =
@@ -230,18 +235,40 @@ export default function IssueDetail() {
     [timeline.data, resolveActorName, statusLabel, intlLocale],
   );
 
+  // The find haystack is the most expensive pure-JS step on the open path
+  // (25.7 ms median on the MYS-2293 fixture — 249 entries, 100 attachments;
+  // `scripts/perf/bench-issue-detail.sh`), and it is only ever consumed by the
+  // find bar. Building it inside `useMemo` meant every reader paid it on every
+  // open, whether or not they ever pressed the button. So the slot is created
+  // here (cheap, stable identity) and the walk happens on first READ — see
+  // `lib/lazy-find-index.ts` for why `useMemo` cannot express that.
+  //
+  // The slot is re-created when any input to the walk changes, which
+  // reproduces the old dependency list exactly: a new timeline, a new title or
+  // description, or a rebuilt activity index all drop the cached haystack
+  // rather than serving text that is no longer on screen.
   const searchables = useMemo(
     () =>
-      collectSearchables(
-        timeline.data,
-        { title: headerTitle, description: headerDescription },
-        activityBlocks,
+      createLazyFindIndex(() =>
+        collectSearchables(
+          timeline.data,
+          { title: headerTitle, description: headerDescription },
+          activityBlocks,
+        ),
       ),
     [timeline.data, headerTitle, headerDescription, activityBlocks],
   );
+
+  // Only scan while the bar is open AND there is something to look for.
+  // `findInTimeline` returns `[]` for an empty/whitespace query anyway, so this
+  // guard changes no result — it only stops opening an empty find bar from
+  // forcing the (expensive) haystack build through `searchables.get()`.
   const matches = useMemo(
-    () => findInTimeline(searchables, findQuery),
-    [searchables, findQuery],
+    () =>
+      findOpen && findQuery.trim().length > 0
+        ? findInTimeline(searchables.get(), findQuery)
+        : NO_MATCHES,
+    [searchables, findQuery, findOpen],
   );
   const counter = findCounter(findQuery, matches.length, activeMatch);
 
@@ -303,10 +330,19 @@ export default function IssueDetail() {
   );
   // Editing the query restarts navigation at the first hit, like web's
   // `recompute(resetActive: true)`.
+  //
+  // Scans the same condition `matches` uses, through `searchables.get()` — this
+  // is where an empty bar first touches the haystack (the user typed, so the
+  // build is now work they asked for). Skipping the scan for a blank query
+  // costs nothing: `findInTimeline` would have returned `[]` for it anyway, and
+  // `applyFindTarget([], 0)` clears the step exactly as before.
   const onFindQueryChange = useCallback(
     (value: string) => {
       setFindQuery(value);
-      const next = findInTimeline(searchables, value);
+      const next =
+        value.trim().length > 0
+          ? findInTimeline(searchables.get(), value)
+          : NO_MATCHES;
       setActiveMatch(next.length > 0 ? 0 : -1);
       applyFindTarget(next, 0);
     },
