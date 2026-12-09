@@ -113,7 +113,29 @@ type ToastState = {
   message: string;
 } | null;
 
-export function BatchActionBar({ issues, oneShot = false }: Props) {
+/**
+ * Lightweight gate: mounts the full query/mutation/picker bar only while
+ * multi-select is active (or while a post-write toast is still visible),
+ * keeping 6 query/mutation observers and `commonIssueFields` off the issue
+ * detail open critical path.
+ */
+export function BatchActionBar(props: Props) {
+  const selectionMode = useIssueBatchSelectionStore((s) => s.selectionMode);
+  const [keepAliveForToast, setKeepAliveForToast] = useState(false);
+  if (!selectionMode && !keepAliveForToast) return null;
+  return (
+    <BatchActionBarActive
+      {...props}
+      onToastActiveChange={setKeepAliveForToast}
+    />
+  );
+}
+
+function BatchActionBarActive({
+  issues,
+  oneShot = false,
+  onToastActiveChange,
+}: Props & { onToastActiveChange: (active: boolean) => void }) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const { resolveActorName } = useActorLookup();
@@ -133,6 +155,10 @@ export function BatchActionBar({ issues, oneShot = false }: Props) {
   const [note, setNote] = useState("");
   const [toast, setToast] = useState<ToastState>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    onToastActiveChange(toast !== null);
+  }, [toast, onToastActiveChange]);
 
   // Handoff gate (shared with the single-issue picker route): gray the note box
   // when the target runtime is positively too old to render it. Read from the

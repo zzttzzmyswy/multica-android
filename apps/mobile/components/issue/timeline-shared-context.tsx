@@ -32,6 +32,7 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import {
   useActorDisplayContext,
   type ActorLookupValue,
+  type IssueStatusesValue,
 } from "@/data/actor-display-context";
 import { useActorLookup } from "@/data/use-actor-name";
 import type { DownloadSource } from "@/lib/download-store";
@@ -77,6 +78,7 @@ export function TimelineSharedProvider({
         issueIdentifier={issueIdentifier}
         issueAttachments={issueAttachments}
         actorLookup={sharedDisplay.lookup}
+        statusCatalog={sharedDisplay.statusCatalog}
       >
         {children}
       </TimelineSharedProviderInner>
@@ -100,7 +102,14 @@ function TimelineSharedProviderFallback(props: {
   children: ReactNode;
 }) {
   const actorLookup = useActorLookup();
-  return <TimelineSharedProviderInner {...props} actorLookup={actorLookup} />;
+  const statusCatalog = useIssueStatuses();
+  return (
+    <TimelineSharedProviderInner
+      {...props}
+      actorLookup={actorLookup}
+      statusCatalog={statusCatalog}
+    />
+  );
 }
 
 function TimelineSharedProviderInner({
@@ -108,12 +117,14 @@ function TimelineSharedProviderInner({
   issueIdentifier,
   issueAttachments,
   actorLookup,
+  statusCatalog,
   children,
 }: {
   issueId: string;
   issueIdentifier: string | undefined;
   issueAttachments: Attachment[] | undefined;
   actorLookup: ActorLookupValue;
+  statusCatalog: IssueStatusesValue;
   children: ReactNode;
 }) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -128,7 +139,6 @@ function TimelineSharedProviderInner({
   const deleteComment = useDeleteComment(issueId);
   const resolveComment = useResolveComment(issueId);
   const statusLabel = useStatusLabel();
-  const statusCatalog = useIssueStatuses();
   const timeAgo = useTimeAgo();
   const intlLocale = useIntlLocale();
   const palette = useThemePalette();

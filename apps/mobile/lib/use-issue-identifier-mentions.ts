@@ -48,6 +48,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { issueIdentifierOptions } from "@/data/queries/issues";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { useActorDisplayContext } from "@/data/actor-display-context";
 import { collectIssueIdentifiers } from "@/lib/markdown/issue-identifiers";
 import {
   serializeResolvedPairs,
@@ -67,33 +68,64 @@ export type { ResolvedIssueIdentifiers };
 const EMPTY_IDENTIFIERS: readonly string[] = Object.freeze([]);
 const EMPTY_QUERIES: ReturnType<typeof issueIdentifierOptions>[] = [];
 
+function matchesWorkspacePrefix(
+  identifier: string,
+  prefix: string | null | undefined,
+): boolean {
+  if (!prefix) return true;
+  return identifier.toUpperCase().startsWith(`${prefix.toUpperCase()}-`);
+}
+
 export function useResolvedIssueIdentifiers(
   content: string,
   enabled = true,
 ): ResolvedIssueIdentifiers {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const actorDisplay = useActorDisplayContext();
 
-  const identifiers = useMemo(
+  const rawIdentifiers = useMemo(
     () => (enabled ? collectIssueIdentifiers(content) : EMPTY_IDENTIFIERS),
     [content, enabled],
   );
 
-  // Only subscribe to the workspaces list when this content actually mentions
-  // a bare issue identifier — avoids mounting a TanStack observer on every
-  // plain comment card during FlashList scrolling.
+  // Only subscribe to the workspaces list when mounted outside
+  // `<ActorDisplayProvider>` AND this content actually mentions a bare issue
+  // identifier — avoids mounting a TanStack observer on every comment card.
+  const needStandaloneWorkspace = !actorDisplay && rawIdentifiers.length > 0;
   const { data: workspaces } = useQuery({
     ...workspaceListOptions(),
-    enabled: identifiers.length > 0,
+    enabled: needStandaloneWorkspace,
   });
 
   // This workspace's issue prefix, for the prefix gate. Unknown (list still
   // loading, or no match) leaves `undefined`, which gates nothing out — the
   // lookup is then the authority, matching web's fall-through.
-  const issuePrefix =
-    identifiers.length > 0
+  const issuePrefix = actorDisplay
+    ? actorDisplay.issuePrefix
+    : rawIdentifiers.length > 0
       ? workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix
       : undefined;
+
+  // Pre-filter out non-workspace tokens (`UTF-8`, `HTTP-2`, foreign prefixes)
+  // BEFORE creating `useQueries` observers so scrolling through technical
+  // comments never mounts dead observers.
+  const identifiers = useMemo(() => {
+    if (rawIdentifiers.length === 0) return EMPTY_IDENTIFIERS;
+    if (!issuePrefix) return rawIdentifiers;
+    let allMatch = true;
+    for (let i = 0; i < rawIdentifiers.length; i++) {
+      if (!matchesWorkspacePrefix(rawIdentifiers[i]!, issuePrefix)) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return rawIdentifiers;
+    const filtered = rawIdentifiers.filter((id) =>
+      matchesWorkspacePrefix(id, issuePrefix),
+    );
+    return filtered.length > 0 ? filtered : EMPTY_IDENTIFIERS;
+  }, [rawIdentifiers, issuePrefix]);
 
   const queries = useMemo(
     () =>

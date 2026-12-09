@@ -105,16 +105,23 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       setClient(ws);
 
       // ── AppState ────────────────────────────────────────────────
+      // Track background transitions explicitly: Android emits `"active"`
+      // on `onNewIntent` (deep-link navigation while already foregrounded).
+      // Calling `forceReconnect()` unconditionally on every `"active"` event
+      // tore down a healthy socket, double-dialed right after `resume()`, and
+      // triggered `onReconnect` invalidation storms (refetching the entire
+      // 1,597-entry timeline on every warm deep link).
+      let wasBackgrounded = false;
       appStateSub = AppState.addEventListener(
         "change",
         (status: AppStateStatus) => {
           if (status === "active") {
-            // Foreground. The socket may have been paused (we put it
-            // there on background) or it may be a zombie (iOS killed
-            // it silently). Either way: resume / force-reconnect.
-            ws?.resume();
-            ws?.forceReconnect();
+            if (wasBackgrounded) {
+              wasBackgrounded = false;
+              ws?.resume();
+            }
           } else if (status === "background") {
+            wasBackgrounded = true;
             ws?.pause();
           }
           // 'inactive' (iOS-only, transient) → ignore.
