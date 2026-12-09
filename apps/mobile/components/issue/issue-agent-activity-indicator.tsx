@@ -38,7 +38,7 @@ import { PulseDot } from "@/components/ui/pulse-dot";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
-  useActorDisplayContext,
+  useIssueActivityContext,
   type IssueActivitySummary,
 } from "@/data/actor-display-context";
 import { useTranslation } from "@/lib/i18n/react";
@@ -60,9 +60,9 @@ export const IssueAgentActivityIndicator = memo(
     issueId,
     ringClassName = "bg-background",
   }: Props) {
-    const shared = useActorDisplayContext();
-    if (shared) {
-      const data = issueId ? shared.activityByIssue.get(issueId) : undefined;
+    const activityByIssue = useIssueActivityContext();
+    if (activityByIssue) {
+      const data = issueId ? activityByIssue.get(issueId) : undefined;
       if (!data || data.agentIds.length === 0) return null;
       return (
         <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />

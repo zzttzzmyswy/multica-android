@@ -28,7 +28,7 @@
  *     state, which the parent's dedup helpers filter out) doesn't race the
  *     spring close.
  */
-import { useRef } from "react";
+import { memo, useCallback, useRef } from "react";
 import { Pressable, View } from "react-native";
 import Animated, {
   type SharedValue,
@@ -50,55 +50,75 @@ const ACTION_WIDTH = 80;
 
 interface Props {
   item: InboxItem;
-  onPress: () => void;
+  onPress?: () => void;
+  /** Stable item-aware press callback for virtualized lists (avoids allocating
+   *  a fresh closure per row in `renderItem`). */
+  onPressItem?: (item: InboxItem) => void;
   /** Swipe action — archive in the main list, restore in the archived view. */
   action: "archive" | "restore";
-  onAction: () => void;
+  onAction?: () => void;
+  onActionItem?: (item: InboxItem) => void;
   /** Long-press opens the row's menu (archive / mark-unread …). */
   onLongPress?: () => void;
+  onLongPressItem?: (item: InboxItem) => void;
   /** Archived sub-view styling: rows render as read (no unread dot). */
   archived?: boolean;
 }
 
-export function SwipeableInboxRow({
+export const SwipeableInboxRow = memo(function SwipeableInboxRow({
   item,
   onPress,
+  onPressItem,
   onAction,
+  onActionItem,
   onLongPress,
+  onLongPressItem,
   action = "archive",
   archived,
 }: Props) {
   const ref = useRef<SwipeableMethods>(null);
 
-  const fireAction = () => {
+  const handlePress = useCallback(() => {
+    if (onPressItem) onPressItem(item);
+    else onPress?.();
+  }, [onPressItem, onPress, item]);
+
+  const handleLongPress = useCallback(() => {
+    if (onLongPressItem) onLongPressItem(item);
+    else onLongPress?.();
+  }, [onLongPressItem, onLongPress, item]);
+
+  const fireAction = useCallback(() => {
     // Close first so the swipe spring doesn't fight the row's removal from
-    // FlatList on the next render tick.
+    // the list on the next render tick.
     ref.current?.close();
-    onAction();
-  };
+    if (onActionItem) onActionItem(item);
+    else onAction?.();
+  }, [onActionItem, onAction, item]);
+
+  const renderRightActions = useCallback(
+    (_progress: SharedValue<number>, drag: SharedValue<number>) => (
+      <RowAction action={action} onPress={fireAction} drag={drag} />
+    ),
+    [action, fireAction],
+  );
 
   return (
     <ReanimatedSwipeable
       ref={ref}
       friction={2}
       rightThreshold={ACTION_WIDTH}
-      renderRightActions={(_progress, drag) => (
-        <RowAction
-          action={action}
-          onPress={fireAction}
-          drag={drag}
-        />
-      )}
+      renderRightActions={renderRightActions}
     >
       <InboxRow
         item={item}
-        onPress={onPress}
-        onLongPress={onLongPress}
+        onPress={handlePress}
+        onLongPress={onLongPressItem || onLongPress ? handleLongPress : undefined}
         archived={archived}
       />
     </ReanimatedSwipeable>
   );
-}
+});
 
 function RowAction({
   action,

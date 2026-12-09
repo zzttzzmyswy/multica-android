@@ -22,9 +22,11 @@
  * `useActorLookup`, same source as the assignee filter picker.
  */
 import { useCallback, useMemo, useRef, useState } from "react";
-import { SectionList, View } from "react-native";
+import { RefreshControl, View } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
+import type { Issue } from "@multica/core/types";
 import type { IssueView } from "@multica/core/api/schemas";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -51,7 +53,7 @@ import {
   SurfaceEmptyState,
 } from "@/components/issue/issue-surface-chrome";
 import { projectListOptions } from "@/data/queries/projects";
-import { findRowProject } from "@/lib/issue-row-project";
+import type { RowProject } from "@/lib/issue-row-project";
 import { ganttIssuesOptions, issueListOptions } from "@/data/queries/issues";
 import { workingAgentsFacetOptions } from "@/data/queries/working-agents";
 import { readIssueRows } from "@/data/queries/issue-list-cache";
@@ -118,6 +120,21 @@ const SCOPES: { value: IssuesScope; labelKey: string }[] = [
   { value: "members", labelKey: "issues.scopeMembers" },
   { value: "agents", labelKey: "issues.scopeAgents" },
 ];
+
+type AllIssuesListItem =
+  | { kind: "section-header"; key: string; section: IssueSection; collapsed: boolean }
+  | { kind: "issue-row"; key: string; issue: Issue; showSeparator: boolean };
+
+function extractAllIssuesItemKey(item: AllIssuesListItem): string {
+  return item.key;
+}
+
+function getAllIssuesItemType(item: AllIssuesListItem): string {
+  return item.kind;
+}
+
+const LIST_STYLE_NORMAL = { paddingBottom: 24 } as const;
+const LIST_STYLE_BATCH = { paddingBottom: 192 } as const;
 
 export default function IssuesPage() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -589,6 +606,87 @@ export default function IssuesPage() {
     view !== "table" &&
     sorted.length === 0;
 
+  const openIssue = useCallback(
+    (issue: Issue) => {
+      if (wsSlug) router.push(`/${wsSlug}/issue/${issue.id}`);
+    },
+    [wsSlug],
+  );
+
+  const projectById = useMemo(() => {
+    const map = new Map<string, RowProject>();
+    for (const p of projects) map.set(p.id, p);
+    return map;
+  }, [projects]);
+
+  const flatListItems = useMemo<AllIssuesListItem[]>(() => {
+    const out: AllIssuesListItem[] = [];
+    for (const section of visibleSections) {
+      out.push({
+        kind: "section-header",
+        key: `sec:${section.key}`,
+        section,
+        collapsed: collapsed.has(section.key),
+      });
+      for (let i = 0; i < section.data.length; i++) {
+        const issue = section.data[i]!;
+        out.push({
+          kind: "issue-row",
+          key: issue.id,
+          issue,
+          showSeparator: i > 0,
+        });
+      }
+    }
+    return out;
+  }, [visibleSections, collapsed]);
+
+  const renderIssueListItem = useCallback(
+    ({ item }: { item: AllIssuesListItem }) => {
+      if (item.kind === "section-header") {
+        return (
+          <IssueSectionHeader
+            section={item.section}
+            collapsed={item.collapsed}
+            onToggleKey={toggle}
+          />
+        );
+      }
+      return (
+        <View>
+          {item.showSeparator ? <View className="h-px bg-border ml-4" /> : null}
+          <IssueSelectionRow
+            issue={item.issue}
+            project={
+              item.issue.project_id
+                ? (projectById.get(item.issue.project_id) ?? null)
+                : null
+            }
+            cardProperties={cardProperties}
+            onOpenIssue={openIssue}
+          />
+        </View>
+      );
+    },
+    [toggle, projectById, cardProperties, openIssue],
+  );
+
+  const handleEndReached = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+      void fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+
+  const listRefreshControl = useMemo(
+    () => (
+      <RefreshControl
+        refreshing={surfaceRefetching}
+        onRefresh={surfaceRefetch}
+      />
+    ),
+    [surfaceRefetching, surfaceRefetch],
+  );
+
   return (
     <View className="flex-1 bg-background">
       <IssueSurfaceScopeToolbar
@@ -786,33 +884,16 @@ export default function IssuesPage() {
           onShowStatus={boardHiddenColumns.showStatus}
         />
       ) : (
-        <SectionList
-          sections={visibleSections}
-          keyExtractor={(item) => item.id}
-          stickySectionHeadersEnabled={false}
-          ItemSeparatorComponent={() => (
-            <View className="h-px bg-border ml-4" />
-          )}
-          renderSectionHeader={({ section }) => (
-            <IssueSectionHeader
-              section={section}
-              collapsed={collapsed.has(section.key)}
-              onToggle={() => toggle(section.key)}
-            />
-          )}
-          contentContainerClassName={
-            batchSelectionMode ? "pb-48" : "pb-6"
+        <FlashList
+          data={flatListItems}
+          keyExtractor={extractAllIssuesItemKey}
+          getItemType={getAllIssuesItemType}
+          drawDistance={450}
+          maxItemsInRecyclePool={20}
+          contentContainerStyle={
+            batchSelectionMode ? LIST_STYLE_BATCH : LIST_STYLE_NORMAL
           }
-          renderItem={({ item }) => (
-            <IssueSelectionRow
-              issue={item}
-              project={findRowProject(projects, item.project_id)}
-              cardProperties={cardProperties}
-              onOpen={() => {
-                if (wsSlug) router.push(`/${wsSlug}/issue/${item.id}`);
-              }}
-            />
-          )}
+          renderItem={renderIssueListItem}
           ListFooterComponent={
             <IssueListFooter
               hasMore={hasMoreIssues(listData?.pages ?? [])}
@@ -823,13 +904,8 @@ export default function IssuesPage() {
             />
           }
           onEndReachedThreshold={0.5}
-          onEndReached={() => {
-            if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
-              void fetchNextPage();
-            }
-          }}
-          refreshing={surfaceRefetching}
-          onRefresh={surfaceRefetch}
+          onEndReached={handleEndReached}
+          refreshControl={listRefreshControl}
         />
       )}
 

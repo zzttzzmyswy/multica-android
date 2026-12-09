@@ -224,6 +224,28 @@ export default function IssueDetail() {
       : {}),
   });
 
+  // Seed identifier lookup cache with the current issue + its direct children
+  // so comments referencing this issue or its sub-issues resolve synchronously
+  // in `<Markdown>` with zero network roundtrips and zero post-mount re-layout.
+  useEffect(() => {
+    if (!wsId) return;
+    if (detail.data?.identifier) {
+      const key = issueKeys.identifier(wsId, detail.data.identifier);
+      if (qc.getQueryData(key) === undefined) {
+        qc.setQueryData(key, detail.data);
+      }
+    }
+    if (children.data) {
+      for (const child of children.data) {
+        if (!child.identifier) continue;
+        const key = issueKeys.identifier(wsId, child.identifier);
+        if (qc.getQueryData(key) === undefined) {
+          qc.setQueryData(key, child);
+        }
+      }
+    }
+  }, [wsId, detail.data, children.data, qc]);
+
   // Debounced background persistence once fresh server data lands so cold
   // starts hit the disk SWR snapshot without ever blocking render or scroll.
   useEffect(() => {

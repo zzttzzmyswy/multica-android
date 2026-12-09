@@ -13,6 +13,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { ListIssueStatusesResponse } from "@multica/core/types";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { useStatusCatalogContext } from "@/data/actor-display-contexts";
 import {
   buildIssueStatusCatalog,
   type IssueStatusCatalog,
@@ -60,15 +61,18 @@ export function issueStatusListOptions(wsId: string | null) {
 export function useIssueStatuses(wsId?: string | null): IssueStatusCatalog {
   const storeWsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const resolvedWsId = wsId ?? storeWsId;
-  const query = useQuery(issueStatusListOptions(resolvedWsId));
+  const shared = useStatusCatalogContext(resolvedWsId);
+  const query = useQuery(issueStatusListOptions(shared ? null : resolvedWsId));
   const { data, isPending, isError, refetch } = query;
-  return useMemo(
+  const localCatalog = useMemo(
     () =>
+      shared ??
       buildIssueStatusCatalog(data, {
         isPending,
         isError,
         retry: refetch,
       }),
-    [data, isPending, isError, refetch],
+    [shared, data, isPending, isError, refetch],
   );
+  return shared ?? localCatalog;
 }

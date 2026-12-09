@@ -10,7 +10,13 @@
  * Consumers outside `<TimelineSharedProvider>` (e.g. isolated component tests)
  * fall back to their standalone hooks.
  */
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Attachment, MemberRole } from "@multica/core/types";
 import { useAuthStore } from "@/data/auth-store";
@@ -25,12 +31,13 @@ import {
   useToggleCommentReaction,
 } from "@/data/mutations/issues";
 import { commentDeleteKeepsReplies } from "@/lib/comment-deletion";
-import { useStatusLabel } from "@/lib/status-options";
+import { isIssueStatusCategory } from "@/lib/issue-status-catalog";
 import { useTimeAgo } from "@/lib/time-ago";
-import { useIntlLocale } from "@/lib/i18n/react";
+import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import {
-  useActorDisplayContext,
+  useActorLookupContext,
+  useStatusCatalogContext,
   type ActorLookupValue,
   type IssueStatusesValue,
 } from "@/data/actor-display-context";
@@ -48,8 +55,8 @@ export interface TimelineSharedValue {
   toggleReaction: ReturnType<typeof useToggleCommentReaction>;
   deleteComment: ReturnType<typeof useDeleteComment>;
   resolveComment: ReturnType<typeof useResolveComment>;
-  statusLabel: ReturnType<typeof useStatusLabel>;
-  statusCatalog: ReturnType<typeof useIssueStatuses>;
+  statusLabel: (statusKey: string) => string;
+  statusCatalog: IssueStatusesValue;
   timeAgo: ReturnType<typeof useTimeAgo>;
   intlLocale: string;
   palette: ReturnType<typeof useThemePalette>;
@@ -70,15 +77,16 @@ export function TimelineSharedProvider({
   issueAttachments: Attachment[] | undefined;
   children: ReactNode;
 }) {
-  const sharedDisplay = useActorDisplayContext();
-  if (sharedDisplay) {
+  const sharedLookup = useActorLookupContext();
+  const sharedStatus = useStatusCatalogContext();
+  if (sharedLookup && sharedStatus) {
     return (
       <TimelineSharedProviderInner
         issueId={issueId}
         issueIdentifier={issueIdentifier}
         issueAttachments={issueAttachments}
-        actorLookup={sharedDisplay.lookup}
-        statusCatalog={sharedDisplay.statusCatalog}
+        actorLookup={sharedLookup}
+        statusCatalog={sharedStatus}
       >
         {children}
       </TimelineSharedProviderInner>
@@ -138,7 +146,16 @@ function TimelineSharedProviderInner({
   const toggleReaction = useToggleCommentReaction(issueId);
   const deleteComment = useDeleteComment(issueId);
   const resolveComment = useResolveComment(issueId);
-  const statusLabel = useStatusLabel();
+  const { t } = useTranslation();
+  const statusLabel = useCallback(
+    (statusKey: string): string => {
+      if (isIssueStatusCategory(statusKey)) {
+        return t(`enum.status.${statusKey}`);
+      }
+      return statusCatalog.entryOf(statusKey)?.name ?? statusKey;
+    },
+    [t, statusCatalog],
+  );
   const timeAgo = useTimeAgo();
   const intlLocale = useIntlLocale();
   const palette = useThemePalette();

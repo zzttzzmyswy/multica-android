@@ -48,7 +48,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { issueIdentifierOptions } from "@/data/queries/issues";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useActorDisplayContext } from "@/data/actor-display-context";
+import { useWorkspaceIssuePrefixContext } from "@/data/actor-display-context";
 import { collectIssueIdentifiers } from "@/lib/markdown/issue-identifiers";
 import {
   serializeResolvedPairs,
@@ -82,7 +82,7 @@ export function useResolvedIssueIdentifiers(
 ): ResolvedIssueIdentifiers {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const actorDisplay = useActorDisplayContext();
+  const sharedPrefix = useWorkspaceIssuePrefixContext(wsId);
 
   const rawIdentifiers = useMemo(
     () => (enabled ? collectIssueIdentifiers(content) : EMPTY_IDENTIFIERS),
@@ -92,7 +92,7 @@ export function useResolvedIssueIdentifiers(
   // Only subscribe to the workspaces list when mounted outside
   // `<ActorDisplayProvider>` AND this content actually mentions a bare issue
   // identifier — avoids mounting a TanStack observer on every comment card.
-  const needStandaloneWorkspace = !actorDisplay && rawIdentifiers.length > 0;
+  const needStandaloneWorkspace = !sharedPrefix && rawIdentifiers.length > 0;
   const { data: workspaces } = useQuery({
     ...workspaceListOptions(),
     enabled: needStandaloneWorkspace,
@@ -101,8 +101,8 @@ export function useResolvedIssueIdentifiers(
   // This workspace's issue prefix, for the prefix gate. Unknown (list still
   // loading, or no match) leaves `undefined`, which gates nothing out — the
   // lookup is then the authority, matching web's fall-through.
-  const issuePrefix = actorDisplay
-    ? actorDisplay.issuePrefix
+  const issuePrefix = sharedPrefix
+    ? sharedPrefix.issuePrefix
     : rawIdentifiers.length > 0
       ? workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix
       : undefined;

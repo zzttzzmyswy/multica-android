@@ -33,9 +33,9 @@ import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import { useActorLookup, getInitials } from "@/data/use-actor-name";
 import {
-  useActorDisplayContext,
+  useActorLookupContext,
+  useWorkspacePresenceContext,
   type ActorLookupValue,
-  type WorkspacePresenceValue,
 } from "@/data/actor-display-context";
 import { actorNameText } from "@/components/ui/actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -70,22 +70,16 @@ interface Props {
 }
 
 export const ActorAvatar = memo(function ActorAvatar(props: Props) {
-  const shared = useActorDisplayContext();
-  if (shared) {
-    return (
-      <ActorAvatarView
-        {...props}
-        lookup={shared.lookup}
-        sharedPresence={shared.presence}
-      />
-    );
+  const sharedLookup = useActorLookupContext();
+  if (sharedLookup) {
+    return <ActorAvatarView {...props} lookup={sharedLookup} />;
   }
   return <ActorAvatarStandalone {...props} />;
 });
 
 function ActorAvatarStandalone(props: Props) {
   const lookup = useActorLookup();
-  return <ActorAvatarView {...props} lookup={lookup} sharedPresence={null} />;
+  return <ActorAvatarView {...props} lookup={lookup} />;
 }
 
 function ActorAvatarView({
@@ -95,10 +89,8 @@ function ActorAvatarView({
   showPresence,
   onPressProfile,
   lookup,
-  sharedPresence,
 }: Props & {
   lookup: ActorLookupValue;
-  sharedPresence: WorkspacePresenceValue | null;
 }) {
   const { t } = useTranslation();
   const { resolveActorName } = lookup;
@@ -106,19 +98,9 @@ function ActorAvatarView({
 
   const dotted =
     showPresence && type === "agent" && id ? (
-      sharedPresence ? (
-        <SharedAgentAvatarWithPresence
-          id={id}
-          size={size}
-          presence={sharedPresence}
-        >
-          {avatar}
-        </SharedAgentAvatarWithPresence>
-      ) : (
-        <AgentAvatarWithPresence id={id} size={size}>
-          {avatar}
-        </AgentAvatarWithPresence>
-      )
+      <AgentAvatarPresenceGate id={id} size={size}>
+        {avatar}
+      </AgentAvatarPresenceGate>
     ) : (
       avatar
     );
@@ -275,19 +257,26 @@ function BareAvatar({
   );
 }
 
-// O(1) presence dot reader using the workspace-shared presence map — avoids
-// mounting 3 TanStack Query observers + a 30s setInterval per comment avatar.
-function SharedAgentAvatarWithPresence({
+// Reads `WorkspacePresenceContext` ONLY for agent avatars with `showPresence`,
+// so member / squad / system avatars never subscribe to the 30s tick or
+// background task snapshot churn.
+function AgentAvatarPresenceGate({
   id,
   size,
-  presence,
   children,
 }: {
   id: string;
   size: number;
-  presence: WorkspacePresenceValue;
   children: React.ReactNode;
 }) {
+  const presence = useWorkspacePresenceContext();
+  if (!presence) {
+    return (
+      <AgentAvatarWithPresence id={id} size={size}>
+        {children}
+      </AgentAvatarWithPresence>
+    );
+  }
   const detail = presence.loading ? null : presence.byAgent.get(id);
   const dotSize = size >= 24 ? 8 : 6;
 
