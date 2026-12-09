@@ -1,7 +1,7 @@
 import "../global.css";
 
 import { useEffect, useMemo, useRef } from "react";
-import { AppState, Platform, View } from "react-native";
+import { AppState, InteractionManager, Platform, View } from "react-native";
 import Constants from "expo-constants";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -51,11 +51,17 @@ markBootStep("root-layout:module-eval");
 // no red box and no log, which is exactly the 0.6.122 report (MYS-2582). The
 // prewarm is an optimisation, so it must never be able to take the app down.
 markBootStep("root-layout:prewarm-highlighter");
-try {
-  prewarmHighlighter();
-} catch (err) {
-  console.warn("[boot] highlighter prewarm threw; continuing without it:", err);
-}
+// Defer Shiki grammar + Oniguruma initialization until after the initial
+// launch interactions settle so cold startup (`am start -W`) does not parse
+// 12 language grammars during module evaluation. `highlight()` still initializes
+// on demand if a code block mounts earlier.
+InteractionManager.runAfterInteractions(() => {
+  try {
+    prewarmHighlighter();
+  } catch (err) {
+    console.warn("[boot] highlighter prewarm threw; continuing without it:", err);
+  }
+});
 
 function AuthInitializer({ children }: { children: React.ReactNode }) {
   const initialize = useAuthStore((s) => s.initialize);

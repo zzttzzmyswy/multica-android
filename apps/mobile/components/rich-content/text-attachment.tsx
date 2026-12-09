@@ -35,7 +35,7 @@
  * same bytes to the same whitelist and fails identically. A transport failure
  * is retryable. Loading is its own state and never renders failure copy.
  */
-import { useCallback, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
@@ -59,6 +59,16 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
  *  below lifts the cap. */
 const BODY_MAX_HEIGHT_PX = 320;
 const PLACEHOLDER_HEIGHT_PX = 64;
+/** Inline preview cap inside the 320px scrollable card so huge log/JSON
+ *  attachments do not stall scroll frames; fullscreen still shows full text. */
+const INLINE_TEXT_PREVIEW_MAX_CHARS = 12_000;
+
+function truncateInlinePreview(text: string): string {
+  if (text.length <= INLINE_TEXT_PREVIEW_MAX_CHARS) return text;
+  const cut = text.lastIndexOf("\n", INLINE_TEXT_PREVIEW_MAX_CHARS);
+  const end = cut > INLINE_TEXT_PREVIEW_MAX_CHARS * 0.6 ? cut : INLINE_TEXT_PREVIEW_MAX_CHARS;
+  return `${text.slice(0, end)}\n…`;
+}
 
 interface Props {
   attachmentId: string;
@@ -72,7 +82,7 @@ interface Props {
   source?: DownloadSource;
 }
 
-export function TextAttachmentPreview({
+export const TextAttachmentPreview = memo(function TextAttachmentPreview({
   attachmentId,
   filename,
   downloadUrl,
@@ -97,6 +107,13 @@ export function TextAttachmentPreview({
       },
     );
   }, [contentType, downloadUrl, filename, source, t]);
+
+  const lang = useMemo(() => attachmentLanguage(filename), [filename]);
+  const inlineText = useMemo(
+    () =>
+      state.status === "ready" ? truncateInlinePreview(state.text) : "",
+    [state],
+  );
 
   if (state.status === "loading") {
     return (
@@ -154,17 +171,17 @@ export function TextAttachmentPreview({
   // Padding belongs to the container, not the body: the inline card and the
   // fullscreen scroll view inset it differently, and baking one of them into
   // the shared node would double it up in the other.
-  const body =
+  const inlineBody =
     kind === "markdown" ? (
       // `selectable={false}` opts out of UIKit text selection so a
       // long-press does not fight the surrounding comment's gestures.
-      <Markdown content={state.text} selectable={false} />
+      <Markdown content={inlineText} selectable={false} />
     ) : (
       // Same renderer the fenced-code path uses, so a `.py` attachment and
       // a ```py fence are highlighted by one engine with one palette.
       // `attachmentLanguage` returns undefined for grammars we do not
       // bundle; `CodeBlock` then renders plain monospace.
-      <CodeBlock code={state.text} lang={attachmentLanguage(filename)} />
+      <CodeBlock code={inlineText} lang={lang} />
     );
 
   return (
@@ -192,7 +209,7 @@ export function TextAttachmentPreview({
           nestedScrollEnabled
           showsVerticalScrollIndicator={false}
         >
-          {body}
+          {inlineBody}
         </ScrollView>
         <Pressable
           onPress={() => setFullscreen(true)}
@@ -206,23 +223,29 @@ export function TextAttachmentPreview({
           </Text>
         </Pressable>
       </View>
-      <FullscreenPreview
-        visible={fullscreen}
-        onClose={() => setFullscreen(false)}
-        title={filename}
-      >
-        {/* The body scrolls here as page content, which is the point: the
-            inline cap no longer applies and the reader can go end to end. */}
-        <ScrollView
-          className="flex-1 px-4 py-3"
-          contentContainerClassName="pb-8"
+      {fullscreen ? (
+        <FullscreenPreview
+          visible
+          onClose={() => setFullscreen(false)}
+          title={filename}
         >
-          {body}
-        </ScrollView>
-      </FullscreenPreview>
+          {/* The body scrolls here as page content, which is the point: the
+              inline cap no longer applies and the reader can go end to end. */}
+          <ScrollView
+            className="flex-1 px-4 py-3"
+            contentContainerClassName="pb-8"
+          >
+            {kind === "markdown" ? (
+              <Markdown content={state.text} selectable={false} />
+            ) : (
+              <CodeBlock code={state.text} lang={lang} />
+            )}
+          </ScrollView>
+        </FullscreenPreview>
+      ) : null}
     </>
   );
-}
+});
 
 /** Markdown reads as prose, plain text as source. Mirrors the two web
  *  renderers so the placeholder icon hints at what was being loaded. */

@@ -21,7 +21,7 @@
  *   - The overview is a bottom sheet rather than a full-window dialog; a phone
  *     has no `G` key and no window chrome to cover.
  */
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Pressable, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { TimelineEntry } from "@multica/core/types";
@@ -50,7 +50,7 @@ interface Props {
   source?: DownloadSource;
 }
 
-export function DeliverablesSection({
+export const DeliverablesSection = memo(function DeliverablesSection({
   files,
   identifier,
   entries,
@@ -149,7 +149,7 @@ export function DeliverablesSection({
       />
     </View>
   );
-}
+});
 
 /** `report.md, version 2` — the accessible name carrying what the badge
  *  shows visually as `v2`. Web's `versionedName`. */

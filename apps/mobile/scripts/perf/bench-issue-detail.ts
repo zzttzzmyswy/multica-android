@@ -11,7 +11,15 @@ import { coalesceTimeline } from "@/lib/timeline-coalesce";
 import { buildTimelineRows } from "@/lib/timeline-thread";
 import { collectSearchables, findInTimeline } from "@/lib/issue-find";
 import { activityBlockIndex } from "@/lib/activity-search";
-import { splitMarkdown } from "@/lib/markdown/split-markdown";
+import {
+  clearSplitMarkdownCache,
+  splitMarkdown,
+} from "@/lib/markdown/split-markdown";
+import {
+  clearIdentifierScanCache,
+  collectIssueIdentifiers,
+} from "@/lib/markdown/issue-identifiers";
+import { preprocessMobileMarkdown } from "@/lib/markdown/preprocess";
 import { collectDeliverableFiles } from "@multica/core/attachments/deliverables";
 import type { TimelineEntry, Issue } from "@multica/core/types";
 
@@ -93,12 +101,69 @@ timeIt("findInTimeline (one keystroke)", () =>
   findInTimeline(searchables as never, "the"),
 );
 
-// ── Markdown splitting, which both the renderer and find do ──────────────
-timeIt("splitMarkdown(description)", () => splitMarkdown(description), 5);
+// ── Markdown splitting (cold fast-path vs warm LRU cache) ───────────────
+timeIt(
+  "splitMarkdown(desc, cold)",
+  () => {
+    clearSplitMarkdownCache();
+    splitMarkdown(description);
+  },
+  5,
+);
+splitMarkdown(description);
+timeIt("splitMarkdown(desc, cached)", () => splitMarkdown(description), 5);
+
 const comments = timeline.filter((e) => e.type === "comment");
-timeIt(`splitMarkdown(all ${comments.length} comment bodies)`, () => {
-  for (const c of comments) splitMarkdown(c.content ?? "");
-}, 3);
+timeIt(
+  `splitMarkdown(${comments.length} comments, cold)`,
+  () => {
+    clearSplitMarkdownCache();
+    for (const c of comments) splitMarkdown(c.content ?? "");
+  },
+  5,
+);
+for (const c of comments) splitMarkdown(c.content ?? "");
+timeIt(
+  `splitMarkdown(${comments.length} comments, cached)`,
+  () => {
+    for (const c of comments) splitMarkdown(c.content ?? "");
+  },
+  5,
+);
+
+// ── Identifier scan + preprocess (cold vs cached) ───────────────────────
+const dummyResolved = new Map<string, string>();
+timeIt(
+  `identScan+preprocess(${comments.length}, cold)`,
+  () => {
+    clearIdentifierScanCache();
+    for (const c of comments) {
+      const body = c.content ?? "";
+      collectIssueIdentifiers(body);
+      preprocessMobileMarkdown(body, {
+        appOrigin: "https://mu.zztweb.top",
+        currentSlug: "myswy-workspace",
+        resolvedIdentifiers: dummyResolved,
+      });
+    }
+  },
+  5,
+);
+timeIt(
+  `identScan+preprocess(${comments.length}, cached)`,
+  () => {
+    for (const c of comments) {
+      const body = c.content ?? "";
+      collectIssueIdentifiers(body);
+      preprocessMobileMarkdown(body, {
+        appOrigin: "https://mu.zztweb.top",
+        currentSlug: "myswy-workspace",
+        resolvedIdentifiers: dummyResolved,
+      });
+    }
+  },
+  5,
+);
 
 console.log(
   `\nblocking-before-first-paint (find index + haystack): ` +

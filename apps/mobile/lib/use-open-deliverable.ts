@@ -33,7 +33,7 @@ import { attachmentKind } from "@/lib/attachment-kind";
 import { downloadAttachmentAndOpen } from "@/lib/download-attachment";
 import type { DownloadSource } from "@/lib/download-store";
 import { useLightbox } from "@/lib/markdown/lightbox-provider";
-import { useImageSequence } from "@/lib/markdown/image-sequence";
+import { useImageSequenceGetter } from "@/lib/markdown/image-sequence";
 
 /**
  * Returns an `open(attachment)` that never rejects: the download path reports
@@ -44,7 +44,7 @@ export function useOpenDeliverable(
   source?: DownloadSource,
 ): (attachment: Attachment) => void {
   const { open } = useLightbox();
-  const sequence = useImageSequence();
+  const getSequence = useImageSequenceGetter();
 
   return useCallback(
     (attachment: Attachment) => {
@@ -56,7 +56,7 @@ export function useOpenDeliverable(
       if (attachmentKind(attachment.content_type, attachment.filename) === "image") {
         // Position this file inside the issue's images when the sequence holds
         // it; `open` falls back to a single-image view when it does not.
-        open(uri, sequence);
+        open(uri, getSequence());
         return;
       }
 
@@ -67,6 +67,6 @@ export function useOpenDeliverable(
         source,
       );
     },
-    [open, sequence, source],
+    [open, getSequence, source],
   );
 }

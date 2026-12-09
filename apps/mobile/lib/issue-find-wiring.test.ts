@@ -268,9 +268,12 @@ describe("in-page find wiring", () => {
     expect(src).toMatch(
       /collectSearchables\(\s*timeline\.data,\s*\{[^}]*\},\s*activityBlocks,?\s*\)/,
     );
-    // And the memo must depend on it, or a late-arriving actor/status list would
-    // leave the haystack holding the pre-load "Unknown" fallbacks.
-    expect(src).toMatch(/\[timeline\.data, headerTitle, headerDescription, activityBlocks\]/);
+    // And the lazy searchables memo must depend on the lazy activity index
+    // builder (which depends on `resolveActorName`, `statusLabel`, `intlLocale`),
+    // or a late-arriving actor/status/locale change would leave stale text.
+    expect(src).toMatch(
+      /\[timeline\.data, headerTitle, headerDescription, buildActivityBlocks\]/,
+    );
   });
 
   it("resolves activity text through memoised actor and status lookups", () => {

@@ -75,20 +75,22 @@
  *     we use `ItemSeparatorComponent` for the 12 px breathing room and
  *     `ListHeaderComponentStyle` to add the same gap below the header.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
   Pressable,
   RefreshControl,
   View,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type ViewToken,
 } from "react-native";
+import { router } from "expo-router";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Issue, TimelineEntry } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -96,7 +98,8 @@ import { IssueHeaderCard } from "./issue-header-card";
 import { IssueDescription } from "./issue-description";
 import { IssueReactionRow } from "./issue-reaction-row";
 import { IssueParentSection } from "./issue-parent-section";
-import { IssueChildrenSection } from "./issue-children-section";
+import { IssueChildrenHeader } from "./issue-children-section";
+import { IssueRow } from "./issue-row";
 import {
   IssueDuplicateBanner,
   IssueDuplicatesSection,
@@ -114,11 +117,19 @@ import { IssueMetadataSection } from "./issue-metadata-section";
 import { SubscriptionControl } from "./subscription-control";
 import { ActivityRow } from "./activity-row";
 import { CommentCard } from "./comment-card";
+import { TimelineSharedProvider } from "./timeline-shared-context";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
+import { useIssueBatchSelectionStore } from "@/data/stores/issue-batch-selection-store";
 import { coalesceTimeline } from "@/lib/timeline-coalesce";
 import { buildTimelineRows, type TimelineRow } from "@/lib/timeline-thread";
+import { groupSubIssuesByStage } from "@/lib/sub-issue-grouping";
+import { openIssuePicker } from "@/lib/issue-picker-route";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
-import { issueAttachmentsOptions } from "@/data/queries/issues";
+import {
+  issueAttachmentsOptions,
+  issueChildProgressOptions,
+  type ChildProgress,
+} from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import type { ImageSequenceBlock } from "@multica/core/attachments/image-sequence";
 import { collectDeliverableFiles } from "@multica/core/attachments/deliverables";
@@ -140,6 +151,7 @@ import {
 } from "@/lib/scroll-bottom";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { ScrollJumpControl } from "@/components/ui/scroll-jump-control";
+import type { MarkdownSegmentLayout } from "@/lib/markdown";
 
 interface Props {
   issue: Issue;
@@ -222,6 +234,54 @@ const JUMP_HIGHLIGHT_HOLD_MS = 2000;
  *  FlatList data. Picked because it can never collide with a real comment
  *  / activity uuid. */
 const DIVIDER_ID = "__divider__";
+
+/**
+ * Discriminated virtualized item fed to FlashList.
+ *
+ * Sub-issues (which can number 90+ on large umbrella issues like MYS-2293) are
+ * flattened into virtualized FlashList items instead of being mounted all at
+ * once inside `ListHeaderComponent`, avoiding thousands of offscreen native
+ * views and multi-hundred-millisecond frame stalls while keeping exact visual
+ * order (Header → Sub-tasks → Meta sections + Activity heading → Timeline).
+ */
+type TimelineListItem =
+  | { kind: "subissue-header"; key: string }
+  | { kind: "subissue-stage"; key: string; stage: number }
+  | { kind: "subissue-row"; key: string; child: Issue }
+  | { kind: "meta-sections"; key: string }
+  | {
+      kind: "timeline";
+      key: string;
+      entry: TimelineEntry;
+      replies: TimelineEntry[];
+      isFirstTimeline: boolean;
+    };
+
+const LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
+const MVCP_NORMAL = { startRenderingFromBottom: false } as const;
+const MVCP_DEEP_LINK = { startRenderingFromBottom: true } as const;
+
+function extractListItemKey(item: TimelineListItem): string {
+  return item.key;
+}
+
+function getListItemType(item: TimelineListItem): string {
+  switch (item.kind) {
+    case "subissue-header":
+      return "subissue-header";
+    case "subissue-stage":
+      return "subissue-stage";
+    case "subissue-row":
+      return "subissue-row";
+    case "meta-sections":
+      return "meta-sections";
+    case "timeline":
+      if (item.entry.id === DIVIDER_ID) return "divider";
+      if (item.entry.type !== "comment") return "activity";
+      if (item.entry.resolved_at) return "comment-resolved";
+      return item.replies.length > 0 ? "comment-threaded" : "comment";
+  }
+}
 
 /** Whether a find target names one of the two header blocks rather than a
  *  comment. Every other target is a comment id.
@@ -317,7 +377,7 @@ export function TimelineList({
     [issue.identifier],
   );
 
-  const listRef = useRef<FlashListRef<TimelineRow>>(null);
+  const listRef = useRef<FlashListRef<TimelineListItem>>(null);
   // Where the header's two flashable blocks sit inside the scroll content, as
   // measured by the description wrapper's own `onLayout`. Only the description
   // needs this: the title is at offset 0, but the header card above the
@@ -500,6 +560,61 @@ export function TimelineList({
     return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
   }, [data, dividerAnchorId]);
 
+  // Sub-issue batch-selection + nested progress map — only queried when this
+  // issue actually has sub-issues so leaf issues pay zero extra overhead.
+  const hasSubIssues = !!subIssues && subIssues.length > 0;
+  const { data: childProgress } = useQuery({
+    ...issueChildProgressOptions(wsId),
+    enabled: hasSubIssues,
+  });
+  const sectionSelectionMode = useIssueBatchSelectionStore(
+    useCallback(
+      (s) =>
+        s.selectionMode &&
+        !!subIssues?.some((child) => s.selectedIds.has(child.id)),
+      [subIssues],
+    ),
+  );
+
+  // Unified virtualized list items:
+  //   [sub-issue header + stage headers + sub-issue rows] → [meta sections + Activity heading] → [timeline rows]
+  const listItems = useMemo<TimelineListItem[]>(() => {
+    const items: TimelineListItem[] = [];
+    if (subIssues && subIssues.length > 0) {
+      items.push({ kind: "subissue-header", key: "__subissue_header__" });
+      const groups = groupSubIssuesByStage(subIssues);
+      for (let gi = 0; gi < groups.length; gi++) {
+        const group = groups[gi]!;
+        if (group.stage != null) {
+          items.push({
+            kind: "subissue-stage",
+            key: `__subissue_stage_${group.stage}__`,
+            stage: group.stage,
+          });
+        }
+        for (const child of group.items) {
+          items.push({
+            kind: "subissue-row",
+            key: `sub:${child.id}`,
+            child,
+          });
+        }
+      }
+    }
+    items.push({ kind: "meta-sections", key: "__meta_sections__" });
+    for (let i = 0; i < dataWithDivider.length; i++) {
+      const row = dataWithDivider[i]!;
+      items.push({
+        kind: "timeline",
+        key: row.entry.id,
+        entry: row.entry,
+        replies: row.replies,
+        isFirstTimeline: i === 0,
+      });
+    }
+    return items;
+  }, [subIssues, dataWithDivider]);
+
   // ── Thread-navigator jump ─────────────────────────────────────────────
   // Land the picked thread's row at the top of the viewport, then flash it
   // through the SAME `highlightedId` channel the inbox deep-link uses — one
@@ -508,8 +623,8 @@ export function TimelineList({
   // `scrollToIndex` rather than the deep-link's `startRenderingFromBottom`:
   // a deep-link wants the end of the document, a navigator jump wants one
   // specific row (web `jumpToThread` reads the same way). FlashList's index
-  // is into `dataWithDivider`, so resolve it against that array, header
-  // offset included — the underlying call handles ListHeaderComponent.
+  // is into `listItems`, so resolve it against that array, header and
+  // virtualized sub-issues included.
   const lastJumpRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jumpToThreadId || dataWithDivider.length === 0) return;
@@ -517,8 +632,8 @@ export function TimelineList({
     if (lastJumpRef.current === stamp) return;
     lastJumpRef.current = stamp;
 
-    const index = dataWithDivider.findIndex(
-      (row) => row.entry.id === jumpToThreadId,
+    const index = listItems.findIndex(
+      (row) => row.kind === "timeline" && row.entry.id === jumpToThreadId,
     );
     if (index < 0) return;
 
@@ -531,7 +646,7 @@ export function TimelineList({
     setHighlightedId(jumpToThreadId);
     const fade = setTimeout(() => setHighlightedId(null), JUMP_HIGHLIGHT_HOLD_MS);
     return () => clearTimeout(fade);
-  }, [jumpToThreadId, jumpNonce, dataWithDivider]);
+  }, [jumpToThreadId, jumpNonce, dataWithDivider.length, listItems]);
 
   // ── In-page find step ─────────────────────────────────────────────────
   // Stepping through find hits reuses the SAME `highlightedId` channel the
@@ -612,10 +727,11 @@ export function TimelineList({
     }
 
     if (dataWithDivider.length === 0) return;
-    const index = dataWithDivider.findIndex(
+    const index = listItems.findIndex(
       (row) =>
-        row.entry.id === findTargetId ||
-        row.replies.some((reply) => reply.id === findTargetId),
+        row.kind === "timeline" &&
+        (row.entry.id === findTargetId ||
+          row.replies.some((reply) => reply.id === findTargetId)),
     );
     // The stamp is committed only once the row resolves. Committing it first
     // (as the navigator effect below does) would burn the one shot on a render
@@ -640,7 +756,7 @@ export function TimelineList({
     // stamp guard would not already have allowed: the guard is keyed on
     // (targetId, nonce), and a fraction that changed under a fixed nonce would be
     // a screen bug, not a reason to scroll.
-  }, [findTargetId, findNonce, findFraction, dataWithDivider]);
+  }, [findTargetId, findNonce, findFraction, dataWithDivider.length, listItems]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
@@ -652,8 +768,8 @@ export function TimelineList({
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
       if (!dividerAnchorId) return;
       if (dividerScrolledPastRef.current) return;
-      const dividerIdx = dataWithDivider.findIndex(
-        (r) => r.entry.id === DIVIDER_ID,
+      const dividerIdx = listItems.findIndex(
+        (r) => r.kind === "timeline" && r.entry.id === DIVIDER_ID,
       );
       if (dividerIdx < 0) return;
       const minVisibleIdx = viewableItems.reduce(
@@ -664,7 +780,7 @@ export function TimelineList({
         dividerScrolledPastRef.current = true;
       }
     },
-    [dividerAnchorId, dataWithDivider],
+    [dividerAnchorId, listItems],
   );
   // FlashList v2 captures `viewabilityConfigCallbackPairs` at mount —
   // "Changing viewabilityConfig on the fly is not supported." So we wrap
@@ -727,18 +843,23 @@ export function TimelineList({
     return { top: rect.top, left: 0, right: 0, height: rect.height };
   }, [findHeaderFlash]);
 
+  const onDescriptionLayout = useCallback((e: LayoutChangeEvent) => {
+    measuredHeaderTopsRef.current.description = e.nativeEvent.layout.y;
+  }, []);
+
+  const onSegmentLayout = useCallback((report: MarkdownSegmentLayout) => {
+    measuredSegmentRectsRef.current.set(report.index, {
+      top: report.top,
+      height: report.height,
+    });
+  }, []);
+
+  const onListLayout = useCallback((e: LayoutChangeEvent) => {
+    viewportHeightRef.current = e.nativeEvent.layout.height;
+  }, []);
+
   const ListHeader = (
     <View>
-      {/* Duplicate banner (MUL-7349) — ABOVE the title, which is where web
-       *  puts it (issue-detail.tsx:3277, outside the title block). It has to
-       *  be: a cancelled issue's title otherwise reads as the whole story, and
-       *  the one thing the reader needs is "this is a duplicate of something
-       *  else, go there". Renders null for every issue that is not a duplicate.
-       *
-       *  Outside `IssueHeaderCard` rather than inside it because the card is
-       *  the issue's own identity block — title, chips, properties — and the
-       *  banner is about a DIFFERENT issue. Keeping them apart is also what
-       *  lets the card stay untouched by this feature. */}
       {onUnmarkDuplicate ? (
         <IssueDuplicateBanner
           issue={issue}
@@ -746,78 +867,17 @@ export function TimelineList({
           unmarking={unmarkingDuplicate}
         />
       ) : null}
-      {/* Source-context strip (MYS-2137) — where a comment-born issue came
-       *  from, and whether that source has moved on. Same slot as the duplicate
-       *  banner and for the same reason: both are statements about ANOTHER
-       *  issue, so both sit outside `IssueHeaderCard`, above the title. Renders
-       *  null for every issue that was not opened from a comment, which is
-       *  almost all of them.
-       *
-       *  Unconditional where the duplicate banner is gated on `onUnmarkDuplicate`
-       *  — that prop exists because the banner carries a write (the unmark
-       *  action), and this strip carries none. It is a pure read of a field the
-       *  server already resolved into the payload. */}
       <IssueSourceContextBanner issue={issue} />
-      {/* Find indexes the title (it is the first thing the page renders), so
-       *  the header card takes a flag for it. The flash lives inside that card
-       *  around the title line rather than here around the whole card: the card
-       *  also holds the attribute chips, the agent-activity row and the custom
-       *  properties, and washing all of them would claim the match is
-       *  somewhere it is not. */}
       <IssueHeaderCard
         issue={issue}
         titleHighlighted={findHeaderFlash === FIND_TARGET_TITLE}
       />
-      {/* Wrapped so `onLayout` can report where the description actually sits:
-       *  a find hit in it has to scroll there, and the header card above grows
-       *  and shrinks with its chips, so the offset is not a constant. The
-       *  wrapper is layout-transparent — no padding, margin or background — so
-       *  it changes nothing about how the header draws. */}
-      <View
-        onLayout={(e) => {
-          measuredHeaderTopsRef.current.description = e.nativeEvent.layout.y;
-        }}
-      >
-        {/* Segment rectangles feed the description's find landing (MYS-2112):
-         *  a hit deep in a long description must land on the segment that holds
-         *  it, and each segment is the finest geometry the native renderer will
-         *  measure.
-         *
-         *  Stored WRAPPER-RELATIVE (`report.top` as measured), NOT converted to
-         *  scroll-content coordinates here. The landing adds the description's
-         *  own measured offset when it reads them, so baking it in on this side
-         *  as well double-counts it — which is a bug this round actually shipped
-         *  and the device caught: it scrolled 213dp (exactly
-         *  `measuredHeaderTopsRef.current.description`) too far, putting the
-         *  matched row just past the viewport's bottom edge. One conversion, on
-         *  the reading side, is what keeps it correct — and it needs to be there
-         *  anyway, because a description whose header above it resizes moves in
-         *  the content without any segment `onLayout` firing.
-         *
-         *  Written into a ref rather than state: this fires on every layout
-         *  pass (fonts loading, a table re-measuring) and nothing renders from
-         *  the values, so routing them through state would re-render the whole
-         *  timeline for a measurement only the next jump reads. */}
+      <View onLayout={onDescriptionLayout}>
         <IssueDescription
           issueId={issue.id}
           description={issue.description}
-          onSegmentLayout={(report) => {
-            measuredSegmentRectsRef.current.set(report.index, {
-              top: report.top,
-              height: report.height,
-            });
-          }}
+          onSegmentLayout={onSegmentLayout}
         />
-        {/* Flashed when an in-page find step lands in the description. Covers
-         *  the SEGMENT that holds the match, not the whole block (MYS-2112): a
-         *  description-level wash would claim the match is somewhere it is
-         *  demonstrably not — the very confusion this round exists to remove.
-         *
-         *  Still coarser than the matched LINE, and deliberately so: the native
-         *  renderer exposes no line geometry, so a tighter mark would have to be
-         *  drawn from the same modelled `fraction` the scroll uses and would
-         *  point at the wrong line whenever the model is off — worse than
-         *  covering a whole segment, which is at least always true. */}
         <HighlightOverlay
           active={findHeaderFlash !== null && isDescriptionFindTarget(findHeaderFlash)}
           className="absolute rounded-lg border-2 border-brand/50 bg-brand/5"
@@ -825,149 +885,146 @@ export function TimelineList({
         />
       </View>
       <IssueReactionRow issue={issue} />
-      {/* Parent block (MYS-493) — renders null when the issue has no
-          parent, so it doesn't crowd the header in the common case. */}
       <IssueParentSection issue={issue} wsSlug={wsSlug} />
-      <IssueChildrenSection issueId={issue.id} subIssues={subIssues} wsSlug={wsSlug} />
-      {/* Blocked-by relations (v0.13) — what this issue waits for and what
-       *  waits for it. Web keeps these inside the same sidebar section as the
-       *  duplicates list (`IssueRelationsSection` merges all three), but mobile
-       *  ships the duplicates section separately, so the two are rendered back
-       *  to back in web's sidebar order: blockers first, then duplicates. Both
-       *  render null when empty, so an issue with no relations gains no row. */}
-      <IssueRelationsSection issue={issue} />
-      {/* Duplicates of THIS issue (MUL-7349) — "three other people hit the
-       *  same thing". Web's sidebar order puts it directly after the parent
-       *  block and before the pull-request section
-       *  (issue-detail.tsx:2921), which is the order kept here: relations
-       *  first, then the linked-PR and deliverable sections. Fetches its own
-       *  relation and renders null when empty, so an issue nobody duplicated
-       *  gains no row. */}
-      <IssueDuplicatesSection issueId={issue.id} />
-      {/* Linked GitHub PRs (MYS-526) — mirrors web's sidebar section. Sits
-          between the sub-issue list and the Activity header; fetches its own
-          data via issuePullRequestsOptions and re-renders on cache changes. */}
-      <PullRequestList issueId={issue.id} />
-      {/* Environments (MYS-2980) — the servers this issue's runs left running.
-          Web puts this directly below the PR sidebar section and above
-          deliverables (`issue-detail.tsx:3297-3308`), and the same order is
-          kept here. Renders nothing at all when the issue has no environment
-          and nothing startable, so an issue that never ran a service gains no
-          row. */}
-      <IssueEnvironmentsSection issueId={issue.id} />
-      {/* Deliverables (MUL-7649) — the files this issue's comments delivered,
-          as a whole. Web's sidebar puts it directly below the PR section, and
-          the same order is kept here. Reads the raw `entries` rather than the
-          coalesced/threaded rows: `collectDeliverableFiles` wants the comment
-          entries themselves, and `coalesceTimeline` only merges activities.
-          Renders nothing when the issue delivered no file. */}
-      <DeliverablesSection
-        files={deliverableFiles}
-        identifier={issue.identifier}
-        entries={entries}
-        source={deliverableSource}
-      />
-      {/* Issue-sidebar Quick Actions (MYS-680) — workspace-configured presets
-       * run on the issue with one tap, mirroring web's sidebar section.
-       * Renders null when the workspace has no active quick action, so it
-       * doesn't crowd the header in the common case. */}
-      <QuickActionsSection issueId={issue.id} />
-      {/* Issue wakeup rules (MYS-2023) — the conditions this issue is waiting
-       * on, mirroring web's sidebar section. Web's order is QuickActions →
-       * Wakeups → Plugin → Parent (issue-detail.tsx:2870); mobile has no
-       * plugin panel, so it lands directly after QuickActions. Renders
-       * nothing when the issue is closed and has no rules, so the common
-       * issue gains no row. */}
-      <WakeupsSection
-        issueId={issue.id}
-        closed={isClosedIssue(issue)}
-        // The issue's agent assignee is who a new rule should wake by default —
-        // the same seed web passes (`issue-detail.tsx:2873`). Absent for a
-        // member assignee or none, and the form then asks for one.
-        defaultAgentId={
-          issue.assignee_type === "agent"
-            ? (issue.assignee_id ?? undefined)
-            : undefined
-        }
-      />
-      {/* Details — creator and the two timestamps (MYS-2245). Web puts this
-          directly below its execution-log section and immediately above the
-          metadata bag (`issue-detail.tsx:2337-2393`), and the same
-          Details → Metadata order is kept here. Mobile has no execution-log
-          block on this screen (runs live on their own route), so it lands
-          after the wakeup rules. Always renders: an issue always has a creator
-          and timestamps, unlike the metadata bag below it. */}
-      <IssueDetailsSection issue={issue} />
-      {/* Raw metadata bag (G26) — renders null when the issue has none, so an
-          issue that never used metadata gains no row. Read-only: the bag is
-          the agents' channel and web has no write path either. */}
-      <IssueMetadataSection metadata={issue.metadata} />
-      <View className="px-4 pt-4 pb-2 border-t border-border">
-        <View className="flex-row items-center justify-between gap-2">
-          <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
-            {t("timeline.activity")}
-          </Text>
-          {/* Subscribe / unsubscribe — mirrors web's Activity-header
-           * subscription control (issue-detail.tsx:2888). Renders nothing
-           * until the subscribers query resolves. `subIssues` length is the
-           * "known children" signal that decides whether the unsubscribe
-           * menu needs the subtree entry. */}
-          <SubscriptionControl
-            issueId={issue.id}
-            childCount={subIssues ? subIssues.length : null}
-          />
-        </View>
-      </View>
-      {timelineLoading && (!entries || entries.length === 0) ? (
-        <View className="py-6 items-center">
-          <ActivityIndicator />
-        </View>
-      ) : null}
     </View>
   );
 
-  // When a fresh inbox deep-link arrives AND timeline data has loaded, force
-  // a FlashList remount so `getInitialScrollIndex()` re-runs with
-  // `startRenderingFromBottom: true` and lands on the last data item. If we
-  // mounted before data arrived, FlashList's one-shot initial-scroll
-  // (useRecyclerViewController.applyInitialScrollIndex, gated on
-  // `initialScrollCompletedRef`) would have already declared completion at
-  // length 0 and never re-fire. Switching the key when data goes empty →
-  // non-empty under a live highlight is the cheapest way to re-arm it.
+  // Meta sections + Activity heading sit right below the virtualized sub-issues
+  // and immediately above the first timeline row — exact visual order as before,
+  // but decoupled from ListHeader so sub-issue rows virtualize cleanly.
+  const metaSections = useMemo(
+    () => (
+      <View className="mb-1">
+        <IssueRelationsSection issue={issue} />
+        <IssueDuplicatesSection issueId={issue.id} />
+        <PullRequestList issueId={issue.id} />
+        <IssueEnvironmentsSection issueId={issue.id} />
+        <DeliverablesSection
+          files={deliverableFiles}
+          identifier={issue.identifier}
+          entries={entries}
+          source={deliverableSource}
+        />
+        <QuickActionsSection issueId={issue.id} />
+        <WakeupsSection
+          issueId={issue.id}
+          closed={isClosedIssue(issue)}
+          defaultAgentId={
+            issue.assignee_type === "agent"
+              ? (issue.assignee_id ?? undefined)
+              : undefined
+          }
+        />
+        <IssueDetailsSection issue={issue} />
+        <IssueMetadataSection metadata={issue.metadata} />
+        <View className="px-4 pt-4 pb-2 border-t border-border">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
+              {t("timeline.activity")}
+            </Text>
+            <SubscriptionControl
+              issueId={issue.id}
+              childCount={subIssues ? subIssues.length : null}
+            />
+          </View>
+        </View>
+        {timelineLoading && (!entries || entries.length === 0) ? (
+          <View className="py-6 items-center">
+            <ActivityIndicator />
+          </View>
+        ) : null}
+      </View>
+    ),
+    [
+      issue,
+      deliverableFiles,
+      entries,
+      deliverableSource,
+      t,
+      subIssues,
+      timelineLoading,
+    ],
+  );
+
   const hasData = dataWithDivider.length > 0;
   const flashListKey =
     highlightCommentId && hasData
       ? `hl-${highlightNonce ?? "0"}`
       : "list";
 
-  // Stable renderItem — timeline rows re-render only when their slice of
-  // `dataWithDivider` actually changes, not on every parent render. Deps are
-  // the values renderItem closes over: issue identity + the transient
-  // highlight id.
   const renderItem = useCallback(
-    ({ item }: { item: TimelineRow }) => {
-      if (item.entry.id === DIVIDER_ID) {
-        return <UnreadDivider />;
+    ({ item }: { item: TimelineListItem }) => {
+      switch (item.kind) {
+        case "subissue-header":
+          return <IssueChildrenHeader issueId={issue.id} wsSlug={wsSlug} />;
+        case "subissue-stage":
+          return <SubIssueStageHeader stage={item.stage} />;
+        case "subissue-row":
+          return (
+            <VirtualizedSubIssueRow
+              child={item.child}
+              wsSlug={wsSlug}
+              wsId={wsId}
+              childProgress={childProgress?.[item.child.id]}
+              sectionSelectionMode={sectionSelectionMode}
+            />
+          );
+        case "meta-sections":
+          return metaSections;
+        case "timeline": {
+          const rowGapClass = item.isFirstTimeline ? undefined : "mt-3";
+          if (item.entry.id === DIVIDER_ID) {
+            return (
+              <View className={rowGapClass}>
+                <UnreadDivider />
+              </View>
+            );
+          }
+          if (item.entry.type === "comment") {
+            const matchedHighlight =
+              highlightedId &&
+              (highlightedId === item.entry.id ||
+                item.replies.some((r) => r.id === highlightedId))
+                ? highlightedId
+                : null;
+            return (
+              <View className={rowGapClass}>
+                <CommentCard
+                  entry={item.entry}
+                  replies={item.replies}
+                  issueId={issue.id}
+                  issueIdentifier={issue.identifier}
+                  highlightedCommentId={matchedHighlight}
+                />
+              </View>
+            );
+          }
+          return (
+            <View className={rowGapClass}>
+              <ActivityRow entry={item.entry} highlighted={highlightedId === item.entry.id} />
+            </View>
+          );
+        }
       }
-      return item.entry.type === "comment" ? (
-        <CommentCard
-          entry={item.entry}
-          replies={item.replies}
-          issueId={issue.id}
-          issueIdentifier={issue.identifier}
-          highlightedCommentId={highlightedId}
-        />
-      ) : (
-        // An activity row is a find target too (MYS-2109), so it takes the same
-        // highlight bit a comment card does. `highlightedId` reaches it by the
-        // same `findIndex` over `row.entry.id` above — no second channel.
-        <ActivityRow entry={item.entry} highlighted={highlightedId === item.entry.id} />
-      );
     },
-    [issue.id, issue.identifier, highlightedId],
+    [
+      issue.id,
+      issue.identifier,
+      wsSlug,
+      wsId,
+      childProgress,
+      sectionSelectionMode,
+      metaSections,
+      highlightedId,
+    ],
   );
 
   return (
+    <TimelineSharedProvider
+      issueId={issue.id}
+      issueIdentifier={issue.identifier}
+      issueAttachments={issueAttachments}
+    >
     <ImageSequenceProvider blocks={imageBlocks}>
     <View className="flex-1">
       {/* Android native selection owns body touches. Do not enable an
@@ -994,58 +1051,20 @@ export function TimelineList({
       <FlashList
         key={flashListKey}
         ref={listRef}
-        data={dataWithDivider}
-        keyExtractor={(row) => row.entry.id}
+        data={listItems}
+        keyExtractor={extractListItemKey}
         ListHeaderComponent={ListHeader}
-        // Drag-to-dismiss keyboard — when the user scrolls the timeline
-        // while the composer keyboard is up, the keyboard slides down
-        // interactively (iMessage / WhatsApp / Slack idiom). Pairs with the
-        // composer's `onBlur` → auto-collapse to pill: scroll dismisses
-        // keyboard → TextInput blurs → composer collapses if empty.
         keyboardDismissMode="on-drag"
-        // Tap-on-row inside the list (long-press a comment, tap a
-        // reaction) should still register even when the keyboard is up.
         keyboardShouldPersistTaps="handled"
-        // FlashList v2 MVCP. `startRenderingFromBottom` only applies when a
-        // deep-link is active — a normal issue-open lands at the top so the
-        // user sees the header (title, description, status) first. After
-        // initial paint the (always-on) MVCP keeps visible content stable
-        // when upper rows resize via async markdown / WS events; we do NOT
-        // set `autoscrollToBottomThreshold` because timeline uses an
-        // explicit "↓ N new" chip instead of silently following appends.
-        maintainVisibleContentPosition={{
-          startRenderingFromBottom: !!highlightCommentId,
-        }}
-        // "Activity" is a section heading, not a sibling row — it should
-        // hug the first entry the way iOS Settings / Linear sections do.
-        // 4 px is just enough breathing room without making the heading
-        // float above the list. (12 px = row-to-row gap, wrong here.)
-        ListHeaderComponentStyle={{ marginBottom: 4 }}
-        ItemSeparatorComponent={RowSeparator}
-        renderItem={renderItem}
-        // 区分 cell 类型（comment / activity / divider 哨兵），FlashList
-        // 复用时不把 divider 槽位塞给 comment。v2 自动测量尺寸，无需
-        // v1 的 estimatedItemSize。
-        getItemType={(item) =>
-          item.entry.id === DIVIDER_ID
-            ? "divider"
-            : item.entry.type === "comment"
-              ? "comment"
-              : "activity"
+        maintainVisibleContentPosition={
+          highlightCommentId ? MVCP_DEEP_LINK : MVCP_NORMAL
         }
+        drawDistance={450}
+        maxItemsInRecyclePool={16}
+        renderItem={renderItem}
+        getItemType={getListItemType}
         onScroll={handleScroll}
-        // The viewport height is needed the FIRST time find lands in the
-        // description, which can happen before any scroll event fires (typing a
-        // query scrolls nothing until the jump). `onLayout` on the list is where
-        // it is known that early; `handleScroll` keeps it current afterwards.
-        // A ref, so this fires without a re-render.
-        onLayout={(e) => {
-          viewportHeightRef.current = e.nativeEvent.layout.height;
-        }}
-        // On iOS a user-initiated scroll exits comment text-selection mode —
-        // matches iMessage's behavior where scrolling implicitly commits /
-        // dismisses the selection caret. Hooks both drag-start and the
-        // momentum kick after a flick so a fast scroll can't escape.
+        onLayout={onListLayout}
         onScrollBeginDrag={() => {
           if (Platform.OS !== "android") useCommentSelectStore.getState().clear();
         }}
@@ -1056,7 +1075,7 @@ export function TimelineList({
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
-        contentContainerStyle={{ paddingBottom: 16 }}
+        contentContainerStyle={LIST_CONTENT_STYLE}
       />
       </Pressable>
       {newCount > 0 ? (
@@ -1072,17 +1091,86 @@ export function TimelineList({
       />
     </View>
     </ImageSequenceProvider>
+    </TimelineSharedProvider>
   );
 }
 
-/**
- * 12 px vertical gap between every timeline row. FlashList ignores
- * `gap-*` on `contentContainer`, so the spacing is supplied via this
- * separator component — same pattern as chat-message-list.tsx.
- */
-function RowSeparator() {
-  return <View style={{ height: 12 }} />;
-}
+const SubIssueStageHeader = memo(function SubIssueStageHeader({
+  stage,
+}: {
+  stage: number;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View className="px-4 pt-2 pb-1">
+      <Text className="text-caption font-medium text-muted-foreground">
+        {t("timeline.stage", { stage })}
+      </Text>
+    </View>
+  );
+});
+
+const VirtualizedSubIssueRow = memo(function VirtualizedSubIssueRow({
+  child,
+  wsSlug,
+  wsId,
+  childProgress,
+  sectionSelectionMode,
+}: {
+  child: Issue;
+  wsSlug: string | undefined;
+  wsId: string | null;
+  childProgress: ChildProgress | undefined;
+  sectionSelectionMode: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const selected = useIssueBatchSelectionStore((s) =>
+    s.selectedIds.has(child.id),
+  );
+  const enterSelection = useIssueBatchSelectionStore((s) => s.enterSelection);
+  const toggleSelection = useIssueBatchSelectionStore((s) => s.toggle);
+
+  const onPress = useCallback(() => {
+    if (sectionSelectionMode) {
+      toggleSelection(child.id);
+      return;
+    }
+    if (wsSlug) router.push(`/${wsSlug}/issue/${child.id}`);
+  }, [sectionSelectionMode, toggleSelection, child.id, wsSlug]);
+
+  const onLongPress = useCallback(
+    () => enterSelection(child.id),
+    [enterSelection, child.id],
+  );
+  const onPressStatus = useCallback(
+    () => openIssuePicker("status", child, wsSlug, wsId, queryClient),
+    [child, wsSlug, wsId, queryClient],
+  );
+  const onPressAssignee = useCallback(
+    () => openIssuePicker("assignee", child, wsSlug, wsId, queryClient),
+    [child, wsSlug, wsId, queryClient],
+  );
+  const onPressDueDate = useCallback(
+    () => openIssuePicker("due-date", child, wsSlug, wsId, queryClient),
+    [child, wsSlug, wsId, queryClient],
+  );
+
+  return (
+    <IssueRow
+      issue={child}
+      showStatus
+      childProgress={childProgress}
+      selectionMode={sectionSelectionMode}
+      selected={selected}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      onPressStatus={onPressStatus}
+      onPressAssignee={onPressAssignee}
+      onPressDueDate={onPressDueDate}
+      dueDate={child.due_date}
+    />
+  );
+});
 
 /**
  * Horizontal rule + "New" pill spanning the row width. Drawn between the

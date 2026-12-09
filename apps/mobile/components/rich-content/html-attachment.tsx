@@ -40,7 +40,7 @@
  * body, so a loading or failed card has nothing to offer and must not render
  * it. Guarded by `lib/attachment-action-parity.test.ts`.
  */
-import { useCallback, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { WebView } from "react-native-webview";
@@ -73,7 +73,7 @@ interface Props {
   source?: DownloadSource;
 }
 
-export function HtmlAttachmentPreview({
+export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
   attachmentId,
   filename,
   downloadUrl,
@@ -104,6 +104,11 @@ export function HtmlAttachmentPreview({
       },
     );
   }, [contentType, downloadUrl, filename, source, t]);
+
+  const doc = useMemo(
+    () => (state.status === "ready" ? buildHtmlPreviewDocument(state.text) : ""),
+    [state],
+  );
 
   if (state.status === "failed") {
     // Error placeholder — the collapsed card keeps the surface stable and the
@@ -160,7 +165,6 @@ export function HtmlAttachmentPreview({
   }
 
   const text = state.text;
-  const doc = buildHtmlPreviewDocument(text);
 
   // Same body in both containers — inline inside the 300px cap, fullscreen as
   // page content. Building it once keeps the sandbox flags from drifting
@@ -228,25 +232,27 @@ export function HtmlAttachmentPreview({
           </Text>
         </Pressable>
       </View>
-      <FullscreenPreview
-        visible={fullscreen}
-        onClose={() => setFullscreen(false)}
-        title={filename}
-      >
-        {/* Preview mode fills the shell (the WebView owns its own scrolling).
-            Source mode must not: `CodeBlock` scrolls horizontally only, so a
-            long document would be clipped with no way to reach the rest. It
-            gets a vertical ScrollView here, which is the whole reason the
-            fullscreen view is worth opening on the source tab too. */}
-        {mode === "preview" ? (
-          body
-        ) : (
-          <ScrollView contentContainerClassName="pb-6">{body}</ScrollView>
-        )}
-      </FullscreenPreview>
+      {fullscreen ? (
+        <FullscreenPreview
+          visible
+          onClose={() => setFullscreen(false)}
+          title={filename}
+        >
+          {/* Preview mode fills the shell (the WebView owns its own scrolling).
+              Source mode must not: `CodeBlock` scrolls horizontally only, so a
+              long document would be clipped with no way to reach the rest. It
+              gets a vertical ScrollView here, which is the whole reason the
+              fullscreen view is worth opening on the source tab too. */}
+          {mode === "preview" ? (
+            body
+          ) : (
+            <ScrollView contentContainerClassName="pb-6">{body}</ScrollView>
+          )}
+        </FullscreenPreview>
+      ) : null}
     </>
   );
-}
+});
 
 function TabButton({
   label,

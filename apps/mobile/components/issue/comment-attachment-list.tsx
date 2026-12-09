@@ -37,7 +37,7 @@
  * `ATTACHMENT_KINDS` has a branch here *and* a user-reachable exit on its
  * renderer, so a new kind cannot be added as a dead-end.
  */
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { View } from "react-native";
 import type { Attachment } from "@multica/core/types";
 import { standaloneAttachments } from "@/lib/attachment-dedup";
@@ -63,7 +63,11 @@ interface Props {
   source?: DownloadSource;
 }
 
-export function CommentAttachmentList({ attachments, content, source }: Props) {
+export const CommentAttachmentList = memo(function CommentAttachmentList({
+  attachments,
+  content,
+  source,
+}: Props) {
   const theme = useThemePalette();
 
   // Only render attachments not already referenced inline in the body. The
@@ -132,5 +136,5 @@ export function CommentAttachmentList({ attachments, content, source }: Props) {
       })}
     </View>
   );
-}
+});
 

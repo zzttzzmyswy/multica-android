@@ -18,6 +18,7 @@ import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefe
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { HeaderSearchButton } from "@/components/ui/header-search-button";
 import { ActorProfileSheet } from "@/components/actor/actor-profile-sheet";
+import { ActorDisplayProvider } from "@/data/actor-display-context";
 import { useNewIssueDraftWorkspace } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
@@ -149,6 +150,7 @@ export default function WorkspaceLayout() {
   return (
     <UpdateProvider>
       <RealtimeProvider>
+        <ActorDisplayProvider>
         <RealtimeSubscriptions />
         {/* One actor profile sheet for the whole workspace tree. Mounting it
             per avatar would put ~77 modals in the tree; see
@@ -806,6 +808,7 @@ export default function WorkspaceLayout() {
           }}
         />
       </Stack>
+        </ActorDisplayProvider>
       </RealtimeProvider>
     </UpdateProvider>
   );

@@ -69,6 +69,7 @@ import {
   rangesOverlap,
   type CodeRange,
 } from "./linkify";
+import { LruCache } from "@/lib/lru-cache";
 import {
   ISSUE_IDENTIFIER_PATTERN,
   isIssueIdentifier,
@@ -111,14 +112,26 @@ const HAS_IDENTIFIER_SHAPE = /[A-Z][A-Z0-9]*-\d/;
  *   - path segments like `FOO-1/bar` or `foo/BAR-1`
  *   - a left-hand dotted name like `file.MUL-1`
  */
-function scanIdentifierRanges(text: string): Array<[number, number]> {
+const IDENTIFIER_SCAN_CACHE = new LruCache<string, readonly (readonly [number, number])[]>(256);
+const IDENTIFIER_SCAN_MAX_LEN = 65_536;
+
+export function clearIdentifierScanCache(): void {
+  IDENTIFIER_SCAN_CACHE.clear();
+}
+
+function scanIdentifierRanges(text: string): readonly (readonly [number, number])[] {
   if (!HAS_IDENTIFIER_SHAPE.test(text)) return [];
+
+  if (text.length <= IDENTIFIER_SCAN_MAX_LEN) {
+    const cached = IDENTIFIER_SCAN_CACHE.get(text);
+    if (cached !== undefined) return cached;
+  }
 
   const codeRanges: CodeRange[] = findCodeRanges(text);
   const linkRanges = findMarkdownLinkRanges(text);
   const detectedLinks = detectLinks(text);
 
-  const out: Array<[number, number]> = [];
+  const out: [number, number][] = [];
   IDENTIFIER_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -151,6 +164,9 @@ function scanIdentifierRanges(text: string): Array<[number, number]> {
     out.push([start, end]);
   }
 
+  if (text.length <= IDENTIFIER_SCAN_MAX_LEN) {
+    IDENTIFIER_SCAN_CACHE.set(text, out);
+  }
   return out;
 }
 

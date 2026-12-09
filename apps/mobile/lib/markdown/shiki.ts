@@ -30,6 +30,7 @@ import {
   createNativeEngine,
   isNativeEngineAvailable,
 } from "react-native-shiki-engine";
+import { LruCache } from "@/lib/lru-cache";
 
 // Themes — same JSON as web's packages/ui/markdown/CodeBlock.tsx so the
 // resulting palette is byte-identical.
@@ -130,6 +131,47 @@ export interface HighlightedLine {
   tokens: HighlightedToken[];
 }
 
+// Bounded cache of tokenized code blocks so FlashList recycles and issue
+// re-entries render highlighted spans synchronously without re-invoking
+// Oniguruma or flashing plain -> highlighted.
+const HIGHLIGHT_CACHE = new LruCache<string, HighlightedLine[]>(128);
+const MAX_HIGHLIGHT_CHARS = 24_000;
+const MAX_HIGHLIGHT_LINES = 400;
+
+function highlightCacheKey(code: string, lang: string, theme: string): string {
+  return `${theme}\0${lang}\0${code}`;
+}
+
+/** Merge consecutive tokens on a line that share the same color to cut nested
+ *  `<RNText>` native shadow nodes ~40-50% with identical visual output. */
+function coalesceLineTokens(line: ThemedToken[]): HighlightedToken[] {
+  const out: HighlightedToken[] = [];
+  for (const t of line) {
+    const prev = out[out.length - 1];
+    if (prev && prev.color === t.color) {
+      prev.content += t.content;
+    } else {
+      out.push({ content: t.content, color: t.color });
+    }
+  }
+  return out;
+}
+
+/** Synchronous cache lookup for `CodeBlock` initial state (zero flash on
+ *  recycled cells or revisited issues). */
+export function getCachedHighlight(
+  code: string,
+  lang: string | null,
+  theme: string,
+): HighlightedLine[] | null {
+  if (!lang || code.length > MAX_HIGHLIGHT_CHARS) return null;
+  return HIGHLIGHT_CACHE.get(highlightCacheKey(code, lang, theme)) ?? null;
+}
+
+export function clearHighlightCache(): void {
+  HIGHLIGHT_CACHE.clear();
+}
+
 /** Highlight `code` and return token runs grouped by line. Returns null
  *  when the engine is unavailable, the language is unknown, or any error
  *  occurs — caller is expected to fall back to plain monospace. */
@@ -138,14 +180,30 @@ export async function highlight(
   lang: string,
   theme: string,
 ): Promise<HighlightedLine[] | null> {
+  // Huge text/log attachments exceed per-frame budget if tokenized into
+  // thousands of nested native Text spans — degrade cleanly to plain monospace.
+  if (code.length > MAX_HIGHLIGHT_CHARS) return null;
+  let newlineCount = 0;
+  for (let i = 0; i < code.length; i++) {
+    if (code.charCodeAt(i) === 10 && ++newlineCount > MAX_HIGHLIGHT_LINES) {
+      return null;
+    }
+  }
+
+  const key = highlightCacheKey(code, lang, theme);
+  const cached = HIGHLIGHT_CACHE.get(key);
+  if (cached) return cached;
+
   highlighterPromise ??= initHighlighter();
   const hl = await highlighterPromise;
   if (!hl) return null;
   try {
     const tokens = hl.codeToTokensBase(code, { lang, theme });
-    return tokens.map((line: ThemedToken[]) => ({
-      tokens: line.map((t) => ({ content: t.content, color: t.color })),
+    const lines = tokens.map((line: ThemedToken[]) => ({
+      tokens: coalesceLineTokens(line),
     }));
+    HIGHLIGHT_CACHE.set(key, lines);
+    return lines;
   } catch (err) {
     console.warn(`[shiki] highlight failed for lang=${lang}:`, err);
     return null;

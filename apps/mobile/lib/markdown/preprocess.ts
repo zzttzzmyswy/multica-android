@@ -66,6 +66,7 @@ function escapeLinkLabel(name: string): string {
 }
 
 function preprocessFileCards(input: string): string {
+  if (!input.includes("!file[")) return input;
   return input
     .split("\n")
     .map((line) => {
@@ -95,6 +96,7 @@ function preprocessFileCards(input: string): string {
 const TASK_DONE_RE = /^(\s*[-*+]\s+\[[xX]\]\s+)(.+)$/gm;
 
 function preprocessTaskListStrikethrough(input: string): string {
+  if (!input.includes("[x]") && !input.includes("[X]")) return input;
   return input.replace(TASK_DONE_RE, (match, prefix, body) => {
     const trimmed = body.trim();
     if (trimmed.startsWith("~~") && trimmed.endsWith("~~")) return match;
@@ -126,6 +128,7 @@ function preprocessTaskListStrikethrough(input: string): string {
  * containing `>`, but those don't appear in our editor output.
  */
 export function stripHtml(input: string): string {
+  if (!input.includes("<")) return input;
   return input
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<br\s*\/?>/gi, "  \n")
@@ -194,6 +197,7 @@ function preprocessEntityLinks(
   currentSlug: string | null,
 ): string {
   if (!appOrigin) return input;
+  if (!input.includes("http") && !input.includes("](/")) return input;
 
   const opts = { appOrigin, currentSlug };
   // Markdown-link form first: `[label](url)`.

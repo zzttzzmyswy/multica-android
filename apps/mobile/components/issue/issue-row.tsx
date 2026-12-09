@@ -24,6 +24,7 @@
  *     behavior — earlier whitelist (member/agent only) silently dropped
  *     squad assignees instead.
  */
+import { memo } from "react";
 import { Pressable, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { Issue } from "@multica/core/types";
@@ -36,6 +37,11 @@ import { ProgressRing } from "@/components/ui/progress-ring";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
 import { useActorLookup } from "@/data/use-actor-name";
+import {
+  useActorDisplayContext,
+  type ActorLookupValue,
+  type IssueStatusesValue,
+} from "@/data/actor-display-context";
 import { actorNameText } from "@/components/ui/actor-name";
 import { useActorProfileStore } from "@/data/stores/actor-profile-store";
 import { cn } from "@/lib/utils";
@@ -104,7 +110,33 @@ interface Props {
   cardProperties?: CardProperties;
 }
 
-export function IssueRow({
+export const IssueRow = memo(function IssueRow(props: Props) {
+  const shared = useActorDisplayContext();
+  if (shared) {
+    return (
+      <IssueRowInner
+        {...props}
+        statusCatalog={shared.statusCatalog}
+        resolveActorName={shared.lookup.resolveActorName}
+      />
+    );
+  }
+  return <IssueRowStandalone {...props} />;
+});
+
+function IssueRowStandalone(props: Props) {
+  const statusCatalog = useIssueStatuses();
+  const { resolveActorName } = useActorLookup();
+  return (
+    <IssueRowInner
+      {...props}
+      statusCatalog={statusCatalog}
+      resolveActorName={resolveActorName}
+    />
+  );
+}
+
+function IssueRowInner({
   issue,
   onPress,
   showStatus = false,
@@ -118,13 +150,17 @@ export function IssueRow({
   dueDate,
   project,
   cardProperties,
-}: Props) {
+  statusCatalog,
+  resolveActorName,
+}: Props & {
+  statusCatalog: IssueStatusesValue;
+  resolveActorName: ActorLookupValue["resolveActorName"];
+}) {
   const palette = useThemePalette();
   // Subscribes, so a language switch re-renders the due-date chip below.
   const intlLocale = useIntlLocale();
-  const statusEntry = useIssueStatuses().entryOf(issue.status);
+  const statusEntry = statusCatalog.entryOf(issue.status);
   const { t } = useTranslation();
-  const { resolveActorName } = useActorLookup();
   const openProfile = useActorProfileStore((s) => s.open);
   // The assignee avatar already owns its tap (assignee picker), so the card
   // rides long-press. `assignee_type` is member/agent/squad only — every value

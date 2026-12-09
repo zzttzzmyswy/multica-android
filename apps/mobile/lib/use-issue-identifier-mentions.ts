@@ -64,29 +64,48 @@ export type { ResolvedIssueIdentifiers };
  * it, keeping the pass out of the write path — where a rewrite would corrupt
  * the markdown saved back to the server.
  */
+const EMPTY_IDENTIFIERS: readonly string[] = Object.freeze([]);
+const EMPTY_QUERIES: ReturnType<typeof issueIdentifierOptions>[] = [];
+
 export function useResolvedIssueIdentifiers(
   content: string,
   enabled = true,
 ): ResolvedIssueIdentifiers {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { data: workspaces } = useQuery(workspaceListOptions());
 
   const identifiers = useMemo(
-    () => (enabled ? collectIssueIdentifiers(content) : []),
+    () => (enabled ? collectIssueIdentifiers(content) : EMPTY_IDENTIFIERS),
     [content, enabled],
   );
+
+  // Only subscribe to the workspaces list when this content actually mentions
+  // a bare issue identifier — avoids mounting a TanStack observer on every
+  // plain comment card during FlashList scrolling.
+  const { data: workspaces } = useQuery({
+    ...workspaceListOptions(),
+    enabled: identifiers.length > 0,
+  });
 
   // This workspace's issue prefix, for the prefix gate. Unknown (list still
   // loading, or no match) leaves `undefined`, which gates nothing out — the
   // lookup is then the authority, matching web's fall-through.
-  const issuePrefix = workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix;
+  const issuePrefix =
+    identifiers.length > 0
+      ? workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix
+      : undefined;
 
-  const results = useQueries({
-    queries: identifiers.map((identifier) =>
-      issueIdentifierOptions(wsId, identifier, issuePrefix),
-    ),
-  });
+  const queries = useMemo(
+    () =>
+      identifiers.length > 0
+        ? identifiers.map((identifier) =>
+            issueIdentifierOptions(wsId, identifier, issuePrefix),
+          )
+        : EMPTY_QUERIES,
+    [identifiers, wsId, issuePrefix],
+  );
+
+  const results = useQueries({ queries });
 
   // `useQueries` hands back a new array every render, and the caller memoizes
   // its preprocess pass on this map's identity — so the map must only change
@@ -95,10 +114,13 @@ export function useResolvedIssueIdentifiers(
   // each render (cheap, and unavoidable since `results` is a fresh array), but
   // an unchanged string makes the memo below bail out. Same device as
   // `issueParamsKey` in `data/queries/issue-keys.ts`.
-  const pairsKey = serializeResolvedPairs(
-    identifiers,
-    results.map((result) => result.data ?? null),
-  );
+  const pairsKey =
+    identifiers.length === 0
+      ? "[]"
+      : serializeResolvedPairs(
+          identifiers as string[],
+          results.map((result) => result.data ?? null),
+        );
 
   return useMemo(() => toResolvedMap(pairsKey), [pairsKey]);
 }

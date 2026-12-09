@@ -24,14 +24,20 @@
  * previous getSize callback overwrite state — guard with a `cancelled`
  * flag in the cleanup path.
  */
-import { useEffect, useMemo, useState } from "react";
-import { Image as RNImage, Pressable, View } from "react-native";
-import { Image as ExpoImage } from "expo-image";
+import { memo, useCallback, useMemo, useState } from "react";
+import { Pressable, View } from "react-native";
+import { Image as ExpoImage, type ImageLoadEventData } from "expo-image";
 import type { Attachment } from "@multica/core/types";
 import { matchAttachmentByURL } from "@multica/core/attachments/image-sequence";
 import { resolveAttachmentUrl } from "@/lib/attachment-url";
+import { LruCache } from "@/lib/lru-cache";
 import { useLightbox } from "./lightbox-provider";
-import { useImageSequence } from "./image-sequence";
+import { useImageSequenceGetter } from "./image-sequence";
+
+// Cache resolved aspect ratios so FlashList cell recycles and revisited issues
+// paint at the real aspect ratio immediately without a 16:9 -> real height jump
+// or a duplicate `RNImage.getSize` fetch on top of expo-image.
+const ASPECT_CACHE = new LruCache<string, number>(256);
 
 interface Props {
   uri: string;
@@ -39,10 +45,12 @@ interface Props {
   attachments?: Attachment[];
 }
 
-export function MarkdownImage({ uri, attachments }: Props) {
+export const MarkdownImage = memo(function MarkdownImage({
+  uri,
+  attachments,
+}: Props) {
   const { open } = useLightbox();
-  const sequence = useImageSequence();
-  const [aspect, setAspect] = useState<number | null>(null);
+  const getSequence = useImageSequenceGetter();
 
   const resolvedUri = useMemo(() => {
     // mc://file/<id> → look up the matching attachment's loadable URL.
@@ -66,40 +74,53 @@ export function MarkdownImage({ uri, attachments }: Props) {
     return resolveAttachmentUrl(candidate) ?? uri;
   }, [uri, attachments]);
 
-  useEffect(() => {
-    let cancelled = false;
-    RNImage.getSize(
-      resolvedUri,
-      (w, h) => {
-        if (cancelled || !w || !h) return;
-        setAspect(w / h);
-      },
-      () => {
-        // Network failure / decode failure / 404 / unknown URI scheme
-        // (e.g. unresolved mc://) — keep the 16:9 fallback so the slot
-        // still shows the muted background instead of collapsing.
-        if (!cancelled) setAspect(16 / 9);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [resolvedUri]);
+  const cachedAspect = ASPECT_CACHE.get(resolvedUri);
+  const [measured, setMeasured] = useState<{ uri: string; ratio: number } | null>(
+    null,
+  );
+  const aspect =
+    cachedAspect ??
+    (measured && measured.uri === resolvedUri ? measured.ratio : null);
+
+  const handleLoad = useCallback(
+    (e: ImageLoadEventData) => {
+      const w = e.source?.width;
+      const h = e.source?.height;
+      if (!w || !h) return;
+      const ratio = w / h;
+      ASPECT_CACHE.set(resolvedUri, ratio);
+      if (Math.abs((aspect ?? 0) - ratio) > 0.01) {
+        setMeasured({ uri: resolvedUri, ratio });
+      }
+    },
+    [resolvedUri, aspect],
+  );
+
+  const handlePress = useCallback(() => {
+    open(resolvedUri, getSequence());
+  }, [open, resolvedUri, getSequence]);
+
+  const source = useMemo(() => ({ uri: resolvedUri }), [resolvedUri]);
+  const imageStyle = useMemo(
+    () => ({ width: "100%" as const, aspectRatio: aspect ?? 16 / 9 }),
+    [aspect],
+  );
 
   return (
-    <Pressable onPress={() => open(resolvedUri, sequence)}>
+    <Pressable onPress={handlePress}>
       <View className="rounded-lg overflow-hidden bg-muted">
         <ExpoImage
-          source={{ uri: resolvedUri }}
+          source={source}
           // recyclingKey keeps FlashList-cell reuse from flashing the
           // previous cell's image while the new one decodes (expo-image
           // docs: "highly recommended when used in a list").
           recyclingKey={resolvedUri}
-          style={{ width: "100%", aspectRatio: aspect ?? 16 / 9 }}
+          style={imageStyle}
           contentFit="contain"
           transition={150}
+          onLoad={handleLoad}
         />
       </View>
     </Pressable>
   );
-}
+});

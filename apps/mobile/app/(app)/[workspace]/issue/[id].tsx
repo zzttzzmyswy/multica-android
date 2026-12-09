@@ -222,42 +222,87 @@ export default function IssueDetail() {
   // for that run (MYS-2219).
   const { resolveActorName } = useActorLookup();
   const statusLabel = useStatusLabel(wsId);
-  const activityBlocks = useMemo(
+
+  // Build the activity index lazily on demand (called only inside
+  // `createLazyFindIndex` when the user actually types in Find) while keeping
+  // the exact reactivity deps for actor/status/locale settlement.
+  const buildActivityBlocks = useCallback(
     () =>
       activityBlockIndex(timeline.data, {
         resolveActorName,
         statusLabel,
         locale: intlLocale,
       }),
-    // `intlLocale` belongs in the dependency list: a language switch changes
-    // the words a wakeup sentence draws, so an index built under the old
-    // locale would hold text that is no longer on screen (MYS-2429).
     [timeline.data, resolveActorName, statusLabel, intlLocale],
   );
 
-  // The find haystack is the most expensive pure-JS step on the open path
-  // (25.7 ms median on the MYS-2293 fixture — 249 entries, 100 attachments;
-  // `scripts/perf/bench-issue-detail.sh`), and it is only ever consumed by the
-  // find bar. Building it inside `useMemo` meant every reader paid it on every
-  // open, whether or not they ever pressed the button. So the slot is created
-  // here (cheap, stable identity) and the walk happens on first READ — see
-  // `lib/lazy-find-index.ts` for why `useMemo` cannot express that.
-  //
-  // The slot is re-created when any input to the walk changes, which
-  // reproduces the old dependency list exactly: a new timeline, a new title or
-  // description, or a rebuilt activity index all drop the cached haystack
-  // rather than serving text that is no longer on screen.
+  // The find haystack (including `activityBlockIndex`) is computed lazily on
+  // first read inside `createLazyFindIndex` so neither the markdown walk nor
+  // the activity sentence formatting runs on the issue-open critical path.
   const searchables = useMemo(
     () =>
-      createLazyFindIndex(() =>
-        collectSearchables(
+      createLazyFindIndex(() => {
+        const activityBlocks = buildActivityBlocks();
+        return collectSearchables(
           timeline.data,
           { title: headerTitle, description: headerDescription },
           activityBlocks,
-        ),
-      ),
-    [timeline.data, headerTitle, headerDescription, activityBlocks],
+        );
+      }),
+    [timeline.data, headerTitle, headerDescription, buildActivityBlocks],
   );
+
+  // Lightweight JS-side open-path timing telemetry (route entry → detail ready
+  // → first interactive frame after timeline data arrives) so on-device
+  // benchmarks can record exact JS latency alongside `am start -W` / gfxinfo.
+  const mountPerfRef = useRef<{ id: string; t0: number; loggedDetail: boolean; loggedTimeline: boolean }>({
+    id: id ?? "",
+    t0: Date.now(),
+    loggedDetail: false,
+    loggedTimeline: false,
+  });
+  if (mountPerfRef.current.id !== (id ?? "")) {
+    mountPerfRef.current = {
+      id: id ?? "",
+      t0: Date.now(),
+      loggedDetail: false,
+      loggedTimeline: false,
+    };
+  }
+  useEffect(() => {
+    const state = mountPerfRef.current;
+    if (!detail.data || state.loggedDetail) return;
+    state.loggedDetail = true;
+    const raf = requestAnimationFrame(() => {
+      console.info(
+        "[PERF:ISSUE_DETAIL]",
+        JSON.stringify({
+          event: "detail_ready",
+          issueId: state.id,
+          ms: Date.now() - state.t0,
+        }),
+      );
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [detail.data]);
+  useEffect(() => {
+    const state = mountPerfRef.current;
+    if (!detail.data || !timeline.data || state.loggedTimeline) return;
+    state.loggedTimeline = true;
+    const raf = requestAnimationFrame(() => {
+      console.info(
+        "[PERF:ISSUE_DETAIL]",
+        JSON.stringify({
+          event: "timeline_ready",
+          issueId: state.id,
+          entries: timeline.data?.length ?? 0,
+          children: children.data?.length ?? 0,
+          ms: Date.now() - state.t0,
+        }),
+      );
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [detail.data, timeline.data, children.data]);
 
   // Only scan while the bar is open AND there is something to look for.
   // `findInTimeline` returns `[]` for an empty/whitespace query anyway, so this

@@ -66,7 +66,13 @@ interface Props {
   source?: DownloadSource;
 }
 
-export function DeliverablesOverviewSheet({
+export function DeliverablesOverviewSheet(props: Props) {
+  // Never group 100+ deliverables or allocate modal tile elements while closed.
+  if (!props.visible) return null;
+  return <DeliverablesOverviewSheetContent {...props} />;
+}
+
+function DeliverablesOverviewSheetContent({
   visible,
   onClose,
   identifier,

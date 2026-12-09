@@ -19,6 +19,7 @@
  *   5. Coalesce ×N chip when `coalesced_count > 1`, except `task_completed` /
  *      `task_failed` which already bake the count into their phrase.
  */
+import { memo } from "react";
 import { View } from "react-native";
 import Svg, { Line, Rect } from "react-native-svg";
 import type {
@@ -39,6 +40,10 @@ import { useTimeAgo } from "@/lib/time-ago";
 import { useActorLookup } from "@/data/use-actor-name";
 import { HighlightOverlay } from "./highlight-overlay";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import {
+  useTimelineShared,
+  type TimelineSharedValue,
+} from "./timeline-shared-context";
 
 function CalendarGlyph({
   size = 14,
@@ -84,12 +89,13 @@ function CalendarGlyph({
 function LeadIcon({
   entry,
   mutedFg,
+  statusCatalog,
 }: {
   entry: TimelineEntry;
   mutedFg: string;
+  statusCatalog: ReturnType<typeof useIssueStatuses>;
 }) {
   const details = (entry.details ?? {}) as Record<string, string>;
-  const statusCatalog = useIssueStatuses();
   if (entry.action === "status_changed" && details.to) {
     const statusEntry = statusCatalog.entryOf(details.to);
     return (
@@ -119,7 +125,7 @@ function LeadIcon({
   );
 }
 
-export function ActivityRow({
+export const ActivityRow = memo(function ActivityRow({
   entry,
   highlighted = false,
 }: {
@@ -133,24 +139,71 @@ export function ActivityRow({
    *  takes the same bit `CommentCard` does. */
   highlighted?: boolean;
 }) {
+  const shared = useTimelineShared();
+  if (shared) {
+    return (
+      <ActivityRowContent
+        entry={entry}
+        highlighted={highlighted}
+        resolveActorName={shared.actorLookup.resolveActorName}
+        palette={shared.palette}
+        timeAgo={shared.timeAgo}
+        statusLabel={shared.statusLabel}
+        statusCatalog={shared.statusCatalog}
+        intlLocale={shared.intlLocale}
+      />
+    );
+  }
+  return <ActivityRowStandalone entry={entry} highlighted={highlighted} />;
+});
+
+function ActivityRowStandalone({
+  entry,
+  highlighted,
+}: {
+  entry: TimelineEntry;
+  highlighted: boolean;
+}) {
   const palette = useThemePalette();
   const { resolveActorName } = useActorLookup();
   const timeAgo = useTimeAgo();
-  const mutedFg = palette.mutedForeground;
   const statusLabel = useStatusLabel();
-  // The text comes from `lib/activity-search.ts` — the SAME call in-page find's
-  // index makes. Rendering and searching must not be able to drift: if this row
-  // drew its own sentence, find would report words that are not on screen (or
-  // miss ones that are), which is the entire class of bug this row is now part
-  // of. See that module for what is deliberately left out (the ×N chip and the
-  // timestamp).
-  //
-  // The resolver is `resolveActorName`, not `getName`: while the actor's
-  // directory has not answered this row must paint a load state rather than
-  // print 「Unknown」 as if it were the actor's name (MYS-2215's rule, wired to
-  // this surface in MYS-2219). `actor` therefore arrives empty in exactly the
-  // case the skeleton is drawn, and find's index for this row is empty with it.
+  const statusCatalog = useIssueStatuses();
   const intlLocale = useIntlLocale();
+  return (
+    <ActivityRowContent
+      entry={entry}
+      highlighted={highlighted}
+      resolveActorName={resolveActorName}
+      palette={palette}
+      timeAgo={timeAgo}
+      statusLabel={statusLabel}
+      statusCatalog={statusCatalog}
+      intlLocale={intlLocale}
+    />
+  );
+}
+
+function ActivityRowContent({
+  entry,
+  highlighted,
+  resolveActorName,
+  palette,
+  timeAgo,
+  statusLabel,
+  statusCatalog,
+  intlLocale,
+}: {
+  entry: TimelineEntry;
+  highlighted: boolean;
+  resolveActorName: TimelineSharedValue["actorLookup"]["resolveActorName"];
+  palette: TimelineSharedValue["palette"];
+  timeAgo: TimelineSharedValue["timeAgo"];
+  statusLabel: TimelineSharedValue["statusLabel"];
+  statusCatalog: TimelineSharedValue["statusCatalog"];
+  intlLocale: TimelineSharedValue["intlLocale"];
+}) {
+  const mutedFg = palette.mutedForeground;
   const { actor: actorName, verb } = activityRowText(entry, {
     resolveActorName,
     statusLabel,
@@ -168,7 +221,11 @@ export function ActivityRow({
       <View className="rounded-lg">
         <View className="flex-row items-center gap-2">
           <View className="w-4 items-center justify-center shrink-0">
-            <LeadIcon entry={entry} mutedFg={mutedFg} />
+            <LeadIcon
+              entry={entry}
+              mutedFg={mutedFg}
+              statusCatalog={statusCatalog}
+            />
           </View>
           <Text
             className="text-caption text-muted-foreground flex-1"

@@ -25,7 +25,7 @@
  * and long-pressing a row enters multi-select, which raises the shared
  * `BatchActionBar` at the bottom of the detail screen.
  */
-import { useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { Pressable, View } from "react-native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -47,6 +47,55 @@ interface Props {
   subIssues: Issue[] | undefined;
   wsSlug: string | undefined;
 }
+
+/**
+ * Reusable header bar for the sub-tasks section (shared between the inline
+ * `IssueChildrenSection` and the virtualized sub-issue rows in `TimelineList`).
+ */
+export const IssueChildrenHeader = memo(function IssueChildrenHeader({
+  issueId,
+  wsSlug,
+}: {
+  issueId: string;
+  wsSlug: string | undefined;
+}) {
+  const { t } = useTranslation();
+  const onAddChild = useCallback(() => {
+    if (wsSlug) {
+      router.push(`/${wsSlug}/issue/${issueId}/picker/child`);
+    }
+  }, [wsSlug, issueId]);
+
+  return (
+    <View className="border-t border-border">
+      <View className="flex-row items-center justify-between pr-2 pl-4 py-2">
+        <View className="flex-row items-center gap-2 min-w-0">
+          <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
+            {t("timeline.subtasks")}
+          </Text>
+          {/* Web renders this chip straight after the sub-issue progress pill
+              (issue-detail.tsx:2801), under the same header the per-row
+              indicators live in. It reads `?parent=<issue.id>`, so it counts
+              the agents on THIS parent's direct children — and keeps that
+              signal readable without scanning (or unfolding) the rows. Its own
+              data is the only thing it needs, so it is self-contained. */}
+          <SubIssuesWorkingChip parentIssueId={issueId} />
+        </View>
+        <Pressable
+          onPress={onAddChild}
+          hitSlop={6}
+          className="flex-row items-center gap-0.5 px-1.5 py-0.5 rounded-md active:bg-secondary"
+          accessibilityLabel={t("issueRelation.addChildTitle")}
+        >
+          <Ionicons name="add" size={14} color="#71717a" />
+          <Text className="text-caption font-medium text-muted-foreground">
+            {t("issueRelation.addChildTitle")}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+});
 
 export function IssueChildrenSection({ issueId, subIssues, wsSlug }: Props) {
   const { t } = useTranslation();
@@ -82,37 +131,8 @@ export function IssueChildrenSection({ issueId, subIssues, wsSlug }: Props) {
   const groups = groupSubIssuesByStage(subIssues);
 
   return (
-    <View className="border-t border-border">
-      <View className="flex-row items-center justify-between pr-2 pl-4 py-2">
-        <View className="flex-row items-center gap-2 min-w-0">
-          <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
-            {t("timeline.subtasks")}
-          </Text>
-          {/* Web renders this chip straight after the sub-issue progress pill
-              (issue-detail.tsx:2801), under the same header the per-row
-              indicators live in. It reads `?parent=<issue.id>`, so it counts
-              the agents on THIS parent's direct children — and keeps that
-              signal readable without scanning (or unfolding) the rows. Its own
-              data is the only thing it needs, so it is self-contained. */}
-          <SubIssuesWorkingChip parentIssueId={issueId} />
-        </View>
-        <Pressable
-          onPress={() => {
-            if (wsSlug)
-              router.push(
-                `/${wsSlug}/issue/${issueId}/picker/child`,
-              );
-          }}
-          hitSlop={6}
-          className="flex-row items-center gap-0.5 px-1.5 py-0.5 rounded-md active:bg-secondary"
-          accessibilityLabel={t("issueRelation.addChildTitle")}
-        >
-          <Ionicons name="add" size={14} color="#71717a" />
-          <Text className="text-caption font-medium text-muted-foreground">
-            {t("issueRelation.addChildTitle")}
-          </Text>
-        </Pressable>
-      </View>
+    <View>
+      <IssueChildrenHeader issueId={issueId} wsSlug={wsSlug} />
       {groups.map((group, gi) => (
         <View key={group.stage?.toString() ?? `unstaged-${gi}`}>
           {group.stage != null ? (

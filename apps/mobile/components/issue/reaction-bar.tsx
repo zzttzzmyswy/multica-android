@@ -18,7 +18,7 @@
  * the same pattern `components/issue/issue-view-bar.tsx` uses for its manage
  * sheet.
  */
-import { useCallback, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
@@ -71,7 +71,7 @@ interface Props {
   className?: string;
 }
 
-export function ReactionBar({
+export const ReactionBar = memo(function ReactionBar({
   reactions,
   currentUserId,
   onToggle,
@@ -82,7 +82,10 @@ export function ReactionBar({
   const { t } = useTranslation();
   const muted = palette.mutedForeground;
   const [quickOpen, setQuickOpen] = useState(false);
-  const grouped = groupReactions(reactions, currentUserId);
+  const grouped = useMemo(
+    () => groupReactions(reactions, currentUserId),
+    [reactions, currentUserId],
+  );
 
   const pick = useCallback(
     (emoji: string) => {
@@ -174,4 +177,4 @@ export function ReactionBar({
       ) : null}
     </View>
   );
-}
+});
