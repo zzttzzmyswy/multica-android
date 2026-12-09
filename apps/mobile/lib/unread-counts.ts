@@ -27,9 +27,13 @@ import { deduplicateInboxItems } from "@/lib/inbox-display";
  * items dropped, then deduplicated by issue (one entry per issue), then
  * filtered to unread. Same definition as web's sidebar badge.
  */
-export function useInboxUnreadCount(wsId: string | null | undefined): number {
+export function useInboxUnreadCount(
+  wsId: string | null | undefined,
+  enabled = true,
+): number {
   const { data } = useQuery({
     ...inboxListOptions(wsId ?? null),
+    enabled: !!wsId && enabled,
     select: (items) =>
       deduplicateInboxItems(items).filter((i) => !i.read).length,
   });
@@ -50,9 +54,11 @@ export function useInboxUnreadCount(wsId: string | null | undefined): number {
  */
 export function useChatUnreadMessageCount(
   wsId: string | null | undefined,
+  enabled = true,
 ): number {
   const { data } = useQuery({
     ...chatSessionsOptions(wsId ?? null),
+    enabled: !!wsId && enabled,
     select: (sessions) => countUnreadChatMessages(sessions),
   });
   return data ?? 0;

@@ -85,6 +85,7 @@ import {
   deriveThreadResolution,
   foldThreadReplies,
 } from "@/lib/thread-resolution";
+import type { CommentBubblePosition } from "@/lib/timeline-virtual-items";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 interface Props {
@@ -327,6 +328,205 @@ export const CommentCard = memo(function CommentCard({
           )}
         </View>
         <RootHighlightOverlay active={highlightedCommentId === entry.id} />
+      </View>
+    </View>
+  );
+});
+
+/**
+ * Virtualized resolved-thread summary bar rendered as a standalone FlashList
+ * item by `TimelineList`.
+ */
+export const VirtualizedResolvedThreadBar = memo(
+  function VirtualizedResolvedThreadBar({
+    entry,
+    replies,
+    issueId,
+  }: {
+    entry: TimelineEntry;
+    replies: TimelineEntry[];
+    issueId: string;
+  }) {
+    const setResolvedExpanded = useResolvedExpandStore((s) => s.setExpanded);
+    const expandThread = useCallback(
+      () => setResolvedExpanded(issueId, entry.id, true),
+      [setResolvedExpanded, issueId, entry.id],
+    );
+    return (
+      <ResolvedThreadBar
+        entry={entry}
+        replies={replies}
+        onExpand={expandThread}
+      />
+    );
+  },
+);
+
+/**
+ * Virtualized intermediate reply-fold bar rendered inside a reply-resolved
+ * thread bubble by `TimelineList`.
+ */
+export const VirtualizedCommentsFoldBar = memo(
+  function VirtualizedCommentsFoldBar({
+    rootId,
+    replies,
+    issueId,
+    hasBottomSibling,
+    rootResolved,
+  }: {
+    rootId: string;
+    replies: TimelineEntry[];
+    issueId: string;
+    hasBottomSibling: boolean;
+    rootResolved: boolean;
+  }) {
+    const setResolvedExpanded = useResolvedExpandStore((s) => s.setExpanded);
+    const expandThread = useCallback(
+      () => setResolvedExpanded(issueId, rootId, true),
+      [setResolvedExpanded, issueId, rootId],
+    );
+    return (
+      <View className="px-4">
+        <View
+          className={cn(
+            "bg-surface-1 px-4 border-l-2 border-r-2 border-transparent",
+            !hasBottomSibling && "rounded-b-2xl border-b-2",
+            rootResolved && "opacity-70",
+          )}
+        >
+          <View
+            className={cn(
+              "border-t border-border/60 pt-3",
+              hasBottomSibling ? "pb-2.5" : "pb-3",
+            )}
+          >
+            <CommentsFoldBar replies={replies} onExpand={expandThread} />
+          </View>
+        </View>
+      </View>
+    );
+  },
+);
+
+/**
+ * Single virtualized slice of a comment thread (`single`, `top`, `middle`, or
+ * `bottom`), allowing FlashList to mount and recycle ONE `CommentBody` per
+ * cell even for 30+ reply threads while preserving one continuous rounded
+ * thread bubble with hairline dividers between replies.
+ */
+export const VirtualizedCommentPart = memo(function VirtualizedCommentPart({
+  entry,
+  rootEntry,
+  issueId,
+  issueIdentifier,
+  position,
+  isRoot,
+  rootResolved,
+  rootFolded,
+  isResolutionReply,
+  visibleReplyCount,
+  highlighted,
+}: {
+  entry: TimelineEntry;
+  rootEntry: TimelineEntry;
+  issueId: string;
+  issueIdentifier: string | undefined;
+  position: CommentBubblePosition;
+  isRoot: boolean;
+  rootResolved: boolean;
+  rootFolded: boolean;
+  isResolutionReply: boolean;
+  visibleReplyCount: number;
+  highlighted: boolean;
+}) {
+  const shared = useTimelineShared();
+  const foldWsId = shared?.wsId ?? null;
+  const toggleFolded = useToggleCommentCollapsed();
+  const setResolvedExpanded = useResolvedExpandStore((s) => s.setExpanded);
+
+  const handleToggleFold = useCallback(() => {
+    if (foldWsId) toggleFolded(foldWsId, issueId, entry.id);
+  }, [foldWsId, toggleFolded, issueId, entry.id]);
+
+  const collapseThread = useCallback(
+    () => setResolvedExpanded(issueId, rootEntry.id, false),
+    [setResolvedExpanded, issueId, rootEntry.id],
+  );
+
+  const [isPressed, setIsPressed] = useState(false);
+  const handlePressChange = useCallback(
+    (_entryId: string, pressed: boolean) => {
+      setIsPressed(pressed);
+    },
+    [],
+  );
+
+  const isSelectingHere = useCommentSelectStore(
+    (s) => s.selectingId === entry.id,
+  );
+
+  const shellClass =
+    position === "single"
+      ? "rounded-2xl py-3 border-2"
+      : position === "top"
+        ? "rounded-t-2xl pt-3 pb-2.5 border-t-2 border-l-2 border-r-2"
+        : position === "bottom"
+          ? "rounded-b-2xl border-b-2 border-l-2 border-r-2"
+          : "border-l-2 border-r-2";
+
+  const bodyNode = (
+    <CommentBody
+      entry={entry}
+      issueId={issueId}
+      issueIdentifier={issueIdentifier}
+      onPressChange={handlePressChange}
+      collapsed={isRoot ? rootFolded : false}
+      replyCount={isRoot ? visibleReplyCount : 0}
+      onToggleCollapse={isRoot ? handleToggleFold : undefined}
+    />
+  );
+
+  return (
+    <View className="px-4">
+      <View
+        className={cn(
+          position === "single" && "rounded-2xl",
+          position === "top" && "rounded-t-2xl",
+          position === "bottom" && "rounded-b-2xl",
+        )}
+      >
+        <View
+          className={cn(
+            "bg-surface-1 px-4 border-transparent",
+            shellClass,
+            isRoot && "gap-3",
+            rootResolved && "opacity-70",
+            isPressed && "border-primary/30",
+            isSelectingHere && "bg-primary/5 border-primary/30",
+          )}
+        >
+          {isRoot && rootResolved ? (
+            <ResolvedIndicator entry={rootEntry} onCollapse={collapseThread} />
+          ) : null}
+          {isRoot ? (
+            bodyNode
+          ) : (
+            <View
+              className={cn(
+                "border-t border-border/60 pt-3",
+                position === "bottom" ? "pb-3" : "pb-2.5",
+              )}
+            >
+              {isResolutionReply ? <ResolutionBadge /> : null}
+              {bodyNode}
+            </View>
+          )}
+        </View>
+        {isRoot ? (
+          <RootHighlightOverlay active={highlighted} />
+        ) : (
+          <ReplyHighlightOverlay active={highlighted} />
+        )}
       </View>
     </View>
   );

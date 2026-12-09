@@ -28,6 +28,7 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useWorkspacePresenceMap } from "@/lib/use-agent-presence";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
+import { workspaceListOptions } from "@/data/queries/workspaces";
 
 export type IssueActivitySummary = ReturnType<typeof summarizeIssueActivity>;
 
@@ -44,6 +45,7 @@ export interface ActorDisplayValue {
   presence: WorkspacePresenceValue;
   statusCatalog: IssueStatusesValue;
   activityByIssue: ReadonlyMap<string, IssueActivitySummary>;
+  issuePrefix: string | null | undefined;
 }
 
 const EMPTY_ACTIVITY_MAP: ReadonlyMap<string, IssueActivitySummary> = new Map();
@@ -74,6 +76,7 @@ function buildActivityByIssue(
 
 export function ActorDisplayProvider({ children }: { children: ReactNode }) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { getName, getAvatarUrl, resolveActorName, resolved, resolvedBy } =
     useActorLookup();
   const { byAgent, loading } = useWorkspacePresenceMap(wsId);
@@ -82,6 +85,11 @@ export function ActorDisplayProvider({ children }: { children: ReactNode }) {
     ...agentTaskSnapshotOptions(wsId),
     enabled: !!wsId,
   });
+  const { data: workspaces } = useQuery(workspaceListOptions());
+  const issuePrefix = useMemo(
+    () => workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix,
+    [workspaces, wsSlug],
+  );
 
   const lookup = useMemo<ActorLookupValue>(
     () => ({ getName, getAvatarUrl, resolveActorName, resolved, resolvedBy }),
@@ -99,8 +107,8 @@ export function ActorDisplayProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<ActorDisplayValue>(
-    () => ({ lookup, presence, statusCatalog, activityByIssue }),
-    [lookup, presence, statusCatalog, activityByIssue],
+    () => ({ lookup, presence, statusCatalog, activityByIssue, issuePrefix }),
+    [lookup, presence, statusCatalog, activityByIssue, issuePrefix],
   );
 
   return (

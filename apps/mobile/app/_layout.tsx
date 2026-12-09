@@ -17,6 +17,7 @@ import { queryClient } from "@/data/query-client";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { loadApiBaseUrl } from "@/data/server-config";
+import { clearDiskCache } from "@/data/disk-cache";
 import { LightboxProvider, prewarmHighlighter } from "@/lib/markdown";
 import { ActionSheetProvider } from "@/lib/action-sheet";
 import { resolveAppVersion } from "@/lib/app-identity";
@@ -93,6 +94,7 @@ function AuthInitializer({ children }: { children: React.ReactNode }) {
         void (async () => {
           await useAuthStore.getState().logout();
           await useWorkspaceStore.getState().clear();
+          clearDiskCache();
           qc.clear();
           router.replace("/login");
           // Reset on next tick so a fresh session can hit 401 again later
@@ -110,7 +112,14 @@ function AuthInitializer({ children }: { children: React.ReactNode }) {
       // default host on a cold start, where the self-hosted token 401s, the
       // token gets cleared, and the user is force re-logged-in.
       await loadApiBaseUrl();
-      await initialize();
+      await initialize({
+        onHydrateWorkspaces: (workspaces) => {
+          // Seed with `updatedAt: 0` so TanStack Query paints immediately on
+          // cold start AND still revalidates fresh workspace metadata in the
+          // background via SWR.
+          qc.setQueryData(["workspaces"], workspaces, { updatedAt: 0 });
+        },
+      });
       // Sliding session renewal (MYS-2538). AFTER initialize(): the token has
       // to be loaded and on the client before a refresh can carry it. Renewal
       // is not a session event — it swaps a credential in place, so it must not
