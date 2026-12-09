@@ -44,6 +44,7 @@
  * otherwise.
  */
 import { marked, type Tokens } from "marked";
+import { LruCache } from "@/lib/lru-cache";
 import { isStandaloneBlockMath, blockMathExpression } from "./block-math";
 
 export type MarkdownSegment =
@@ -52,8 +53,44 @@ export type MarkdownSegment =
   | { type: "image"; uri: string; alt: string }
   | { type: "math"; code: string };
 
-export function splitMarkdown(input: string): MarkdownSegment[] {
+// Bounded cache for parsed segments: avoids re-running `marked.lexer` across
+// FlashList cell recycles, issue re-entries, and repeated calls from find.
+const SPLIT_CACHE_MAX = 512;
+const SPLIT_CACHE_MAX_INPUT_LEN = 65_536;
+const splitCache = new LruCache<string, readonly MarkdownSegment[]>(SPLIT_CACHE_MAX);
+
+// Indented code block detector (4 leading spaces or a leading tab on any line).
+const INDENTED_CODE_LINE_RE = /^(?: {4}|\t)/m;
+
+/** Clear the splitMarkdown LRU cache (for tests and benchmarks). */
+export function clearSplitMarkdownCache(): void {
+  splitCache.clear();
+}
+
+/**
+ * Uncached implementation of `splitMarkdown` (also exported for parity tests
+ * against the fast-path + LRU wrapper).
+ */
+export function splitMarkdownUncached(input: string): MarkdownSegment[] {
   if (!input) return [];
+
+  // Fast path: when input contains none of the constructs that can carve out a
+  // non-prose segment (fenced code ``` / ~~~, indented code, display math $$,
+  // or inline/block image ![), marked.lexer emits exclusively tokens whose raw
+  // text rejoins the single prose buffer verbatim (after CRLF -> LF).
+  if (
+    !input.includes("```") &&
+    !input.includes("~~~") &&
+    !input.includes("$$") &&
+    !input.includes("![") &&
+    !INDENTED_CODE_LINE_RE.test(input)
+  ) {
+    const normalized = input.includes("\r")
+      ? input.replace(/\r\n|\r/g, "\n")
+      : input;
+    const trimmed = normalized.replace(/^\s+|\s+$/g, "");
+    return trimmed.length > 0 ? [{ type: "prose", content: trimmed }] : [];
+  }
 
   const tokens = marked.lexer(input);
   const out: MarkdownSegment[] = [];
@@ -147,4 +184,20 @@ export function splitMarkdown(input: string): MarkdownSegment[] {
 
   flushProse();
   return out;
+}
+
+export function splitMarkdown(input: string): MarkdownSegment[] {
+  if (!input) return [];
+
+  if (input.length <= SPLIT_CACHE_MAX_INPUT_LEN) {
+    const cached = splitCache.get(input);
+    if (cached !== undefined) {
+      return cached as MarkdownSegment[];
+    }
+    const result = splitMarkdownUncached(input);
+    splitCache.set(input, result);
+    return result;
+  }
+
+  return splitMarkdownUncached(input);
 }

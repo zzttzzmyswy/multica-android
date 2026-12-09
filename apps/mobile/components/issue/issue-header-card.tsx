@@ -11,6 +11,7 @@
  * navigation title; the body re-renders it more prominently per the
  * reference screenshot.
  */
+import { memo } from "react";
 import { View } from "react-native";
 import type { Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -20,7 +21,7 @@ import { CustomPropertyRow } from "./custom-property-row";
 import { HighlightOverlay } from "./highlight-overlay";
 import { IssueWorkflowCardRow } from "./workflow-card";
 
-export function IssueHeaderCard({
+export const IssueHeaderCard = memo(function IssueHeaderCard({
   issue,
   titleHighlighted = false,
 }: {
@@ -66,4 +67,4 @@ export function IssueHeaderCard({
       <CustomPropertyRow issue={issue} />
     </View>
   );
-}
+});

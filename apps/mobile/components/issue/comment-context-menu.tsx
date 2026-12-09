@@ -45,8 +45,40 @@ import { serverConfigOptions } from "@/data/queries/config";
 import { canManageRole } from "@/lib/member-guards";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
 import { useTranslation } from "@/lib/i18n/react";
+import type { TimelineSharedValue } from "./timeline-shared-context";
 
 const QUICK_ROW_SIZE = 5;
+
+interface LongPressDeps {
+  wsSlug: string | null;
+  userId: string | undefined;
+  toggleReaction: ReturnType<typeof useToggleCommentReaction>;
+  deleteComment: ReturnType<typeof useDeleteComment>;
+  resolveComment: ReturnType<typeof useResolveComment>;
+  resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
+  role: ReturnType<typeof useCurrentMemberRole>["role"];
+  keepReplies: boolean;
+}
+
+/** Zero-observer long-press hook used inside `<TimelineSharedProvider>`. */
+export function useSharedCommentLongPress(
+  entry: TimelineEntry,
+  issueId: string,
+  issueIdentifier: string | undefined,
+  shared: TimelineSharedValue,
+  onEdit?: () => void,
+): { onLongPress: () => void; isPressed: boolean } {
+  return useCommentLongPressCore(entry, issueId, issueIdentifier, onEdit, {
+    wsSlug: shared.wsSlug,
+    userId: shared.userId,
+    toggleReaction: shared.toggleReaction,
+    deleteComment: shared.deleteComment,
+    resolveComment: shared.resolveComment,
+    resolveActorName: shared.actorLookup.resolveActorName,
+    role: shared.role,
+    keepReplies: shared.keepReplies,
+  });
+}
 
 export function useCommentLongPress(
   entry: TimelineEntry,
@@ -54,8 +86,6 @@ export function useCommentLongPress(
   issueIdentifier: string | undefined,
   onEdit?: () => void,
 ): { onLongPress: () => void; isPressed: boolean } {
-  const [isPressed, setIsPressed] = useState(false);
-  const { t } = useTranslation();
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const userId = useAuthStore((s) => s.user?.id);
   const toggleReaction = useToggleCommentReaction(issueId);
@@ -67,6 +97,38 @@ export function useCommentLongPress(
   // the confirmation makes and the route the delete takes cannot disagree.
   const { data: config } = useQuery(serverConfigOptions());
   const keepReplies = commentDeleteKeepsReplies(config);
+
+  return useCommentLongPressCore(entry, issueId, issueIdentifier, onEdit, {
+    wsSlug,
+    userId,
+    toggleReaction,
+    deleteComment,
+    resolveComment,
+    resolveActorName,
+    role,
+    keepReplies,
+  });
+}
+
+function useCommentLongPressCore(
+  entry: TimelineEntry,
+  issueId: string,
+  issueIdentifier: string | undefined,
+  onEdit: (() => void) | undefined,
+  deps: LongPressDeps,
+): { onLongPress: () => void; isPressed: boolean } {
+  const [isPressed, setIsPressed] = useState(false);
+  const { t } = useTranslation();
+  const {
+    wsSlug,
+    userId,
+    toggleReaction,
+    deleteComment,
+    resolveComment,
+    resolveActorName,
+    role,
+    keepReplies,
+  } = deps;
 
   const onLongPress = useCallback(() => {
     const isOwn = entry.actor_type === "member" && entry.actor_id === userId;

@@ -76,9 +76,25 @@ describe("in-page find wiring", () => {
     expect(src).toMatch(/collectSearchables\(\s*timeline\.data,\s*\{/);
     expect(src).toMatch(/title: headerTitle/);
     expect(src).toMatch(/description: headerDescription/);
-    expect(src).toMatch(/findInTimeline\(searchables, findQuery\)/);
+    expect(src).toMatch(/findInTimeline\(searchables\.get\(\), findQuery\)/);
     expect(src).toContain("findCounter(");
     expect(src).not.toMatch(/commentPreview|PREVIEW_BODY_MAX|PREVIEW_TITLE_MAX/);
+  });
+
+  it("keeps the haystack off the open path until find is actually used", () => {
+    const src = code(ISSUE_SCREEN);
+    // The haystack is the most expensive pure-JS step on this screen (25.7 ms
+    // median on the MYS-2293 fixture), and the reader only collects on it if
+    // they open find. So the slot is built lazily and read through `.get()`
+    // — building it in a `useMemo` body would put that cost back on every
+    // open, which is the regression this pins.
+    expect(src).toContain("createLazyFindIndex(");
+    // Every read goes through the slot, never through a pre-built array.
+    expect(src).not.toMatch(/findInTimeline\(searchables, /);
+    // Opening the bar with nothing typed must not force the build either:
+    // `findInTimeline` returns [] for a blank query, so the guard is free.
+    expect(src).toMatch(/findOpen && findQuery\.trim\(\)\.length > 0/);
+    expect(src).toMatch(/value\.trim\(\)\.length > 0/);
   });
 
   it("reads the header off the issue object, without a second request", () => {
@@ -117,8 +133,13 @@ describe("in-page find wiring", () => {
     // correct for whatever count it is handed.
     expect(src).toMatch(/findCounter\(findQuery, matches\.length, activeMatch\)/);
     // One array feeds both `stepFind` and `applyFindTarget`, and it is the
-    // unfiltered match set.
-    expect(src).toMatch(/const matches = useMemo\(\s*\(\) => findInTimeline\(searchables, findQuery\)/);
+    // unfiltered match set. It is now derived behind a laziness guard, so the
+    // scan itself sits in the ternary's true branch — what must NOT change is
+    // that this single array is what both the stepper and the counter read,
+    // and that its query is the live one rather than a stale copy.
+    expect(src).toMatch(
+      /const matches = useMemo\(\s*\(\) =>[\s\S]{0,220}findInTimeline\(searchables\.get\(\), findQuery\)[\s\S]{0,80}: NO_MATCHES,/,
+    );
     expect(src).toMatch(/stepMatch\(activeMatch, matches\.length, direction\)/);
     expect(src).toMatch(/applyFindTarget\(matches, next\)/);
   });
@@ -247,9 +268,12 @@ describe("in-page find wiring", () => {
     expect(src).toMatch(
       /collectSearchables\(\s*timeline\.data,\s*\{[^}]*\},\s*activityBlocks,?\s*\)/,
     );
-    // And the memo must depend on it, or a late-arriving actor/status list would
-    // leave the haystack holding the pre-load "Unknown" fallbacks.
-    expect(src).toMatch(/\[timeline\.data, headerTitle, headerDescription, activityBlocks\]/);
+    // And the lazy searchables memo must depend on the lazy activity index
+    // builder (which depends on `resolveActorName`, `statusLabel`, `intlLocale`),
+    // or a late-arriving actor/status/locale change would leave stale text.
+    expect(src).toMatch(
+      /\[timeline\.data, headerTitle, headerDescription, buildActivityBlocks\]/,
+    );
   });
 
   it("resolves activity text through memoised actor and status lookups", () => {

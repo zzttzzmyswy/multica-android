@@ -39,17 +39,26 @@ interface Props {
 }
 
 export function FullscreenPreview({ visible, onClose, title, children }: Props) {
+  if (!visible) return null;
+  return (
+    <FullscreenPreviewModal onClose={onClose} title={title}>
+      {children}
+    </FullscreenPreviewModal>
+  );
+}
+
+function FullscreenPreviewModal({
+  onClose,
+  title,
+  children,
+}: Omit<Props, "visible">) {
   const reduceMotion = useReducedMotion();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
 
-  // `visible={false}` unmounts the modal's subtree on Android, so the caller's
-  // body is built only while it is on screen. That matters for the html
-  // caller: its body is a WebView, and leaving one alive behind a closed modal
-  // would keep the renderer around for no reason.
   return (
     <Modal
-      visible={visible}
+      visible
       animationType={reduceMotion ? "none" : "slide"}
       presentationStyle="fullScreen"
       // Android's hardware back closes the overlay instead of leaving the

@@ -98,9 +98,47 @@ const MD_GAP = {
 // for the full history (2026-05-19 transparent + brand tint workaround
 // → 2026-05-19 reverted to subtle surface-2 chip + foreground text).
 
-export function useMarkdownStyle() {
+type BaseStyle = ReturnType<typeof baseMarkdownStyle>;
+type ScaledMarkdownStyle = Omit<BaseStyle, "paragraph"> & {
+  paragraph: Omit<BaseStyle["paragraph"], "lineHeight" | "marginBottom"> & {
+    lineHeight: number;
+    marginBottom: number;
+  };
+};
+const STYLE_CACHE = new Map<string, ScaledMarkdownStyle>();
+
+function getCachedMarkdownStyle(
+  isDark: boolean,
+  scale: number | null,
+  contentLeading: Parameters<typeof leadingMultiplier>[0],
+  compact: boolean,
+): ScaledMarkdownStyle {
+  const key = `${isDark ? 1 : 0}:${scale ?? "null"}:${contentLeading}:${compact ? 1 : 0}`;
+  const hit = STYLE_CACHE.get(key);
+  if (hit) return hit;
+
+  const t = isDark ? THEME.dark : THEME.light;
+  const base = scaleTextMetrics(
+    baseMarkdownStyle(t),
+    scale,
+    leadingMultiplier(contentLeading),
+  ) as ScaledMarkdownStyle;
+  const resolved: ScaledMarkdownStyle = compact
+    ? {
+        ...base,
+        paragraph: {
+          ...base.paragraph,
+          marginBottom: 0,
+          lineHeight: 20,
+        },
+      }
+    : base;
+  STYLE_CACHE.set(key, resolved);
+  return resolved;
+}
+
+export function useMarkdownStyle(compact = false) {
   const { isDarkColorScheme } = useColorScheme();
-  const t = isDarkColorScheme ? THEME.dark : THEME.light;
   // Appearance choices (MYS-2931). This renderer cannot consume className —
   // enriched-markdown takes an imperative style object — so it never sees the
   // `--font-scale` variable NativeWind resolves for `text-*` classes. Without
@@ -111,11 +149,8 @@ export function useMarkdownStyle() {
   const contentLeading = useTypeAppearanceStore((s) => s.contentLeading);
 
   return useMemo(
-    // Scaling is applied to the FINISHED table, not to each literal below: one
-    // pass over the nested tree cannot miss a block, whereas a per-key edit is
-    // exactly how a new block type ends up the only one that never scales.
-    () => scaleTextMetrics(baseMarkdownStyle(t), scale, leadingMultiplier(contentLeading)),
-    [t, scale, contentLeading],
+    () => getCachedMarkdownStyle(isDarkColorScheme, scale, contentLeading, compact),
+    [isDarkColorScheme, scale, contentLeading, compact],
   );
 }
 

@@ -26,6 +26,7 @@
  * number. The wrapper View has no `paddingTop`, so the block's origin and
  * `Markdown`'s origin inside it are the same point and the forward is exact.
  */
+import { memo } from "react";
 import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Text } from "@/components/ui/text";
@@ -34,7 +35,7 @@ import { issueAttachmentsOptions } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTranslation } from "@/lib/i18n/react";
 
-export function IssueDescription({
+export const IssueDescription = memo(function IssueDescription({
   issueId,
   description,
   onSegmentLayout,
@@ -72,4 +73,4 @@ export function IssueDescription({
       />
     </View>
   );
-}
+});

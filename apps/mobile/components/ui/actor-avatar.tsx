@@ -26,11 +26,17 @@
  * author, board card, list rows) pass `() => open("agent", id)` from
  * `useActorProfileStore`.
  */
+import { memo } from "react";
 import { Pressable, Image, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
 import { cn } from "@/lib/utils";
 import { useActorLookup, getInitials } from "@/data/use-actor-name";
+import {
+  useActorDisplayContext,
+  type ActorLookupValue,
+  type WorkspacePresenceValue,
+} from "@/data/actor-display-context";
 import { actorNameText } from "@/components/ui/actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useAgentPresence } from "@/lib/use-agent-presence";
@@ -63,22 +69,56 @@ interface Props {
   onPressProfile?: () => void;
 }
 
-export function ActorAvatar({
+export const ActorAvatar = memo(function ActorAvatar(props: Props) {
+  const shared = useActorDisplayContext();
+  if (shared) {
+    return (
+      <ActorAvatarView
+        {...props}
+        lookup={shared.lookup}
+        sharedPresence={shared.presence}
+      />
+    );
+  }
+  return <ActorAvatarStandalone {...props} />;
+});
+
+function ActorAvatarStandalone(props: Props) {
+  const lookup = useActorLookup();
+  return <ActorAvatarView {...props} lookup={lookup} sharedPresence={null} />;
+}
+
+function ActorAvatarView({
   type,
   id,
   size = 32,
   showPresence,
   onPressProfile,
-}: Props) {
+  lookup,
+  sharedPresence,
+}: Props & {
+  lookup: ActorLookupValue;
+  sharedPresence: WorkspacePresenceValue | null;
+}) {
   const { t } = useTranslation();
-  const { resolveActorName } = useActorLookup();
-  const avatar = <BareAvatar type={type} id={id} size={size} />;
+  const { resolveActorName } = lookup;
+  const avatar = <BareAvatar type={type} id={id} size={size} lookup={lookup} />;
 
   const dotted =
     showPresence && type === "agent" && id ? (
-      <AgentAvatarWithPresence id={id} size={size}>
-        {avatar}
-      </AgentAvatarWithPresence>
+      sharedPresence ? (
+        <SharedAgentAvatarWithPresence
+          id={id}
+          size={size}
+          presence={sharedPresence}
+        >
+          {avatar}
+        </SharedAgentAvatarWithPresence>
+      ) : (
+        <AgentAvatarWithPresence id={id} size={size}>
+          {avatar}
+        </AgentAvatarWithPresence>
+      )
     ) : (
       avatar
     );
@@ -120,12 +160,14 @@ function BareAvatar({
   type,
   id,
   size,
+  lookup,
 }: {
   type: Props["type"];
   id: Props["id"];
   size: number;
+  lookup: ActorLookupValue;
 }) {
-  const { getAvatarUrl, resolveActorName } = useActorLookup();
+  const { getAvatarUrl, resolveActorName } = lookup;
   const palette = useThemePalette();
   // Ionicons takes a hex string, not a className — go through THEME so the
   // glyph follows light/dark instead of locking to a single hardcoded zinc.
@@ -228,6 +270,37 @@ function BareAvatar({
         >
           {getInitials(name)}
         </Text>
+      ) : null}
+    </View>
+  );
+}
+
+// O(1) presence dot reader using the workspace-shared presence map — avoids
+// mounting 3 TanStack Query observers + a 30s setInterval per comment avatar.
+function SharedAgentAvatarWithPresence({
+  id,
+  size,
+  presence,
+  children,
+}: {
+  id: string;
+  size: number;
+  presence: WorkspacePresenceValue;
+  children: React.ReactNode;
+}) {
+  const detail = presence.loading ? null : presence.byAgent.get(id);
+  const dotSize = size >= 24 ? 8 : 6;
+
+  return (
+    <View style={{ width: size, height: size }} className="relative">
+      {children}
+      {detail ? (
+        <View
+          style={{ position: "absolute", bottom: -1, right: -1 }}
+          pointerEvents="none"
+        >
+          <PresenceDot availability={detail.availability} size={dotSize} />
+        </View>
       ) : null}
     </View>
   );

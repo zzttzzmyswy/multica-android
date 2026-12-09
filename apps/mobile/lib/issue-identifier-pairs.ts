@@ -28,7 +28,7 @@ export type ResolvedIssueIdentifiers = Map<string, string>;
  *  `issueParamsKey` in `data/queries/issue-keys.ts`. */
 export function serializeResolvedPairs(
   identifiers: readonly string[],
-  issues: ReadonlyArray<{ id: string } | null | undefined>,
+  issues: readonly ({ id: string } | null | undefined)[],
 ): string {
   return JSON.stringify(
     identifiers.map((identifier, i) => {
@@ -38,17 +38,21 @@ export function serializeResolvedPairs(
   );
 }
 
+const EMPTY_RESOLVED_MAP: ResolvedIssueIdentifiers = new Map();
+
 /** Inverse of {@link serializeResolvedPairs}: only the pairs that resolved,
  *  which is exactly the set `preprocessIssueIdentifiers` may rewrite. */
 export function deserializeResolvedPairs(
   pairsKey: string,
-): Array<[string, string]> {
-  return (JSON.parse(pairsKey) as Array<[string, string] | null>).flatMap(
+): [string, string][] {
+  if (!pairsKey || pairsKey === "[]") return [];
+  return (JSON.parse(pairsKey) as ([string, string] | null)[]).flatMap(
     (pair) => (pair ? [pair] : []),
   );
 }
 
 /** The Map `preprocessIssueIdentifiers` consumes, from the pairs. */
 export function toResolvedMap(pairsKey: string): ResolvedIssueIdentifiers {
+  if (!pairsKey || pairsKey === "[]") return EMPTY_RESOLVED_MAP;
   return new Map(deserializeResolvedPairs(pairsKey));
 }

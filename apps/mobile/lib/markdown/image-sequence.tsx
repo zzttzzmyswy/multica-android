@@ -23,7 +23,7 @@
  * here is what made the image kind the one attachment a user could view
  * full-screen and never save.
  */
-import { createContext, use, useMemo, type ReactNode } from "react";
+import { createContext, use, useCallback, useRef, type ReactNode } from "react";
 import {
   collectImageSequence,
   type ImageSequenceBlock,
@@ -31,7 +31,23 @@ import {
 import { resolveAttachmentUrl } from "@/lib/attachment-url";
 import { toLightboxImages, type LightboxImage } from "./lightbox-image";
 
-const ImageSequenceContext = createContext<readonly LightboxImage[]>([]);
+const EMPTY_IMAGES: readonly LightboxImage[] = Object.freeze([]);
+type ImageSequenceGetter = () => readonly LightboxImage[];
+const DEFAULT_GETTER: ImageSequenceGetter = () => EMPTY_IMAGES;
+
+const ImageSequenceGetterContext =
+  createContext<ImageSequenceGetter>(DEFAULT_GETTER);
+
+/**
+ * Lazy accessor for the surrounding screen's image sequence. Calling this hook
+ * never triggers `collectImageSequence` during render and never re-renders
+ * consumers when `blocks` updates — the sequence is computed once on demand
+ * (when the reader taps an image to open the lightbox) and cached until
+ * `blocks` changes.
+ */
+export function useImageSequenceGetter(): ImageSequenceGetter {
+  return use(ImageSequenceGetterContext);
+}
 
 /**
  * Images for the surrounding screen, in render order, with the filename and
@@ -39,23 +55,39 @@ const ImageSequenceContext = createContext<readonly LightboxImage[]>([]);
  * shows the tapped image alone.
  */
 export function useImageSequence(): readonly LightboxImage[] {
-  return use(ImageSequenceContext);
+  return use(ImageSequenceGetterContext)();
 }
 
 export function ImageSequenceProvider({
   blocks,
   children,
 }: {
-  blocks: ReadonlyArray<ImageSequenceBlock | null | undefined>;
+  blocks: readonly (ImageSequenceBlock | null | undefined)[];
   children: ReactNode;
 }) {
-  const images = useMemo(
-    () => toLightboxImages(collectImageSequence(blocks), resolveAttachmentUrl),
-    [blocks],
-  );
+  const blocksRef = useRef(blocks);
+  const cacheRef = useRef<{
+    blocks: readonly (ImageSequenceBlock | null | undefined)[];
+    images: readonly LightboxImage[];
+  } | null>(null);
+  blocksRef.current = blocks;
+
+  const getSequence = useCallback<ImageSequenceGetter>(() => {
+    const current = blocksRef.current;
+    if (cacheRef.current && cacheRef.current.blocks === current) {
+      return cacheRef.current.images;
+    }
+    const images = toLightboxImages(
+      collectImageSequence(current),
+      resolveAttachmentUrl,
+    );
+    cacheRef.current = { blocks: current, images };
+    return images;
+  }, []);
+
   return (
-    <ImageSequenceContext.Provider value={images}>
+    <ImageSequenceGetterContext.Provider value={getSequence}>
       {children}
-    </ImageSequenceContext.Provider>
+    </ImageSequenceGetterContext.Provider>
   );
 }

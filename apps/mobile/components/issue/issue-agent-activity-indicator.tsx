@@ -24,7 +24,7 @@
  * slice referentially stable when this issue's tasks have not moved, so an
  * unrelated task changing does not re-render every row.
  */
-import { useCallback } from "react";
+import { memo, useCallback } from "react";
 import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import type { AgentTask } from "@multica/core/types";
@@ -37,6 +37,10 @@ import { AvatarStack, type StackActor } from "@/components/ui/avatar-stack";
 import { PulseDot } from "@/components/ui/pulse-dot";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import {
+  useActorDisplayContext,
+  type IssueActivitySummary,
+} from "@/data/actor-display-context";
 import { useTranslation } from "@/lib/i18n/react";
 import { cn } from "@/lib/utils";
 
@@ -51,21 +55,54 @@ interface Props {
   ringClassName?: string;
 }
 
-export function IssueAgentActivityIndicator({
-  issueId,
-  ringClassName = "bg-background",
-}: Props) {
-  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useTranslation();
+export const IssueAgentActivityIndicator = memo(
+  function IssueAgentActivityIndicator({
+    issueId,
+    ringClassName = "bg-background",
+  }: Props) {
+    const shared = useActorDisplayContext();
+    if (shared) {
+      const data = issueId ? shared.activityByIssue.get(issueId) : undefined;
+      if (!data || data.agentIds.length === 0) return null;
+      return (
+        <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />
+      );
+    }
+    return (
+      <IssueAgentActivityStandalone
+        issueId={issueId}
+        ringClassName={ringClassName}
+      />
+    );
+  },
+);
 
+function IssueAgentActivityStandalone({
+  issueId,
+  ringClassName,
+}: {
+  issueId: string;
+  ringClassName: string;
+}) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const select = useCallback(
     (snapshot: AgentTask[]) =>
       summarizeIssueActivity(selectIssueTasks(snapshot, issueId)),
     [issueId],
   );
   const { data } = useQuery({ ...agentTaskSnapshotOptions(wsId), select });
-
   if (!data || data.agentIds.length === 0) return null;
+  return <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />;
+}
+
+function IssueAgentActivityBadge({
+  data,
+  ringClassName,
+}: {
+  data: IssueActivitySummary;
+  ringClassName: string;
+}) {
+  const { t } = useTranslation();
   const isRunning = data.state === "running";
 
   return (

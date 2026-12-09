@@ -22,7 +22,7 @@
  * when expanded the resolved indicator stays at the top of the body so the
  * user keeps the "this thread is resolved" signal even while reading.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -53,7 +53,14 @@ import { useActorProfileStore } from "@/data/stores/actor-profile-store";
 import { cn } from "@/lib/utils";
 import { ReactionBar } from "./reaction-bar";
 import { RerunButton } from "./rerun-button";
-import { useCommentLongPress } from "./comment-context-menu";
+import {
+  useCommentLongPress,
+  useSharedCommentLongPress,
+} from "./comment-context-menu";
+import {
+  useTimelineShared,
+  type TimelineSharedValue,
+} from "./timeline-shared-context";
 import { retryableAgentFailureComment } from "@/lib/run-retry";
 import { canManageRole } from "@/lib/member-guards";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
@@ -63,10 +70,7 @@ import {
   useIsCommentCollapsed,
   useToggleCommentCollapsed,
 } from "@/data/stores/comment-collapse-store";
-import {
-  selectExpandedResolved,
-  useResolvedExpandStore,
-} from "@/data/stores/resolved-expand-store";
+import { useResolvedExpandStore } from "@/data/stores/resolved-expand-store";
 import { commentPreview } from "@/lib/comment-collapse";
 import { isDeletedComment } from "@/lib/comment-deletion";
 import { actorNameText, joinedActorNames } from "@/lib/actor-name-state";
@@ -108,7 +112,7 @@ interface Props {
  *  bars so they cannot disagree about what "+N" started from. */
 const MAX_NAMED_AUTHORS = 2;
 
-export function CommentCard({
+export const CommentCard = memo(function CommentCard({
   entry,
   replies = [],
   issueId,
@@ -150,16 +154,12 @@ export function CommentCard({
         : null,
     [replies, replyResolutionId],
   );
-  // Expanded state for a resolved thread. Store-backed since this round — see
-  // `data/stores/resolved-expand-store.ts` for why it moved out of `useState`
-  // (search's fold/unfold-all-comments rows must be able to drive it from
-  // outside this screen). Same per-session lifetime as before: not persisted,
-  // so a reload folds every resolved thread back to its bar.
-  const expandedResolved = useResolvedExpandStore(
-    selectExpandedResolved(issueId),
+  // Primitive boolean selector: expanding one resolved thread no longer
+  // re-renders every other CommentCard in the timeline.
+  const expanded = useResolvedExpandStore(
+    (s) => s.expandedByIssue[issueId]?.has(entry.id) ?? false,
   );
   const setResolvedExpanded = useResolvedExpandStore((s) => s.setExpanded);
-  const expanded = expandedResolved.has(entry.id);
   const setExpanded = useCallback(
     (next: boolean) => setResolvedExpanded(issueId, entry.id, next),
     [setResolvedExpanded, issueId, entry.id],
@@ -191,12 +191,13 @@ export function CommentCard({
   const isHighlighted =
     pressedEntryId === entry.id ||
     replies.some((r) => r.id === pressedEntryId);
-  // Translucent primary-tinted background while ANY body inside this card
-  // is in text-selection mode. Subtle visual cue that replaces the prior
-  // Done pill — exit is via scroll / tab switch / selecting another body.
-  const selectingId = useCommentSelectStore((s) => s.selectingId);
-  const isSelectingHere =
-    selectingId === entry.id || replies.some((r) => r.id === selectingId);
+  // Primitive boolean selector: entering text-selection on one comment no
+  // longer re-renders every other CommentCard on screen.
+  const isSelectingHere = useCommentSelectStore(
+    (s) =>
+      s.selectingId === entry.id ||
+      (s.selectingId !== null && replies.some((r) => r.id === s.selectingId)),
+  );
 
   // Inbox deep-link target inside a folded thread expands automatically —
   // otherwise tapping a notification would just reveal a bar with no content
@@ -227,12 +228,15 @@ export function CommentCard({
     setExpanded,
   ]);
 
+  const expandThread = useCallback(() => setExpanded(true), [setExpanded]);
+  const collapseThread = useCallback(() => setExpanded(false), [setExpanded]);
+
   if (rootResolved && !expanded) {
     return (
       <ResolvedThreadBar
         entry={entry}
         replies={replies}
-        onExpand={() => setExpanded(true)}
+        onExpand={expandThread}
       />
     );
   }
@@ -264,7 +268,7 @@ export function CommentCard({
           {rootResolved ? (
             <ResolvedIndicator
               entry={entry}
-              onCollapse={() => setExpanded(false)}
+              onCollapse={collapseThread}
             />
           ) : null}
           <CommentBody
@@ -286,7 +290,7 @@ export function CommentCard({
                 <View className="border-t border-border/60 pt-3">
                   <CommentsFoldBar
                     replies={foldedReplies}
-                    onExpand={() => setExpanded(true)}
+                    onExpand={expandThread}
                   />
                 </View>
               ) : null}
@@ -326,7 +330,7 @@ export function CommentCard({
       </View>
     </View>
   );
-}
+});
 
 /**
  * Compact "thread is resolved" bar — substitutes the full card when a
@@ -338,7 +342,7 @@ export function CommentCard({
  * the same `bg-surface-1` bubble so the resolved bar reads as the same
  * "row" rhythm as the full card it stands in for.
  */
-function ResolvedThreadBar({
+const ResolvedThreadBar = memo(function ResolvedThreadBar({
   entry,
   replies,
   onExpand,
@@ -347,8 +351,56 @@ function ResolvedThreadBar({
   replies: TimelineEntry[];
   onExpand: () => void;
 }) {
+  const shared = useTimelineShared();
+  if (shared) {
+    return (
+      <ResolvedThreadBarContent
+        entry={entry}
+        replies={replies}
+        onExpand={onExpand}
+        palette={shared.palette}
+        resolveActorName={shared.actorLookup.resolveActorName}
+      />
+    );
+  }
+  return (
+    <ResolvedThreadBarStandalone
+      entry={entry}
+      replies={replies}
+      onExpand={onExpand}
+    />
+  );
+});
+
+function ResolvedThreadBarStandalone(props: {
+  entry: TimelineEntry;
+  replies: TimelineEntry[];
+  onExpand: () => void;
+}) {
   const palette = useThemePalette();
   const { resolveActorName } = useActorLookup();
+  return (
+    <ResolvedThreadBarContent
+      {...props}
+      palette={palette}
+      resolveActorName={resolveActorName}
+    />
+  );
+}
+
+function ResolvedThreadBarContent({
+  entry,
+  replies,
+  onExpand,
+  palette,
+  resolveActorName,
+}: {
+  entry: TimelineEntry;
+  replies: TimelineEntry[];
+  onExpand: () => void;
+  palette: ReturnType<typeof useThemePalette>;
+  resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
+}) {
   const { t } = useTranslation();
   const mutedFg = palette.mutedForeground;
 
@@ -423,15 +475,53 @@ function ResolvedThreadBar({
  * (`packages/views/issues/components/resolved-thread-bar.tsx`), at the same
  * single-line section-row scale as `<ResolvedThreadBar>` above.
  */
-function CommentsFoldBar({
+const CommentsFoldBar = memo(function CommentsFoldBar({
   replies,
   onExpand,
 }: {
   replies: TimelineEntry[];
   onExpand: () => void;
 }) {
+  const shared = useTimelineShared();
+  if (shared) {
+    return (
+      <CommentsFoldBarContent
+        replies={replies}
+        onExpand={onExpand}
+        palette={shared.palette}
+        resolveActorName={shared.actorLookup.resolveActorName}
+      />
+    );
+  }
+  return <CommentsFoldBarStandalone replies={replies} onExpand={onExpand} />;
+});
+
+function CommentsFoldBarStandalone(props: {
+  replies: TimelineEntry[];
+  onExpand: () => void;
+}) {
   const palette = useThemePalette();
   const { resolveActorName } = useActorLookup();
+  return (
+    <CommentsFoldBarContent
+      {...props}
+      palette={palette}
+      resolveActorName={resolveActorName}
+    />
+  );
+}
+
+function CommentsFoldBarContent({
+  replies,
+  onExpand,
+  palette,
+  resolveActorName,
+}: {
+  replies: TimelineEntry[];
+  onExpand: () => void;
+  palette: ReturnType<typeof useThemePalette>;
+  resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
+}) {
   const { t } = useTranslation();
   const mutedFg = palette.mutedForeground;
 
@@ -504,17 +594,59 @@ function ResolutionBadge() {
  * <CommentBody> long-press action sheet (the row is a self-contained
  * Pressable, sits above CommentBody in the bubble's gap-3 layout).
  */
-function ResolvedIndicator({
+const ResolvedIndicator = memo(function ResolvedIndicator({
   entry,
   onCollapse,
 }: {
   entry: TimelineEntry;
   onCollapse: () => void;
 }) {
+  const shared = useTimelineShared();
+  if (shared) {
+    return (
+      <ResolvedIndicatorContent
+        entry={entry}
+        onCollapse={onCollapse}
+        palette={shared.palette}
+        resolveActorName={shared.actorLookup.resolveActorName}
+        timeAgo={shared.timeAgo}
+      />
+    );
+  }
+  return <ResolvedIndicatorStandalone entry={entry} onCollapse={onCollapse} />;
+});
+
+function ResolvedIndicatorStandalone(props: {
+  entry: TimelineEntry;
+  onCollapse: () => void;
+}) {
   const palette = useThemePalette();
-  const { t } = useTranslation();
   const { resolveActorName } = useActorLookup();
   const timeAgo = useTimeAgo();
+  return (
+    <ResolvedIndicatorContent
+      {...props}
+      palette={palette}
+      resolveActorName={resolveActorName}
+      timeAgo={timeAgo}
+    />
+  );
+}
+
+function ResolvedIndicatorContent({
+  entry,
+  onCollapse,
+  palette,
+  resolveActorName,
+  timeAgo,
+}: {
+  entry: TimelineEntry;
+  onCollapse: () => void;
+  palette: ReturnType<typeof useThemePalette>;
+  resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
+  timeAgo: ReturnType<typeof useTimeAgo>;
+}) {
+  const { t } = useTranslation();
   const mutedFg = palette.mutedForeground;
   // `resolved_by` is a workspace actor like any other, so the sentence naming
   // it is subject to the same rule as the two bars above: no directory answer
@@ -572,15 +704,7 @@ function ReplyHighlightOverlay({ active }: { active: boolean }) {
   );
 }
 
-function CommentBody({
-  entry,
-  issueId,
-  issueIdentifier,
-  onPressChange,
-  collapsed = false,
-  replyCount = 0,
-  onToggleCollapse,
-}: {
+interface CommentBodyProps {
   entry: TimelineEntry;
   issueId: string;
   issueIdentifier: string | undefined;
@@ -597,63 +721,183 @@ function CommentBody({
    *  as web, where the chevron lives on the root header and `CommentRow`
    *  never renders one (`comment-card.tsx:849`). */
   onToggleCollapse?: () => void;
-}) {
-  const palette = useThemePalette();
-  // When this comment is the active selection target, drop the long-press
-  // wrapper AND make the markdown selectable — so the next long-press
-  // routes to UIKit's native text-selection magnifier instead of our
-  // gesture handler. Selection mode is exited via the Done pill, scrolling
-  // the timeline, or unmounting the issue screen.
-  const isSelecting = useCommentSelectStore(
-    (s) => s.selectingId === entry.id,
+}
+
+const CommentBody = memo(function CommentBody(props: CommentBodyProps) {
+  const shared = useTimelineShared();
+  if (shared) {
+    return <CommentBodyShared {...props} shared={shared} />;
+  }
+  return <CommentBodyStandalone {...props} />;
+});
+
+function CommentBodyShared(
+  props: CommentBodyProps & { shared: TimelineSharedValue },
+) {
+  const { entry, issueId, issueIdentifier, shared } = props;
+  const [editing, setEditing] = useState(false);
+  const [editBase, setEditBase] = useState<EditGate>({
+    content: "",
+    revision: undefined,
+  });
+  const [draft, setDraft] = useState("");
+
+  const canOfferEdit =
+    entry.actor_type === "member" &&
+    (entry.actor_id === shared.userId || canManageRole(shared.role));
+
+  const openEditor = useCallback(() => {
+    const content = entry.content ?? "";
+    setEditBase({ content, revision: revisionForEdit(entry.revision) });
+    setDraft(content);
+    setEditing(true);
+  }, [entry.content, entry.revision]);
+
+  const longPress = useSharedCommentLongPress(
+    entry,
+    issueId,
+    issueIdentifier,
+    shared,
+    canOfferEdit && entry.content ? openEditor : undefined,
   );
+
+  return (
+    <CommentBodyView
+      {...props}
+      palette={shared.palette}
+      resolveActorName={shared.actorLookup.resolveActorName}
+      userId={shared.userId}
+      openProfile={shared.openProfile}
+      wsSlug={shared.wsSlug}
+      wsId={shared.wsId}
+      timeAgo={shared.timeAgo}
+      toggle={shared.toggleReaction}
+      attachments={shared.issueAttachments}
+      downloadSource={shared.downloadSource}
+      longPress={longPress}
+      editing={editing}
+      setEditing={setEditing}
+      editBase={editBase}
+      setEditBase={setEditBase}
+      draft={draft}
+      setDraft={setDraft}
+    />
+  );
+}
+
+function CommentBodyStandalone(props: CommentBodyProps) {
+  const { entry, issueId, issueIdentifier } = props;
+  const palette = useThemePalette();
   const { resolveActorName } = useActorLookup();
   const userId = useAuthStore((s) => s.user?.id);
   const { role } = useCurrentMemberRole();
-  // Comment authors are the highest-value "who is this?" surface on the
-  // phone: the row shows a name and nothing else. The avatar itself owns no
-  // gesture here (the bubble's long-press is on the wrapper, not the header),
-  // so it is safe to make it its own press target.
   const openProfile = useActorProfileStore((s) => s.open);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const timeAgo = useTimeAgo();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useTranslation();
   const toggle = useToggleCommentReaction(issueId);
-  // Fold state is owned by `CommentCard` (it has to hide the replies too) and
-  // passed down; this row only renders the chevron + summary the parent asked
-  // for.
-  const isFolded = collapsed;
-  const qc = useQueryClient();
-  const createComment = useCreateComment(issueId);
-  // Inline edit (iteration-127). Web opens a rich editor from the comment's
-  // "Edit" menu item when `canEditEntry` is true
-  // (packages/views/issues/components/comment-card.tsx:539); mobile's editor
-  // is text-only, so it preserves the existing attachments by omitting
-  // `attachment_ids` (api.updateComment drops the key when undefined) and
-  // the long-press entry hides for attachment-only comments.
-  const editComment = useEditComment(issueId);
-  const [editing, setEditing] = useState(false);
-  // The baseline this edit is gated on (MYS-2132): the content AND revision the
-  // server held when the editor was opened. Both are captured together because
-  // they are one fact — the reading the member edited from — and a write that
-  // quotes one without the other would be gated against a state that never
-  // existed.
-  const [editBase, setEditBase] = useState<EditGate>({ content: "", revision: undefined });
-  // The member's own text. Lifted here so a refused save can be retried against
-  // a fresh baseline WITHOUT losing it — the draft is the one thing that cannot
-  // be re-derived from the server.
-  const [draft, setDraft] = useState("");
-  // Failed-comment state for THIS entry — undefined when the entry is a
-  // normal server-backed comment OR an in-flight optimistic. Only set when
-  // the matching `useCreateComment` mutation errored and the entry was
-  // intentionally left in the cache to surface inline retry.
-  const failed = useFailedCommentsStore((s) => s.failed[entry.id]);
-  // Same query as IssueDescription — TanStack dedupes so this fires once
-  // per issue regardless of how many comments need to resolve attachments.
   const { data: attachments } = useQuery(
     issueAttachmentsOptions(wsId, issueId),
   );
+  const downloadSource = useMemo(
+    () => ({ kind: "issue" as const, name: issueIdentifier }),
+    [issueIdentifier],
+  );
+  const [editing, setEditing] = useState(false);
+  const [editBase, setEditBase] = useState<EditGate>({
+    content: "",
+    revision: undefined,
+  });
+  const [draft, setDraft] = useState("");
+  const canOfferEdit =
+    entry.actor_type === "member" &&
+    (entry.actor_id === userId || canManageRole(role));
+  const openEditorStandalone = useCallback(() => {
+    const content = entry.content ?? "";
+    setEditBase({ content, revision: revisionForEdit(entry.revision) });
+    setDraft(content);
+    setEditing(true);
+  }, [entry.content, entry.revision]);
+  const longPress = useCommentLongPress(
+    entry,
+    issueId,
+    issueIdentifier,
+    canOfferEdit && entry.content ? openEditorStandalone : undefined,
+  );
+
+  return (
+    <CommentBodyView
+      {...props}
+      palette={palette}
+      resolveActorName={resolveActorName}
+      userId={userId}
+      openProfile={openProfile}
+      wsSlug={wsSlug}
+      wsId={wsId}
+      timeAgo={timeAgo}
+      toggle={toggle}
+      attachments={attachments}
+      downloadSource={downloadSource}
+      longPress={longPress}
+      editing={editing}
+      setEditing={setEditing}
+      editBase={editBase}
+      setEditBase={setEditBase}
+      draft={draft}
+      setDraft={setDraft}
+    />
+  );
+}
+
+function CommentBodyView({
+  entry,
+  issueId,
+  onPressChange,
+  collapsed = false,
+  replyCount = 0,
+  onToggleCollapse,
+  palette,
+  resolveActorName,
+  userId,
+  openProfile,
+  wsSlug,
+  wsId,
+  timeAgo,
+  toggle,
+  attachments,
+  downloadSource,
+  longPress,
+  editing,
+  setEditing,
+  editBase,
+  setEditBase,
+  draft,
+  setDraft,
+}: CommentBodyProps & {
+  palette: ReturnType<typeof useThemePalette>;
+  resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
+  userId: string | undefined;
+  openProfile: (type: "member" | "agent", id: string) => void;
+  wsSlug: string | null;
+  wsId: string | null;
+  timeAgo: ReturnType<typeof useTimeAgo>;
+  toggle: ReturnType<typeof useToggleCommentReaction>;
+  attachments: TimelineSharedValue["issueAttachments"];
+  downloadSource: TimelineSharedValue["downloadSource"];
+  longPress: { onLongPress: () => void; isPressed: boolean };
+  editing: boolean;
+  setEditing: (next: boolean) => void;
+  editBase: EditGate;
+  setEditBase: (next: EditGate) => void;
+  draft: string;
+  setDraft: (next: string) => void;
+}) {
+  const isSelecting = useCommentSelectStore(
+    (s) => s.selectingId === entry.id,
+  );
+  const { t } = useTranslation();
+  const isFolded = collapsed;
+  const failed = useFailedCommentsStore((s) => s.failed[entry.id]);
 
   // The author's name as a decided fact, not a lookup string: an unread
   // directory must not put 「Unknown」 where a person's name goes, because this
@@ -673,7 +917,10 @@ function CommentBody({
 
   // Reactions live on TimelineEntry.reactions (mirrored from Comment).
   // Pass through to the bar; toggle finds existing match by emoji + actor.
-  const reactions: Reaction[] = (entry.reactions ?? []) as Reaction[];
+  const reactions = useMemo<Reaction[]>(
+    () => (entry.reactions ?? []) as Reaction[],
+    [entry.reactions],
+  );
 
   // A failed agent run posts a system comment naming the run that died. The
   // predicate is web's, clause for clause — see `lib/run-retry.ts`. The task id
@@ -695,151 +942,37 @@ function CommentBody({
     [reactions, userId, toggle, entry.id],
   );
 
-  const handleRetry = useCallback(() => {
-    if (!failed || !wsId) return;
-    // Remove the stale optimistic + failed marker BEFORE re-firing so the
-    // mutation's own optimistic insert lands on a clean slate instead of
-    // creating a duplicate row. The new attempt mints a fresh optimistic id.
-    discardFailedComment(qc, wsId, issueId, entry.id);
-    createComment.mutate({
-      content: failed.content,
-      parentId: failed.parentId,
-      attachmentIds: failed.attachmentIds,
-      suppressAgentIds: failed.suppressAgentIds,
-    });
-  }, [failed, qc, wsId, issueId, entry.id, createComment]);
-
-  const handleDiscard = useCallback(() => {
-    if (!wsId) return;
-    discardFailedComment(qc, wsId, issueId, entry.id);
-  }, [qc, wsId, issueId, entry.id]);
-
-  // Per-comment attachments render in two complementary places:
-  //   - inline via the markdown renderer when the content references
-  //     them with `![](url)` (typical for web/desktop comments authored
-  //     in the rich editor)
-  //   - via <CommentAttachmentList> below the body when they exist but
-  //     aren't referenced in markdown (mobile-authored comments take this
-  //     path — see inline-comment-composer.tsx for why mobile doesn't
-  //     inline-insert).
-  // Mirrors web's split: comment-card.tsx:124 `AttachmentList`.
-  //
-  // When NOT selecting: long-press fires the native ActionSheetIOS via
-  // useCommentLongPress. Markdown is non-selectable so the long-press
-  // gesture doesn't race UIKit's text selection.
-  //
-  // When selecting: long-press wrapper is gone, markdown is selectable.
-  // The next long-press fires UIKit's native text-selection magnifier
-  // + handles + Copy/Look Up callout. The outer bubble shell carries a
-  // translucent primary-tint background as the mode cue (no Done pill).
-  // Exit: scroll the timeline, leave the issue, or long-press another body.
-  //
-  // The edit entry is offered to the author, and to a workspace owner/admin
-  // editing another MEMBER's comment (G23) — the same pair the menu itself
-  // gates on (web comment-card.tsx:539). Passing a callback is what makes the
-  // menu show "Edit" at all, so this condition and the menu's `canEditEntry`
-  // must stay in step: too narrow and a moderator's edit silently disappears,
-  // too wide and the menu offers an editor the server would 403.
-  const canOfferEdit =
-    entry.actor_type === "member" &&
-    (entry.actor_id === userId || canManageRole(role));
-  // Opening the editor snapshots the baseline the write will be gated on. Taken
-  // here rather than read at save time on purpose: `entry` is live, and by the
-  // time the member taps Save the cache may already hold a newer version from a
-  // websocket or a refetch — gating on THAT would compare the write against
-  // itself and never refuse. The baseline has to be what the member actually
-  // read. Web does the same (`initialContentBase` seeded on edit start,
-  // comment-card.tsx:374).
-  const openEditor = useCallback(() => {
-    const content = entry.content ?? "";
-    setEditBase({ content, revision: revisionForEdit(entry.revision) });
-    setDraft(content);
-    setEditing(true);
-  }, [entry.content, entry.revision]);
-  const longPress = useCommentLongPress(
-    entry,
-    issueId,
-    issueIdentifier,
-    canOfferEdit && entry.content ? openEditor : undefined,
+  const onOpenProfile = useMemo(
+    () =>
+      entry.actor_id &&
+      (entry.actor_type === "member" || entry.actor_type === "agent")
+        ? () =>
+            openProfile(
+              entry.actor_type as "member" | "agent",
+              entry.actor_id,
+            )
+        : undefined,
+    [entry.actor_id, entry.actor_type, openProfile],
   );
 
-  /**
-   * Save the draft, gated on the baseline the editor opened with.
-   *
-   * A refusal (`revision_conflict`) is classified SEPARATELY from every other
-   * failure, because it is the one the member can act on: another writer saved a
-   * different version, so the question is which of the two to keep. Every other
-   * failure just keeps the editor open with the draft intact — `useEditComment`
-   * carries the generic sentence through the write-failure channel and rolls its
-   * optimistic patch back, so this branch must not alert a second time.
-   *
-   * `gate` defaults to the baseline captured on open. The retry passes a
-   * DIFFERENT one: what the server reported it holds now. Re-sending the
-   * original would be refused again, and "keep my version" means exactly the
-   * write that succeeds against the current one. Web re-bases the same way
-   * (`initialContentBase`, comment-card.tsx:411) and its `keep_local` re-runs
-   * the save.
-   */
-  const saveEdit = useCallback(
-    async (next: string, gate: EditGate = editBase) => {
-      try {
-        await editComment.mutateAsync({
-          commentId: entry.id,
-          content: next,
-          contentBase: gate.content,
-          expectedRevision: gate.revision,
-        });
-        setEditing(false);
-      } catch (err) {
-        if (!isRevisionConflictError(err)) return;
-        // The retry baseline, and the one value a retry must not guess at.
-        //
-        // `entry` is NOT it: it is captured from the render that started the
-        // save, so when the rejection arrives it still describes the pre-write
-        // state, and re-gating on it sends the same doomed value a second time.
-        // The aggregate 409 body names `actual_revision` for exactly this, and
-        // that alone is a complete compare-and-swap on the server — no content
-        // baseline to go stale, nothing to refetch before the retry is correct.
-        //
-        // The FIELD-baseline shape carries no revisions (the server compares
-        // `content_base` and reports only that it moved). There is nothing to
-        // re-base on there, so the retry sends NO gate at all: a plain
-        // last-write-wins edit, which is precisely what "keep my version"
-        // asserts. Falling back to the original gate instead would resend the
-        // baseline the server just rejected and refuse forever.
-        const conflict = parseRevisionConflict(err);
-        const retryGate: EditGate =
-          conflict?.actualRevision !== undefined
-            ? { revision: conflict.actualRevision }
-            : {};
-        Alert.alert(t("comment.updateFailed"), t(REVISION_CONFLICT_KEY), [
-          { text: t("common.cancel"), style: "cancel" },
-          {
-            text: t("revision.useServer"),
-            onPress: () => {
-              // Local-only: the server already stores its version, so dropping
-              // the draft writes nothing. Closing is the whole action — the
-              // timeline holds the server's content, and reopening re-seeds
-              // from it.
-              setEditing(false);
-            },
-          },
-          {
-            text: t("revision.keepLocal"),
-            style: "destructive",
-            onPress: () => {
-              // Write again against the baseline above, keeping the member's
-              // text. Web re-bases the same way (`initialContentBase`,
-              // comment-card.tsx:411) and its `keep_local` re-runs the save.
-              setEditBase(retryGate);
-              void saveEdit(draft, retryGate);
-            },
-          },
-        ]);
-      }
-    },
-    [editComment, entry.id, draft, editBase, t],
+  const onOpenFullPicker = useMemo(
+    () =>
+      wsSlug
+        ? () =>
+            router.push({
+              pathname:
+                "/[workspace]/issue/[id]/comment/[commentId]/emoji-picker",
+              params: {
+                workspace: wsSlug,
+                id: issueId,
+                commentId: entry.id,
+              },
+            })
+        : undefined,
+    [wsSlug, issueId, entry.id],
   );
+
+  const onCancelEdit = useCallback(() => setEditing(false), [setEditing]);
 
   useEffect(() => {
     if (isSelecting) return;
@@ -903,12 +1036,7 @@ function CommentBody({
           id={entry.actor_id}
           size={24}
           showPresence
-          onPressProfile={
-            entry.actor_id &&
-            (entry.actor_type === "member" || entry.actor_type === "agent")
-              ? () => openProfile(entry.actor_type as "member" | "agent", entry.actor_id)
-              : undefined
-          }
+          onPressProfile={onOpenProfile}
         />
         {/* The author's name — or, while the directory has not answered, a
          *  load mark in the same slot. The timestamp to its right is derived
@@ -964,30 +1092,33 @@ function CommentBody({
         <>
           {editing ? (
             <CommentEditBox
-              value={draft}
+              issueId={issueId}
+              commentId={entry.id}
+              draft={draft}
               onChangeText={setDraft}
-              baseline={editBase.content ?? ""}
-              saving={editComment.isPending}
-              onCancel={() => setEditing(false)}
-              onSave={saveEdit}
+              editBase={editBase}
+              setEditBase={setEditBase}
+              onClose={onCancelEdit}
             />
           ) : entry.content ? (
             <Markdown
               content={entry.content}
               attachments={attachments}
               selectable={isSelecting}
+              downloadSource={downloadSource}
             />
           ) : null}
           <CommentAttachmentList
             attachments={entry.attachments}
             content={entry.content}
-            source={{ kind: "issue", name: issueIdentifier }}
+            source={downloadSource}
           />
           {failed ? (
             <FailedActions
-              error={failed.error}
-              onRetry={handleRetry}
-              onDiscard={handleDiscard}
+              issueId={issueId}
+              wsId={wsId}
+              commentId={entry.id}
+              failed={failed}
             />
           ) : (
             <>
@@ -1009,20 +1140,7 @@ function CommentBody({
                 reactions={reactions}
                 currentUserId={userId}
                 onToggle={onToggleReaction}
-                onOpenFullPicker={
-                  wsSlug
-                    ? () =>
-                        router.push({
-                          pathname:
-                            "/[workspace]/issue/[id]/comment/[commentId]/emoji-picker",
-                          params: {
-                            workspace: wsSlug,
-                            id: issueId,
-                            commentId: entry.id,
-                          },
-                        })
-                    : undefined
-                }
+                onOpenFullPicker={onOpenFullPicker}
               />
             </>
           )}
@@ -1059,28 +1177,74 @@ function CommentBody({
  * itself as the owner, since mobile has exactly one editor per comment.
  */
 function CommentEditBox({
-  value,
+  issueId,
+  commentId,
+  draft,
   onChangeText,
-  baseline,
-  saving,
-  onCancel,
-  onSave,
+  editBase,
+  setEditBase,
+  onClose,
 }: {
-  value: string;
+  issueId: string;
+  commentId: string;
+  draft: string;
   onChangeText: (next: string) => void;
-  baseline: string;
-  saving: boolean;
-  onCancel: () => void;
-  onSave: (content: string) => void;
+  editBase: EditGate;
+  setEditBase: (next: EditGate) => void;
+  onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const trimmed = value.trim();
+  // Mounted ONLY while editing — keeps `useEditComment` mutation observer off
+  // every non-editing comment row during scrolling.
+  const editComment = useEditComment(issueId);
+  const saving = editComment.isPending;
+  const baseline = editBase.content ?? "";
+  const trimmed = draft.trim();
   const unchanged = trimmed === baseline.trim();
+
+  const saveEdit = useCallback(
+    async (next: string, gate: EditGate = editBase) => {
+      try {
+        await editComment.mutateAsync({
+          commentId,
+          content: next,
+          contentBase: gate.content,
+          expectedRevision: gate.revision,
+        });
+        onClose();
+      } catch (err) {
+        if (!isRevisionConflictError(err)) return;
+        const conflict = parseRevisionConflict(err);
+        const retryGate: EditGate =
+          conflict?.actualRevision !== undefined
+            ? { revision: conflict.actualRevision }
+            : {};
+        Alert.alert(t("comment.updateFailed"), t(REVISION_CONFLICT_KEY), [
+          { text: t("common.cancel"), style: "cancel" },
+          {
+            text: t("revision.useServer"),
+            onPress: () => {
+              onClose();
+            },
+          },
+          {
+            text: t("revision.keepLocal"),
+            style: "destructive",
+            onPress: () => {
+              setEditBase(retryGate);
+              void saveEdit(draft, retryGate);
+            },
+          },
+        ]);
+      }
+    },
+    [editComment, commentId, draft, editBase, setEditBase, onClose, t],
+  );
 
   return (
     <View className="gap-2">
       <AutosizeTextArea
-        value={value}
+        value={draft}
         onChangeText={onChangeText}
         autoFocus
         editable={!saving}
@@ -1090,13 +1254,13 @@ function CommentEditBox({
         accessibilityLabel={t("comment.editComment")}
       />
       <View className="flex-row justify-end gap-2">
-        <Button variant="ghost" size="sm" disabled={saving} onPress={onCancel}>
+        <Button variant="ghost" size="sm" disabled={saving} onPress={onClose}>
           <Text>{t("common.cancel")}</Text>
         </Button>
         <Button
           size="sm"
           disabled={saving || unchanged || trimmed.length === 0}
-          onPress={() => onSave(trimmed)}
+          onPress={() => void saveEdit(trimmed)}
         >
           <Text>{saving ? t("comment.saving") : t("common.save")}</Text>
         </Button>
@@ -1113,17 +1277,40 @@ function CommentEditBox({
  * they typed if they come back later.
  */
 function FailedActions({
-  error,
-  onRetry,
-  onDiscard,
+  issueId,
+  wsId,
+  commentId,
+  failed,
 }: {
-  error: string;
-  onRetry: () => void;
-  onDiscard: () => void;
+  issueId: string;
+  wsId: string | null;
+  commentId: string;
+  failed: NonNullable<ReturnType<typeof useFailedCommentsStore.getState>["failed"][string]>;
 }) {
   const palette = useThemePalette();
   const { t } = useTranslation();
+  // Mounted ONLY for failed optimistic comments — keeps `useCreateComment`
+  // mutation observer off every normal comment row during scrolling.
+  const qc = useQueryClient();
+  const createComment = useCreateComment(issueId);
   const destructive = palette.destructive;
+
+  const onRetry = useCallback(() => {
+    if (!wsId) return;
+    discardFailedComment(qc, wsId, issueId, commentId);
+    createComment.mutate({
+      content: failed.content,
+      parentId: failed.parentId,
+      attachmentIds: failed.attachmentIds,
+      suppressAgentIds: failed.suppressAgentIds,
+    });
+  }, [failed, qc, wsId, issueId, commentId, createComment]);
+
+  const onDiscard = useCallback(() => {
+    if (!wsId) return;
+    discardFailedComment(qc, wsId, issueId, commentId);
+  }, [qc, wsId, issueId, commentId]);
+
   return (
     <View className="flex-row items-center gap-2 mt-0.5">
       <Ionicons name="alert-circle" size={14} color={destructive} />
@@ -1131,7 +1318,7 @@ function FailedActions({
         className="flex-1 text-caption text-destructive"
         numberOfLines={1}
       >
-        {error || t("comment.couldntSend")}
+        {failed.error || t("comment.couldntSend")}
       </Text>
       <Pressable
         onPress={onRetry}

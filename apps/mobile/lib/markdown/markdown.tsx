@@ -36,7 +36,7 @@
  * a custom renderer — mobile doesn't lose anything that exists by
  * default elsewhere.
  */
-import { useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { Alert, Linking, View } from "react-native";
 import type { LayoutChangeEvent } from "react-native";
 import { router } from "expo-router";
@@ -56,7 +56,8 @@ import {
 import { preprocessMobileMarkdown, stripHtml } from "./preprocess";
 import { useResolvedIssueIdentifiers } from "@/lib/use-issue-identifier-mentions";
 import { useMarkdownStyle } from "./markdown-style";
-import { splitMarkdown } from "./split-markdown";
+import { splitMarkdown, type MarkdownSegment } from "./split-markdown";
+import { LruCache } from "@/lib/lru-cache";
 import { richFenceKind } from "@/lib/rich-content/blocks";
 import { MermaidBlock } from "@/components/rich-content/mermaid-block";
 import { HtmlBlockPreview } from "@/components/rich-content/html-block";
@@ -151,7 +152,24 @@ export interface MarkdownSegmentLayout {
   height: number;
 }
 
-export function Markdown({
+// Bounded cache for the full read-only pipeline (preprocess + splitMarkdown +
+// stripHtml on prose segments) so FlashList cell recycles and issue switches
+// reuse parsed segments in O(1) without re-running regexes or marked.lexer.
+const RENDER_SEGMENTS_CACHE = new LruCache<string, readonly MarkdownSegment[]>(512);
+const RENDER_SEGMENTS_MAX_LEN = 65_536;
+
+function resolvedIdsCacheTag(
+  resolved: ReturnType<typeof useResolvedIssueIdentifiers>,
+): string {
+  if (resolved.size === 0) return "";
+  let tag = "";
+  for (const [k, v] of resolved) {
+    tag += `${k}=${v};`;
+  }
+  return tag;
+}
+
+export const Markdown = memo(function Markdown({
   content,
   attachments,
   selectable = true,
@@ -172,34 +190,40 @@ export function Markdown({
   // cached for 5 minutes, so a body that cites the same round repeatedly costs
   // one request. See the hook for the measured volume.
   const resolvedIdentifiers = useResolvedIssueIdentifiers(content);
-  const baseStyle = useMarkdownStyle();
-  const markdownStyle = useMemo(
-    () =>
-      compact
-        ? {
-            ...baseStyle,
-            paragraph: {
-              ...baseStyle.paragraph,
-              marginBottom: 0,
-              lineHeight: 20,
-            },
-          }
-        : baseStyle,
-    [baseStyle, compact],
-  );
+  const markdownStyle = useMarkdownStyle(compact);
 
   const segments = useMemo(() => {
+    const appOrigin = getWebBaseUrl() || getDisplayBaseUrl();
+    const canCache = content.length <= RENDER_SEGMENTS_MAX_LEN;
+    const cacheKey = canCache
+      ? `${wsSlug ?? ""}\0${appOrigin ?? ""}\0${resolvedIdsCacheTag(resolvedIdentifiers)}\0${content}`
+      : "";
+    if (canCache) {
+      const hit = RENDER_SEGMENTS_CACHE.get(cacheKey);
+      if (hit !== undefined) return hit;
+    }
+
     // `appOrigin` turns a bare link to an issue/project on THIS deployment into
     // the mention transport, so it navigates in-app instead of opening a
     // browser tab that has no session. The origin is read here rather than
     // inside the preprocessor because it is runtime config (a self-hosted
     // server can be switched mid-session) — the memo re-runs when it changes.
     const processed = preprocessMobileMarkdown(content, {
-      appOrigin: getWebBaseUrl() || getDisplayBaseUrl(),
+      appOrigin,
       currentSlug: wsSlug,
       resolvedIdentifiers,
     });
-    return splitMarkdown(processed);
+    const rawSegments = splitMarkdown(processed);
+    // Strip inline HTML once per cached segment list rather than on every render.
+    const stripped: MarkdownSegment[] = rawSegments.map((seg) =>
+      seg.type === "prose"
+        ? { type: "prose", content: stripHtml(seg.content) }
+        : seg,
+    );
+    if (canCache) {
+      RENDER_SEGMENTS_CACHE.set(cacheKey, stripped);
+    }
+    return stripped;
   }, [content, wsSlug, resolvedIdentifiers]);
 
   const onLinkPress = useCallback(
@@ -333,7 +357,7 @@ export function Markdown({
               <EnrichedMarkdownText
                 key={i}
                 flavor="github"
-                markdown={stripHtml(seg.content)}
+                markdown={seg.content}
                 markdownStyle={markdownStyle}
                 onLinkPress={onLinkPress}
                 selectable={selectable}
@@ -383,4 +407,4 @@ export function Markdown({
       })}
     </View>
   );
-}
+});

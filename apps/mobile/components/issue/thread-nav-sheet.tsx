@@ -79,7 +79,15 @@ interface Props {
   onJump: (threadId: string) => void;
 }
 
-export function ThreadNavSheet({
+export function ThreadNavSheet(props: Props) {
+  // Never pay thread extraction, sorting, or 160+ row element allocation while
+  // the sheet is closed. Mounting only when visible also starts each open with
+  // clean query/filter state.
+  if (!props.visible) return null;
+  return <ThreadNavSheetContent {...props} />;
+}
+
+function ThreadNavSheetContent({
   visible,
   onClose,
   entries,

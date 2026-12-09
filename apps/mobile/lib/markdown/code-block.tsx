@@ -26,7 +26,7 @@
  * check mark for 2s — iOS does not surface a system notice on clipboard
  * write, so we own the feedback.
  */
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Pressable,
   ScrollView,
@@ -46,6 +46,7 @@ import {
   CODE_BLOCK_TEXT_CLASS,
 } from "./tokens";
 import {
+  getCachedHighlight,
   highlight,
   resolveLang,
   SHIKI_THEME_DARK,
@@ -67,25 +68,36 @@ interface Props {
   selectable?: boolean;
 }
 
-export function CodeBlock({ code, lang, selectable = true }: Props) {
+export const CodeBlock = memo(function CodeBlock({
+  code,
+  lang,
+  selectable = true,
+}: Props) {
   const { isDarkColorScheme } = useColorScheme();
   const theme = isDarkColorScheme ? SHIKI_THEME_DARK : SHIKI_THEME_LIGHT;
   const resolvedLang = resolveLang(lang);
-  const [lines, setLines] = useState<HighlightedLine[] | null>(null);
+  const cachedLines = getCachedHighlight(code, resolvedLang, theme);
+  const [asyncResult, setAsyncResult] = useState<{
+    key: string;
+    lines: HighlightedLine[];
+  } | null>(null);
+  const requestKey = resolvedLang ? `${theme}\0${resolvedLang}\0${code}` : "";
+  const lines =
+    cachedLines ??
+    (asyncResult && asyncResult.key === requestKey ? asyncResult.lines : null);
 
   useEffect(() => {
-    if (!resolvedLang) {
-      setLines(null);
-      return;
-    }
+    if (!resolvedLang || cachedLines) return;
     let cancelled = false;
     void highlight(code, resolvedLang, theme).then((result) => {
-      if (!cancelled) setLines(result);
+      if (!cancelled && result) {
+        setAsyncResult({ key: requestKey, lines: result });
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [code, resolvedLang, theme]);
+  }, [code, resolvedLang, theme, cachedLines, requestKey]);
 
   return (
     <View className={CODE_BLOCK_CONTAINER_CLASS}>
@@ -108,7 +120,7 @@ export function CodeBlock({ code, lang, selectable = true }: Props) {
       </ScrollView>
     </View>
   );
-}
+});
 
 function PlainCode({
   code,
