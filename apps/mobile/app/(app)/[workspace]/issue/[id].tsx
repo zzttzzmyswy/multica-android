@@ -21,7 +21,7 @@ import {
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
-import type { Issue } from "@multica/core/types";
+import type { Attachment, Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -56,7 +56,11 @@ import { useIssueRealtime } from "@/data/realtime/use-issue-realtime";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { githubKeys } from "@/data/queries/github";
 import { getInboxArchiveMode } from "@/lib/inbox-display";
-import { getWebBaseUrl } from "@/data/server-config";
+import { getDisplayBaseUrl, getWebBaseUrl } from "@/data/server-config";
+import {
+  readIssueSnapshotSync,
+  scheduleWriteIssueSnapshot,
+} from "@/data/disk-cache";
 import { pickLatestWorkDir } from "@/lib/workdir-path";
 import { useCreateSubIssue } from "@/lib/use-create-sub-issue";
 import { api } from "@/data/api";
@@ -168,8 +172,43 @@ export default function IssueDetail() {
   const [findQuery, setFindQuery] = useState("");
   const [activeMatch, setActiveMatch] = useState(-1);
 
-  const detail = useQuery(issueDetailOptions(wsId, id));
-  const timeline = useQuery(issueTimelineOptions(wsId, id));
+  // Synchronous SWR disk hydration: when cold-opening a previously viewed
+  // issue (e.g. MYS-2293 with 1,597 timeline entries), seed TanStack Query
+  // with `initialDataUpdatedAt: 0` so the full issue paints immediately while
+  // a background network revalidation refreshes any new server updates.
+  const diskSnapshot = useMemo(() => {
+    if (!wsId || !id) return null;
+    const hasMemoryDetail =
+      qc.getQueryData(issueKeys.detail(wsId, id)) !== undefined;
+    const hasMemoryTimeline =
+      qc.getQueryData(issueKeys.timeline(wsId, id)) !== undefined;
+    if (hasMemoryDetail && hasMemoryTimeline) return null;
+    return readIssueSnapshotSync(getDisplayBaseUrl(), wsId, id);
+  }, [qc, wsId, id]);
+
+  useEffect(() => {
+    if (!wsId || !id || !diskSnapshot?.attachments) return;
+    if (qc.getQueryData(issueKeys.attachments(wsId, id)) === undefined) {
+      qc.setQueryData(
+        issueKeys.attachments(wsId, id),
+        diskSnapshot.attachments,
+        { updatedAt: 0 },
+      );
+    }
+  }, [qc, wsId, id, diskSnapshot]);
+
+  const detail = useQuery({
+    ...issueDetailOptions(wsId, id),
+    ...(diskSnapshot?.issue
+      ? { initialData: diskSnapshot.issue, initialDataUpdatedAt: 0 }
+      : {}),
+  });
+  const timeline = useQuery({
+    ...issueTimelineOptions(wsId, id),
+    ...(diskSnapshot?.timeline
+      ? { initialData: diskSnapshot.timeline, initialDataUpdatedAt: 0 }
+      : {}),
+  });
   // Thread navigator's read state. `timeline.data === []` cannot tell "still
   // loading" from "this issue has no comments", and picking "no threads" from
   // a pending read would assert an absence that was never observed.
@@ -178,7 +217,73 @@ export default function IssueDetail() {
     isPending: timeline.isPending,
     isError: timeline.isError,
   });
-  const children = useQuery(issueChildrenOptions(wsId, id));
+  const children = useQuery({
+    ...issueChildrenOptions(wsId, id),
+    ...(diskSnapshot?.children
+      ? { initialData: diskSnapshot.children, initialDataUpdatedAt: 0 }
+      : {}),
+  });
+
+  // Seed identifier lookup cache with the current issue + its direct children
+  // so comments referencing this issue or its sub-issues resolve synchronously
+  // in `<Markdown>` with zero network roundtrips and zero post-mount re-layout.
+  useEffect(() => {
+    if (!wsId) return;
+    if (detail.data?.identifier) {
+      const key = issueKeys.identifier(wsId, detail.data.identifier);
+      if (qc.getQueryData(key) === undefined) {
+        qc.setQueryData(key, detail.data);
+      }
+    }
+    if (children.data) {
+      for (const child of children.data) {
+        if (!child.identifier) continue;
+        const key = issueKeys.identifier(wsId, child.identifier);
+        if (qc.getQueryData(key) === undefined) {
+          qc.setQueryData(key, child);
+        }
+      }
+    }
+  }, [wsId, detail.data, children.data, qc]);
+
+  // Debounced background persistence once fresh server data lands so cold
+  // starts hit the disk SWR snapshot without ever blocking render or scroll.
+  useEffect(() => {
+    if (!wsId || !id || !detail.data) return;
+    const hasFresh =
+      detail.dataUpdatedAt > 0 ||
+      timeline.dataUpdatedAt > 0 ||
+      children.dataUpdatedAt > 0;
+    if (!hasFresh) return;
+    const baseUrl = getDisplayBaseUrl();
+    if (!baseUrl) return;
+    const attachments = qc.getQueryData<Attachment[]>(
+      issueKeys.attachments(wsId, id),
+    );
+    const stamp = `${detail.dataUpdatedAt}:${timeline.dataUpdatedAt}:${children.dataUpdatedAt}:${attachments?.length ?? 0}`;
+    scheduleWriteIssueSnapshot(
+      baseUrl,
+      wsId,
+      id,
+      {
+        issue: detail.data,
+        timeline: timeline.data,
+        children: children.data,
+        attachments,
+      },
+      stamp,
+    );
+  }, [
+    wsId,
+    id,
+    qc,
+    detail.data,
+    detail.dataUpdatedAt,
+    timeline.data,
+    timeline.dataUpdatedAt,
+    children.data,
+    children.dataUpdatedAt,
+  ]);
 
   // In-page find, derived from the issue read. The searchable set is rebuilt
   // only when the issue record or the timeline changes — a keystroke re-runs
@@ -430,13 +535,19 @@ export default function IssueDetail() {
     };
   }, []);
 
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const onRefresh = useCallback(async () => {
-    await Promise.all([
-      detail.refetch(),
-      qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, id) }),
-      qc.invalidateQueries({ queryKey: issueKeys.children(wsId, id) }),
-      qc.invalidateQueries({ queryKey: githubKeys.pullRequests(id) }),
-    ]);
+    setManualRefreshing(true);
+    try {
+      await Promise.all([
+        detail.refetch(),
+        qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, id) }),
+        qc.invalidateQueries({ queryKey: issueKeys.children(wsId, id) }),
+        qc.invalidateQueries({ queryKey: githubKeys.pullRequests(id) }),
+      ]);
+    } finally {
+      setManualRefreshing(false);
+    }
   }, [detail, qc, wsId, id]);
 
   const issue = detail.data;
@@ -816,7 +927,7 @@ export default function IssueDetail() {
             issue={issue}
             entries={timeline.data}
             timelineLoading={timeline.isLoading}
-            refreshing={detail.isRefetching || timeline.isRefetching}
+            refreshing={manualRefreshing}
             onRefresh={onRefresh}
             highlightCommentId={highlight}
             highlightNonce={h}

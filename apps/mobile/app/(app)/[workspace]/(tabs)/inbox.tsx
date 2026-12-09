@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
-  FlatList,
   Pressable,
+  RefreshControl,
   View,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useIsFocused } from "@react-navigation/native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { InboxItem, SnoozedInboxIssue } from "@multica/core/types";
@@ -78,6 +80,12 @@ import {
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { cn } from "@/lib/utils";
 
+function extractInboxItemKey(item: InboxItem): string {
+  return item.id;
+}
+
+const INBOX_CONTENT_STYLE = { paddingBottom: 24 } as const;
+
 // Both inbox lists (main + archived) share one row-separator shape: a hairline
 // under each row aligned to the avatar gutter (avatar starts at px-4 → 36pt →
 // 16pt indent). Module-level so FlatList never allocates a new component type
@@ -92,9 +100,11 @@ export default function Inbox() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t, locale } = useTranslation();
-  const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery(
-    inboxListOptions(wsId),
-  );
+  const isFocused = useIsFocused();
+  const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery({
+    ...inboxListOptions(wsId),
+    enabled: !!wsId && isFocused,
+  });
   // Dedup + drop archived to match web/desktop. See CLAUDE.md
   // "Behavioral parity" → inbox dedup incident.
   const data = useMemo(
@@ -183,7 +193,10 @@ export default function Inbox() {
   // later regain those rows whether or not the user ever opens the tab, and
   // `useInboxSnoozeWake` refreshes both lists when the earliest snooze runs
   // out. Nothing on the server announces that, so the client has to watch.
-  const { data: snoozedRows } = useQuery(snoozedInboxOptions(wsId));
+  const { data: snoozedRows } = useQuery({
+    ...snoozedInboxOptions(wsId),
+    enabled: !!wsId && isFocused,
+  });
   useInboxSnoozeWake(wsId);
 
   // The idle dimension is ON but the snapshot has not answered yet. This is
@@ -258,7 +271,7 @@ export default function Inbox() {
     isPending: facetsPending,
   } = useQuery({
     ...archivedInboxFacetsOptions(wsId, EMPTY_FILTERS),
-    enabled: !!wsId,
+    enabled: !!wsId && isFocused,
   });
 
   // Fallback for a server with no facets endpoint: the capped legacy list,
@@ -409,7 +422,7 @@ export default function Inbox() {
     setView("inbox");
   }, [view, archivedLoading, archivedError, emptyReason]);
 
-  const onPressItem = (item: InboxItem) => {
+  const onPressItem = useCallback((item: InboxItem) => {
     if (!item.read && view === "inbox") {
       // Optimistic read flip lives in useMarkInboxRead.onMutate — fires
       // setQueryData synchronously before the cancelQueries await, so the
@@ -451,7 +464,7 @@ export default function Inbox() {
         },
       });
     }
-  };
+  }, [view, markRead, wsSlug]);
 
   // Long-press row menu — mirrors web's row context menu
   // (packages/views/inbox/components/inbox-item-actions.tsx):
@@ -465,7 +478,7 @@ export default function Inbox() {
   // definition not archived and not in the main list, so there is nothing to
   // snooze from the archive, and a row inside the Snoozed view is already
   // snoozed — its menu offers the two ways back instead (see `onSnooze`).
-  const onLongPressItem = (item: InboxItem) => {
+  const onLongPressItem = useCallback((item: InboxItem) => {
     if (view === "archived") {
       ActionSheet.showActionSheetWithOptions(
         {
@@ -518,7 +531,7 @@ export default function Inbox() {
         }
       },
     );
-  };
+  }, [view, t, unarchive, markUnread, markRead, locale, snooze, archive]);
 
   // A row in the Snoozed view: tapping opens the issue, long-pressing offers
   // the two ways back (MUL-9333). Both act on `item_id` — the issue's newest
@@ -627,6 +640,53 @@ export default function Inbox() {
         />
       </Pressable>
     ) : null;
+
+  const onArchiveItem = useCallback(
+    (item: InboxItem) => archive.mutate(item.id),
+    [archive],
+  );
+  const onUnarchiveItem = useCallback(
+    (item: InboxItem) => unarchive.mutate(item.id),
+    [unarchive],
+  );
+  const renderArchivedItem = useCallback(
+    ({ item }: { item: InboxItem }) => (
+      <SwipeableInboxRow
+        item={item}
+        action="restore"
+        archived
+        onPressItem={onPressItem}
+        onActionItem={onUnarchiveItem}
+        onLongPressItem={onLongPressItem}
+      />
+    ),
+    [onPressItem, onUnarchiveItem, onLongPressItem],
+  );
+  const renderMainItem = useCallback(
+    ({ item }: { item: InboxItem }) => (
+      <SwipeableInboxRow
+        item={item}
+        action="archive"
+        onPressItem={onPressItem}
+        onActionItem={onArchiveItem}
+        onLongPressItem={onLongPressItem}
+      />
+    ),
+    [onPressItem, onArchiveItem, onLongPressItem],
+  );
+  const archivedRefreshControl = useMemo(
+    () => (
+      <RefreshControl
+        refreshing={isRefetchingArchived}
+        onRefresh={refetchArchived}
+      />
+    ),
+    [isRefetchingArchived, refetchArchived],
+  );
+  const mainRefreshControl = useMemo(
+    () => <RefreshControl refreshing={isRefetching} onRefresh={refetch} />,
+    [isRefetching, refetch],
+  );
 
   // Snoozed sub-view: back row, then the entries soonest-back first. Same
   // shape as the archived sub-view.
@@ -791,25 +851,14 @@ export default function Inbox() {
             </Button>
           </EmptyState>
         ) : (
-          <FlatList
+          <FlashList
             data={archivedData}
-            keyExtractor={(item) => item.id}
+            keyExtractor={extractInboxItemKey}
             ItemSeparatorComponent={InboxSeparator}
-            initialNumToRender={12}
-            windowSize={9}
-            maxToRenderPerBatch={10}
-            updateCellsBatchingPeriod={40}
-            contentContainerClassName="pb-6"
-            renderItem={({ item }) => (
-              <SwipeableInboxRow
-                item={item}
-                action="restore"
-                archived
-                onPress={() => onPressItem(item)}
-                onAction={() => unarchive.mutate(item.id)}
-                onLongPress={() => onLongPressItem(item)}
-              />
-            )}
+            drawDistance={450}
+            maxItemsInRecyclePool={16}
+            contentContainerStyle={INBOX_CONTENT_STYLE}
+            renderItem={renderArchivedItem}
             // Touch-to-load-more is the footer's press target; `onEndReached`
             // also fires when the user scrolls to the bottom, which is what
             // makes the list feel continuous. Both go through one guard so a
@@ -826,8 +875,7 @@ export default function Inbox() {
                 onRetry={loadNextArchivedPage}
               />
             }
-            refreshing={isRefetchingArchived}
-            onRefresh={refetchArchived}
+            refreshControl={archivedRefreshControl}
           />
         )}
       </View>
@@ -1010,27 +1058,16 @@ export default function Inbox() {
           {archivedEntry}
         </View>
       ) : (
-        <FlatList
+        <FlashList
           data={visibleData}
-          keyExtractor={(item) => item.id}
+          keyExtractor={extractInboxItemKey}
           ItemSeparatorComponent={InboxSeparator}
-          initialNumToRender={12}
-          windowSize={9}
-          maxToRenderPerBatch={10}
-          updateCellsBatchingPeriod={40}
-          contentContainerClassName="pb-6"
+          drawDistance={450}
+          maxItemsInRecyclePool={16}
+          contentContainerStyle={INBOX_CONTENT_STYLE}
           ListFooterComponent={archivedEntry}
-          renderItem={({ item }) => (
-            <SwipeableInboxRow
-              item={item}
-              action="archive"
-              onPress={() => onPressItem(item)}
-              onAction={() => archive.mutate(item.id)}
-              onLongPress={() => onLongPressItem(item)}
-            />
-          )}
-          refreshing={isRefetching}
-          onRefresh={refetch}
+          renderItem={renderMainItem}
+          refreshControl={mainRefreshControl}
         />
       )}
       <InboxSnoozeTimeSheet

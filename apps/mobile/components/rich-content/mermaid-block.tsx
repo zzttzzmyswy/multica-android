@@ -8,7 +8,7 @@
  * height so the feed doesn't jump). A render failure swaps to the error
  * card + the raw source as a code block, so content is never lost.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import * as Clipboard from "expo-clipboard";
@@ -31,7 +31,10 @@ interface Props {
   selectable?: boolean;
 }
 
-export function MermaidBlock({ source, selectable = true }: Props) {
+export const MermaidBlock = memo(function MermaidBlock({
+  source,
+  selectable = true,
+}: Props) {
   const { isDarkColorScheme } = useColorScheme();
   const { t } = useTranslation();
   const [height, setHeight] = useState(MERMAID_SKELETON_HEIGHT_PX);
@@ -141,7 +144,7 @@ export function MermaidBlock({ source, selectable = true }: Props) {
       />
     </>
   );
-}
+});
 
 function HeaderButton({
   label,

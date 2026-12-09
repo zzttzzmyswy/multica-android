@@ -244,8 +244,34 @@ def measure_cold_open(serial: str, rounds: int) -> list:
     return results
 
 
+def get_scrollview_swipe_bounds(serial: str) -> tuple[int, int, int]:
+    """Read the actual on-screen ScrollView bounds so swipes stay strictly inside
+    the scrollable region across any screen height / wm override size."""
+    adb(serial, "shell", "uiautomator", "dump", "/sdcard/ui-sv.xml", timeout=15)
+    xml = adb(serial, "shell", "cat", "/sdcard/ui-sv.xml", timeout=10)
+    m = re.search(
+        r'class="android\.widget\.ScrollView"[^>]*scrollable="true"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+        xml,
+    )
+    if not m:
+        return (540, 450, 1450)
+    x1, y1, x2, y2 = map(int, m.groups())
+    cx = (x1 + x2) // 2
+    pad = max(120, int((y2 - y1) * 0.14))
+    top_y = y1 + pad
+    bot_y = y2 - pad
+    return (cx, top_y, bot_y)
+
+
+def dump_visible_texts(serial: str) -> list[str]:
+    adb(serial, "shell", "uiautomator", "dump", "/sdcard/ui-check.xml", timeout=15)
+    xml = adb(serial, "shell", "cat", "/sdcard/ui-check.xml", timeout=10)
+    return [t for t in re.findall(r'text="([^"]+)"', xml) if len(t) > 2][:20]
+
+
 def measure_scroll(serial: str, rounds: int) -> list:
     results = []
+    swipe_bounds = None
     for r in range(rounds):
         # Clean process per round so each round starts identically on top of MYS-2293
         adb(serial, "shell", "am", "force-stop", PKG)
@@ -268,22 +294,28 @@ def measure_scroll(serial: str, rounds: int) -> list:
         assert is_app_focused(serial), "App lost focus before scroll!"
         if r == 0:
             assert is_issue_on_screen(serial), "MYS-2293 NOT visible before scroll (logged out?)!"
+            swipe_bounds = get_scrollview_swipe_bounds(serial)
+            texts_before = dump_visible_texts(serial)
+        cx, top_y, bot_y = swipe_bounds
         mem_before = get_meminfo_mb(serial)
 
         adb(serial, "shell", "dumpsys", "gfxinfo", PKG, "reset")
         time.sleep(0.25)
 
-        # 14 downward swipes across header + comments + code/tables/images + 4 upward swipes
-        # Stay inside [500, 1700] on 1080x2340 screen so Android gesture nav edges are never triggered
+        # 14 downward swipes across header + sub-issues + comments + 4 upward swipes
+        # strictly inside the measured ScrollView bounds (never hitting composer or gesture nav)
         for _ in range(14):
-            adb(serial, "shell", "input", "swipe", "540", "1700", "540", "500", "280")
+            adb(serial, "shell", "input", "swipe", str(cx), str(bot_y), str(cx), str(top_y), "280")
             time.sleep(0.32)
         for _ in range(4):
-            adb(serial, "shell", "input", "swipe", "540", "600", "540", "1700", "280")
+            adb(serial, "shell", "input", "swipe", str(cx), str(top_y), str(cx), str(bot_y), "280")
             time.sleep(0.32)
 
         time.sleep(0.4)
         assert is_app_focused(serial), "App lost focus during scroll!"
+        if r == 0:
+            texts_after = dump_visible_texts(serial)
+            assert texts_after != texts_before, f"Scroll did NOT move content! bounds={swipe_bounds}"
         gfx = adb(serial, "shell", "dumpsys", "gfxinfo", PKG, "framestats")
         fs = parse_framestats(gfx)
         mem_after = get_meminfo_mb(serial)
@@ -298,6 +330,96 @@ def measure_scroll(serial: str, rounds: int) -> list:
         )
         print(
             f"  [scroll {r+1}/{rounds}] frames={fs['total_frames']} "
+            f"histAvg={fs['hist_avg_ms']}ms sysP95={fs['sys_p95_ms']}ms sysP99={fs['sys_p99_ms']}ms "
+            f"jank={fs['janky_pct']}% >32ms={fs['hist_over_32_pct']}% max={fs['hist_max_ms']}ms "
+            f"profAvg={fs['profile_avg_ms']}ms profP95={fs['profile_p95_ms']}ms "
+            f"views={fs['attached_views']} RSS={mem_before['rss_mb']}->{mem_after['rss_mb']}MB",
+            flush=True,
+        )
+    return results
+
+
+def tap_jump_to_bottom_fab(serial: str) -> bool:
+    """Locate and tap the Jump-to-bottom FAB via uiautomator bounds."""
+    adb(serial, "shell", "uiautomator", "dump", "/sdcard/ui-fab.xml", timeout=15)
+    xml = adb(serial, "shell", "cat", "/sdcard/ui-fab.xml", timeout=10)
+    # Match Chinese ("跳到底部") or English ("Jump to bottom") accessibility label
+    m = re.search(
+        r'content-desc="(?:[^"]*(?:底部|bottom)[^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+        xml,
+        re.IGNORECASE,
+    )
+    if not m:
+        # Fallback: standard bottom-right FAB location on 1080x2340 Pixel 5
+        adb(serial, "shell", "input", "tap", "980", "1950")
+        return False
+    x1, y1, x2, y2 = map(int, m.groups())
+    cx = (x1 + x2) // 2
+    cy = (y1 + y2) // 2
+    adb(serial, "shell", "input", "tap", str(cx), str(cy))
+    return True
+
+
+def measure_deep_scroll(serial: str, rounds: int) -> list:
+    """Jump to bottom of live 1,597-entry timeline and scroll 10 up + 4 down."""
+    results = []
+    swipe_bounds = None
+    for r in range(rounds):
+        adb(serial, "shell", "am", "force-stop", PKG)
+        time.sleep(1.0)
+        adb(
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            ISSUE_URI,
+            PKG,
+        )
+        time.sleep(4.2)
+        assert is_app_focused(serial), "App lost focus before deep scroll!"
+        if r == 0:
+            assert is_issue_on_screen(serial), "MYS-2293 NOT visible before deep scroll!"
+            swipe_bounds = get_scrollview_swipe_bounds(serial)
+        cx, top_y, bot_y = swipe_bounds
+        tap_jump_to_bottom_fab(serial)
+        time.sleep(1.5)
+        if r == 0:
+            texts_before = dump_visible_texts(serial)
+        mem_before = get_meminfo_mb(serial)
+
+        adb(serial, "shell", "dumpsys", "gfxinfo", PKG, "reset")
+        time.sleep(0.25)
+
+        for _ in range(10):
+            adb(serial, "shell", "input", "swipe", str(cx), str(top_y), str(cx), str(bot_y), "280")
+            time.sleep(0.32)
+        for _ in range(4):
+            adb(serial, "shell", "input", "swipe", str(cx), str(bot_y), str(cx), str(top_y), "280")
+            time.sleep(0.32)
+
+        time.sleep(0.4)
+        assert is_app_focused(serial), "App lost focus during deep scroll!"
+        if r == 0:
+            texts_after = dump_visible_texts(serial)
+            assert texts_after != texts_before, f"Deep scroll did NOT move content! bounds={swipe_bounds}"
+        gfx = adb(serial, "shell", "dumpsys", "gfxinfo", PKG, "framestats")
+        fs = parse_framestats(gfx)
+        mem_after = get_meminfo_mb(serial)
+        results.append(
+            {
+                "round": r + 1,
+                "deep_gfx": fs,
+                "mem_before": mem_before,
+                "mem_after": mem_after,
+                "deep_rss_growth_mb": round(mem_after["rss_mb"] - mem_before["rss_mb"], 1),
+            }
+        )
+        print(
+            f"  [deep {r+1}/{rounds}] frames={fs['total_frames']} "
             f"histAvg={fs['hist_avg_ms']}ms sysP95={fs['sys_p95_ms']}ms sysP99={fs['sys_p99_ms']}ms "
             f"jank={fs['janky_pct']}% >32ms={fs['hist_over_32_pct']}% max={fs['hist_max_ms']}ms "
             f"profAvg={fs['profile_avg_ms']}ms profP95={fs['profile_p95_ms']}ms "
@@ -383,6 +505,7 @@ def main():
     parser.add_argument("--serial", default="10.213.251.105:5555")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--label", default="baseline")
+    parser.add_argument("--deep-scroll", action="store_true", help="Also run 5-round deep 1,597-comment scroll")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -398,6 +521,11 @@ def main():
 
     print("\n2) Scroll 249 timeline entries (14 down + 4 up, clean start per round):", flush=True)
     scroll = measure_scroll(args.serial, args.rounds)
+
+    deep = []
+    if args.deep_scroll:
+        print("\n2b) Deep comment scroll (jump to bottom, 10 up + 4 down):", flush=True)
+        deep = measure_deep_scroll(args.serial, args.rounds)
 
     print("\n3) Warm open MYS-2293 from Inbox + RSS delta:", flush=True)
     warm = measure_warm_reopen(args.serial, args.rounds)
@@ -425,6 +553,18 @@ def main():
         "scroll_prof_over32_pct": summarize([x["scroll_gfx"]["profile_over_32_pct"] for x in scroll]),
         "scroll_attached_views": summarize([x["scroll_gfx"]["attached_views"] for x in scroll]),
         "scroll_rss_growth_mb": summarize([x["scroll_rss_growth_mb"] for x in scroll]),
+        "deep_hist_avg_ms": summarize([x["deep_gfx"]["hist_avg_ms"] for x in deep]),
+        "deep_sys_p95_ms": summarize([x["deep_gfx"]["sys_p95_ms"] for x in deep]),
+        "deep_sys_p99_ms": summarize([x["deep_gfx"]["sys_p99_ms"] for x in deep]),
+        "deep_jank_pct": summarize([x["deep_gfx"]["janky_pct"] for x in deep]),
+        "deep_over32_pct": summarize([x["deep_gfx"]["hist_over_32_pct"] for x in deep]),
+        "deep_max_frame_ms": summarize([x["deep_gfx"]["hist_max_ms"] for x in deep]),
+        "deep_over200": summarize([x["deep_gfx"]["hist_over_200"] for x in deep]),
+        "deep_prof_avg_ms": summarize([x["deep_gfx"]["profile_avg_ms"] for x in deep]),
+        "deep_prof_p95_ms": summarize([x["deep_gfx"]["profile_p95_ms"] for x in deep]),
+        "deep_prof_over32_pct": summarize([x["deep_gfx"]["profile_over_32_pct"] for x in deep]),
+        "deep_attached_views": summarize([x["deep_gfx"]["attached_views"] for x in deep]),
+        "deep_rss_growth_mb": summarize([x["deep_rss_growth_mb"] for x in deep]),
         "warm_hist_avg_ms": summarize([x["warm_gfx"]["hist_avg_ms"] for x in warm]),
         "warm_p95_ms": summarize([x["warm_gfx"]["sys_p95_ms"] for x in warm]),
         "warm_max_frame_ms": summarize([x["warm_gfx"]["hist_max_ms"] for x in warm]),
@@ -432,7 +572,7 @@ def main():
         "warm_rss_delta_mb": summarize([x["rss_delta_mb"] for x in warm]),
         "warm_attached_views": summarize([x["warm_gfx"]["attached_views"] for x in warm]),
         "warm_js_interactive_ms": summarize([x["js_interactive_ms"] for x in warm]),
-        "raw": {"cold": cold, "scroll": scroll, "warm": warm},
+        "raw": {"cold": cold, "scroll": scroll, "deep": deep, "warm": warm},
     }
 
     with open(args.out, "w", encoding="utf-8") as f:

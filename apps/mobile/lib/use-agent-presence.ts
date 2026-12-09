@@ -22,7 +22,7 @@
  *      works outside `WorkspaceIdProvider` (e.g. avatars rendered before
  *      workspace is resolved on cold start).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -89,6 +89,29 @@ function usePresenceTick(): number {
  * pass — Map.get(id) reads are O(1) and avoid the forest of redundant
  * subscriptions you'd get from N copies of useAgentPresence.
  */
+const EMPTY_PRESENCE_MAP = new Map<string, AgentPresenceDetail>();
+
+function samePresenceMap(
+  a: Map<string, AgentPresenceDetail>,
+  b: Map<string, AgentPresenceDetail>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, detail] of b) {
+    const prev = a.get(id);
+    if (
+      !prev ||
+      prev.availability !== detail.availability ||
+      prev.workload !== detail.workload ||
+      prev.runningCount !== detail.runningCount ||
+      prev.queuedCount !== detail.queuedCount ||
+      prev.capacity !== detail.capacity
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function useWorkspacePresenceMap(wsId: string | null | undefined): {
   byAgent: Map<string, AgentPresenceDetail>;
   loading: boolean;
@@ -106,6 +129,7 @@ export function useWorkspacePresenceMap(wsId: string | null | undefined): {
     enabled: !!wsId,
   });
   const tick = usePresenceTick();
+  const prevMapRef = useRef<Map<string, AgentPresenceDetail>>(EMPTY_PRESENCE_MAP);
 
   const byAgent = useMemo(() => {
     // Treat errored queries as empty — a 404 / 5xx on the snapshot endpoint
@@ -116,14 +140,19 @@ export function useWorkspacePresenceMap(wsId: string | null | undefined): {
     const safeRuntimes = runtimes ?? (runtimesErr ? [] : null);
     const safeSnapshot = snapshot ?? (snapshotErr ? [] : null);
     if (!safeAgents || !safeRuntimes || !safeSnapshot) {
-      return new Map<string, AgentPresenceDetail>();
+      return EMPTY_PRESENCE_MAP;
     }
-    return buildPresenceMap({
+    const next = buildPresenceMap({
       agents: safeAgents,
       runtimes: safeRuntimes,
       snapshot: safeSnapshot,
       now: Date.now(),
     });
+    if (samePresenceMap(prevMapRef.current, next)) {
+      return prevMapRef.current;
+    }
+    prevMapRef.current = next;
+    return next;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentional
   }, [agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, tick]);
 

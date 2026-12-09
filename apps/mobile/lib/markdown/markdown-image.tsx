@@ -25,7 +25,7 @@
  * flag in the cleanup path.
  */
 import { memo, useCallback, useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, useWindowDimensions, View } from "react-native";
 import { Image as ExpoImage, type ImageLoadEventData } from "expo-image";
 import type { Attachment } from "@multica/core/types";
 import { matchAttachmentByURL } from "@multica/core/attachments/image-sequence";
@@ -100,11 +100,26 @@ export const MarkdownImage = memo(function MarkdownImage({
     open(resolvedUri, getSequence());
   }, [open, resolvedUri, getSequence]);
 
+  const { width: windowWidth } = useWindowDimensions();
   const source = useMemo(() => ({ uri: resolvedUri }), [resolvedUri]);
-  const imageStyle = useMemo(
-    () => ({ width: "100%" as const, aspectRatio: aspect ?? 16 / 9 }),
-    [aspect],
-  );
+  // Explicit bounded pixel width + height lets Android's Glide/expo-image
+  // downsample high-resolution PNG attachments (e.g. 3000×2000 charts) to
+  // screen width BEFORE decoding into RGBA bitmaps, cutting per-image RAM ~8×
+  // and preventing 130–150ms decode/upload stalls while scrolling.
+  const imageStyle = useMemo(() => {
+    const ratio = aspect ?? 16 / 9;
+    const targetWidth = Math.max(180, Math.round(windowWidth - 64));
+    const targetHeight = Math.max(
+      80,
+      Math.min(Math.round(targetWidth / ratio), 900),
+    );
+    return {
+      width: targetWidth,
+      maxWidth: "100%" as const,
+      height: targetHeight,
+      alignSelf: "center" as const,
+    };
+  }, [aspect, windowWidth]);
 
   return (
     <Pressable onPress={handlePress}>
@@ -117,7 +132,9 @@ export const MarkdownImage = memo(function MarkdownImage({
           recyclingKey={resolvedUri}
           style={imageStyle}
           contentFit="contain"
-          transition={150}
+          allowDownscaling
+          cachePolicy="memory-disk"
+          transition={0}
           onLoad={handleLoad}
         />
       </View>

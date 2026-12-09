@@ -1,23 +1,19 @@
 /**
- * Workspace-scoped shared actor lookup, agent presence, status catalog, and
- * issue-activity provider.
+ * Workspace-scoped shared actor lookup, agent presence, status catalog,
+ * workspace issue prefix, and issue-activity provider.
  *
- * Without this provider, every row in a long list (comment cards, activity
- * rows, sub-issue rows, inbox items) mounts its own `useActorLookup()` (3
- * TanStack Query observers + 3 `new Map` builds), `useAgentPresence()` (3 more
- * observers + a 30s `setInterval` + `AppState` listener), `useIssueStatuses()`,
- * and `useQuery(agentTaskSnapshotOptions)`. On MYS-2293 (97 sub-issues + 249
- * timeline entries) that mounted hundreds of redundant query observers on the
- * hot scroll path.
+ * Each slice is provided through its own independent React Context (see
+ * `data/actor-display-contexts.ts`) AND hosted in an isolated provider
+ * component so a volatile update (like a 30s presence tick or an unrelated
+ * background `task:queued` WS event) never re-renders static consumers
+ * (`CommentCard`, `CommentBody`, `ActivityRow`, `IssueRow`, `InboxRow`,
+ * `<Markdown>`, member avatars).
  *
- * Mounting `<ActorDisplayProvider>` once at the workspace layout gives every
- * descendant `ActorAvatar`, `IssueRow`, `IssueAgentActivityIndicator`, and
- * timeline row O(1) reads against a single shared subscription. Consumers
- * outside the provider fall back to standalone hooks unchanged.
+ * Consumers outside `<ActorDisplayProvider>` fall back to standalone hooks
+ * unchanged.
  */
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { AgentPresenceDetail } from "@multica/core/agents";
 import type { AgentTask } from "@multica/core/types";
 import {
   selectIssueTasks,
@@ -27,31 +23,63 @@ import { useActorLookup } from "@/data/use-actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useWorkspacePresenceMap } from "@/lib/use-agent-presence";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
+import { workspaceListOptions } from "@/data/queries/workspaces";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
+import {
+  ActorLookupContext,
+  IssueActivityContext,
+  StatusCatalogContext,
+  WorkspaceIssuePrefixContext,
+  WorkspacePresenceContext,
+  useActorLookupContext,
+  useIssueActivityContext,
+  useStatusCatalogContext,
+  useWorkspaceIssuePrefixContext,
+  useWorkspacePresenceContext,
+  type ActorLookupValue,
+  type IssueActivitySummary,
+  type IssueStatusesValue,
+  type WorkspacePresenceValue,
+} from "./actor-display-contexts";
 
-export type IssueActivitySummary = ReturnType<typeof summarizeIssueActivity>;
-
-export type ActorLookupValue = ReturnType<typeof useActorLookup>;
-export type IssueStatusesValue = ReturnType<typeof useIssueStatuses>;
-
-export interface WorkspacePresenceValue {
-  byAgent: Map<string, AgentPresenceDetail>;
-  loading: boolean;
-}
+export {
+  useActorLookupContext,
+  useIssueActivityContext,
+  useStatusCatalogContext,
+  useWorkspaceIssuePrefixContext,
+  useWorkspacePresenceContext,
+  type ActorLookupValue,
+  type IssueActivitySummary,
+  type IssueStatusesValue,
+  type WorkspacePresenceValue,
+} from "./actor-display-contexts";
 
 export interface ActorDisplayValue {
   lookup: ActorLookupValue;
   presence: WorkspacePresenceValue;
   statusCatalog: IssueStatusesValue;
   activityByIssue: ReadonlyMap<string, IssueActivitySummary>;
+  issuePrefix: string | null | undefined;
 }
 
 const EMPTY_ACTIVITY_MAP: ReadonlyMap<string, IssueActivitySummary> = new Map();
 
-const ActorDisplayContext = createContext<ActorDisplayValue | null>(null);
+function sameActivitySummary(
+  a: IssueActivitySummary,
+  b: IssueActivitySummary,
+): boolean {
+  if (a.state !== b.state || a.agentIds.length !== b.agentIds.length) {
+    return false;
+  }
+  for (let i = 0; i < a.agentIds.length; i++) {
+    if (a.agentIds[i] !== b.agentIds[i]) return false;
+  }
+  return true;
+}
 
 function buildActivityByIssue(
   snapshot: AgentTask[] | undefined,
+  prev: ReadonlyMap<string, IssueActivitySummary>,
 ): ReadonlyMap<string, IssueActivitySummary> {
   if (!snapshot || snapshot.length === 0) return EMPTY_ACTIVITY_MAP;
   const grouped = new Map<string, AgentTask[]>();
@@ -63,58 +91,127 @@ function buildActivityByIssue(
   }
   if (grouped.size === 0) return EMPTY_ACTIVITY_MAP;
   const out = new Map<string, IssueActivitySummary>();
+  let unchanged = grouped.size === prev.size;
   for (const [issueId, tasks] of grouped) {
     const summary = summarizeIssueActivity(selectIssueTasks(tasks, issueId));
     if (summary.agentIds.length > 0) {
-      out.set(issueId, summary);
+      const prevSummary = prev.get(issueId);
+      if (prevSummary && sameActivitySummary(prevSummary, summary)) {
+        out.set(issueId, prevSummary);
+      } else {
+        out.set(issueId, summary);
+        unchanged = false;
+      }
     }
+  }
+  if (unchanged && out.size === prev.size) {
+    return prev;
   }
   return out;
 }
 
-export function ActorDisplayProvider({ children }: { children: ReactNode }) {
+function StaticDisplayProviders({ children }: { children: ReactNode }) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { getName, getAvatarUrl, resolveActorName, resolved, resolvedBy } =
     useActorLookup();
-  const { byAgent, loading } = useWorkspacePresenceMap(wsId);
   const statusCatalog = useIssueStatuses(wsId);
-  const { data: taskSnapshot } = useQuery({
-    ...agentTaskSnapshotOptions(wsId),
-    enabled: !!wsId,
-  });
+  const { data: workspaces } = useQuery(workspaceListOptions());
 
   const lookup = useMemo<ActorLookupValue>(
     () => ({ getName, getAvatarUrl, resolveActorName, resolved, resolvedBy }),
     [getName, getAvatarUrl, resolveActorName, resolved, resolvedBy],
   );
 
+  const statusValue = useMemo(
+    () => ({ wsId, catalog: statusCatalog }),
+    [wsId, statusCatalog],
+  );
+
+  const issuePrefix = useMemo(
+    () => workspaces?.find((w) => w.slug === wsSlug)?.issue_prefix,
+    [workspaces, wsSlug],
+  );
+  const prefixValue = useMemo(
+    () => ({ wsId, issuePrefix }),
+    [wsId, issuePrefix],
+  );
+
+  return (
+    <ActorLookupContext.Provider value={lookup}>
+      <StatusCatalogContext.Provider value={statusValue}>
+        <WorkspaceIssuePrefixContext.Provider value={prefixValue}>
+          {children}
+        </WorkspaceIssuePrefixContext.Provider>
+      </StatusCatalogContext.Provider>
+    </ActorLookupContext.Provider>
+  );
+}
+
+function VolatilePresenceProvider({ children }: { children: ReactNode }) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const { byAgent, loading } = useWorkspacePresenceMap(wsId);
   const presence = useMemo<WorkspacePresenceValue>(
     () => ({ byAgent, loading }),
     [byAgent, loading],
   );
-
-  const activityByIssue = useMemo(
-    () => buildActivityByIssue(taskSnapshot),
-    [taskSnapshot],
-  );
-
-  const value = useMemo<ActorDisplayValue>(
-    () => ({ lookup, presence, statusCatalog, activityByIssue }),
-    [lookup, presence, statusCatalog, activityByIssue],
-  );
-
   return (
-    <ActorDisplayContext.Provider value={value}>
+    <WorkspacePresenceContext.Provider value={presence}>
       {children}
-    </ActorDisplayContext.Provider>
+    </WorkspacePresenceContext.Provider>
+  );
+}
+
+function VolatileActivityProvider({ children }: { children: ReactNode }) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const { data: taskSnapshot } = useQuery({
+    ...agentTaskSnapshotOptions(wsId),
+    enabled: !!wsId,
+  });
+  const prevRef = useRef<ReadonlyMap<string, IssueActivitySummary>>(
+    EMPTY_ACTIVITY_MAP,
+  );
+  const activityByIssue = useMemo(() => {
+    const next = buildActivityByIssue(taskSnapshot, prevRef.current);
+    prevRef.current = next;
+    return next;
+  }, [taskSnapshot]);
+  return (
+    <IssueActivityContext.Provider value={activityByIssue}>
+      {children}
+    </IssueActivityContext.Provider>
+  );
+}
+
+export function ActorDisplayProvider({ children }: { children: ReactNode }) {
+  return (
+    <StaticDisplayProviders>
+      <VolatilePresenceProvider>
+        <VolatileActivityProvider>{children}</VolatileActivityProvider>
+      </VolatilePresenceProvider>
+    </StaticDisplayProviders>
   );
 }
 
 /**
- * Returns the workspace-shared actor lookup, presence, status catalog, and
- * issue activity maps when mounted inside `<ActorDisplayProvider>`, or `null`
- * otherwise.
+ * Combined reader kept for backwards compatibility. Prefer the granular slice
+ * hooks (`useActorLookupContext`, `useStatusCatalogContext`,
+ * `useWorkspaceIssuePrefixContext`, `useWorkspacePresenceContext`,
+ * `useIssueActivityContext`) in hot list rows so volatile task/presence
+ * updates do not trigger unnecessary re-renders.
  */
 export function useActorDisplayContext(): ActorDisplayValue | null {
-  return useContext(ActorDisplayContext);
+  const lookup = useActorLookupContext();
+  const statusCatalog = useStatusCatalogContext();
+  const presence = useWorkspacePresenceContext();
+  const activityByIssue = useIssueActivityContext();
+  const prefixCtx = useWorkspaceIssuePrefixContext();
+  if (!lookup || !statusCatalog || !presence || !activityByIssue) return null;
+  return {
+    lookup,
+    presence,
+    statusCatalog,
+    activityByIssue,
+    issuePrefix: prefixCtx?.issuePrefix,
+  };
 }

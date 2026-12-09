@@ -15,11 +15,12 @@
  * Timing — 700ms fade-in → 1800ms hold → 700ms fade-out — matches web's
  * `transition-colors duration-700` + `setTimeout(2500)`.
  *
- * `pointerEvents="none"` is load-bearing: the overlay sits on top of the
- * content it highlights, and the reader must still be able to long-press a
- * comment, tap a chip, or scroll through it.
+ * Performance gate: 99.9% of timeline rows are never highlighted. Returning
+ * `null` while inactive avoids allocating a Reanimated `SharedValue`, an
+ * `AnimatedStyle` UI-thread worklet, and an invisible native `Animated.View`
+ * on every comment and reply cell during FlashList scrolling.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -29,6 +30,9 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { motionDuration, useReducedMotion } from "@/lib/appearance-a11y-runtime";
+
+/** Total flash window (700ms in + 1800ms hold + 700ms out + small slack). */
+const FLASH_CLEANUP_MS = 3300;
 
 export function HighlightOverlay({
   active,
@@ -40,6 +44,38 @@ export function HighlightOverlay({
    *  surface uses; this component owns only the animation. */
   className: string;
   /** Extra layout, e.g. the rounded corners a card-shaped surface needs. */
+  style?: StyleProp<ViewStyle>;
+}) {
+  const [mounted, setMounted] = useState(active);
+
+  useEffect(() => {
+    if (active) {
+      setMounted(true);
+      return;
+    }
+    if (!mounted) return;
+    const timer = setTimeout(() => setMounted(false), FLASH_CLEANUP_MS);
+    return () => clearTimeout(timer);
+  }, [active, mounted]);
+
+  if (!active && !mounted) return null;
+
+  return (
+    <HighlightOverlayActive
+      active={active}
+      className={className}
+      style={style}
+    />
+  );
+}
+
+function HighlightOverlayActive({
+  active,
+  className,
+  style,
+}: {
+  active: boolean;
+  className: string;
   style?: StyleProp<ViewStyle>;
 }) {
   const reduceMotion = useReducedMotion();

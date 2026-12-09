@@ -54,7 +54,11 @@ import {
   rebaseDownloadUrl,
 } from "@/lib/attachment-download";
 import { preprocessMobileMarkdown, stripHtml } from "./preprocess";
-import { useResolvedIssueIdentifiers } from "@/lib/use-issue-identifier-mentions";
+import {
+  useResolvedIssueIdentifiers,
+  type ResolvedIssueIdentifiers,
+} from "@/lib/use-issue-identifier-mentions";
+import { collectIssueIdentifiers } from "./issue-identifiers";
 import { useMarkdownStyle } from "./markdown-style";
 import { splitMarkdown, type MarkdownSegment } from "./split-markdown";
 import { LruCache } from "@/lib/lru-cache";
@@ -169,27 +173,51 @@ function resolvedIdsCacheTag(
   return tag;
 }
 
-export const Markdown = memo(function Markdown({
+const EMPTY_RESOLVED_IDENTIFIERS: ResolvedIssueIdentifiers = new Map();
+
+export const Markdown = memo(function Markdown(props: Props) {
+  // Fast-path plain comments/descriptions without any bare issue identifier:
+  // avoids mounting `useQuery` + `useQueries` observers inside every plain
+  // Markdown block during FlashList scrolling (~48% of all comments).
+  const hasCandidates = useMemo(
+    () => collectIssueIdentifiers(props.content).length > 0,
+    [props.content],
+  );
+  if (!hasCandidates) {
+    return (
+      <MarkdownRenderer
+        {...props}
+        resolvedIdentifiers={EMPTY_RESOLVED_IDENTIFIERS}
+      />
+    );
+  }
+  return <MarkdownWithIdentifierMentions {...props} />;
+});
+
+function MarkdownWithIdentifierMentions(props: Props) {
+  const { content } = props;
+  // Bare issue identifiers the author typed (`MYS-2109`) become tappable links
+  // to the issue they name, aligned with web's `autolinkIssueIdentifiers`.
+  // Resolved here, in the READ-ONLY renderer, and never in an editable field:
+  // a rewrite in the write path would put an identifier-shaped id into the
+  // stored markdown.
+  const resolvedIdentifiers = useResolvedIssueIdentifiers(content);
+  return (
+    <MarkdownRenderer {...props} resolvedIdentifiers={resolvedIdentifiers} />
+  );
+}
+
+function MarkdownRenderer({
   content,
   attachments,
   selectable = true,
   compact = false,
   downloadSource,
   onSegmentLayout,
-}: Props) {
+  resolvedIdentifiers,
+}: Props & { resolvedIdentifiers: ResolvedIssueIdentifiers }) {
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useTranslation();
-  // Bare issue identifiers the author typed (`MYS-2109`) become tappable links
-  // to the issue they name, aligned with web's `autolinkIssueIdentifiers`.
-  // Resolved here, in the READ-ONLY renderer, and never in an editable field:
-  // a rewrite in the write path would put an identifier-shaped id into the
-  // stored markdown.
-  //
-  // Note this runs for every `<Markdown>` surface (issue description, comment
-  // bodies, run logs, chat messages). The lookup is per distinct identifier and
-  // cached for 5 minutes, so a body that cites the same round repeatedly costs
-  // one request. See the hook for the measured volume.
-  const resolvedIdentifiers = useResolvedIssueIdentifiers(content);
   const markdownStyle = useMarkdownStyle(compact);
 
   const segments = useMemo(() => {
@@ -407,4 +435,4 @@ export const Markdown = memo(function Markdown({
       })}
     </View>
   );
-});
+}

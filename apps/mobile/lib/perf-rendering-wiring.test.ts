@@ -89,3 +89,86 @@ describe("issue detail performance guards (iter 313)", () => {
     }
   });
 });
+
+describe("issue detail performance guards (iter 314)", () => {
+  it("virtualizes multi-reply threads into individual FlashList parts", () => {
+    const timeline = code("components/issue/timeline-list.tsx");
+    expect(timeline).toContain("flattenCommentThread(");
+    expect(timeline).toContain("VirtualizedCommentPart");
+    expect(timeline).toContain("VirtualizedResolvedThreadBar");
+    expect(timeline).toContain("VirtualizedCommentsFoldBar");
+    // Must not regress to rendering whole reply trees inside a single CommentCard cell.
+    expect(timeline).not.toContain("<CommentCard");
+  });
+
+  it("defers deliverables calculation and lazy image blocks off issue open", () => {
+    const timeline = code("components/issue/timeline-list.tsx");
+    expect(timeline).toContain("getDerivedTimelineRows(entries)");
+    expect(timeline).toContain("getCachedDeliverableFiles(entries,");
+    expect(timeline).toContain("getBlocks={getImageBlocks}");
+    expect(timeline).toContain("TimelineMetaSections");
+  });
+
+  it("short-circuits BatchActionBar when not in selection mode", () => {
+    const bar = code("components/issue/batch-action-bar.tsx");
+    expect(bar).toMatch(/if\s*\(!selectionMode && !keepAliveForToast\)\s*return null;/);
+  });
+
+  it("uses fast timeline validator and persistent SWR disk cache", () => {
+    expect(code("data/api.ts")).toContain("parseTimelineEntriesFast(raw)");
+    const screen = code("app/(app)/[workspace]/issue/[id].tsx");
+    expect(screen).toContain("readIssueSnapshotSync(");
+    expect(screen).toContain("scheduleWriteIssueSnapshot(");
+    expect(code("data/auth-store.ts")).toContain("readSessionSnapshotSync(");
+    expect(code("app/_layout.tsx")).toContain("clearDiskCache()");
+  });
+
+  it("prevents unfocused tabs from starving deep-linked issue opens and fixes WS double-dial", () => {
+    expect(code("app/(app)/[workspace]/(tabs)/inbox.tsx")).toContain("useIsFocused()");
+    expect(code("app/(app)/[workspace]/(tabs)/_layout.tsx")).toContain("useIsFocused()");
+    const rt = code("data/realtime/realtime-provider.tsx");
+    expect(rt).toContain("wasBackgrounded");
+    expect(rt).not.toMatch(/ws\?\.resume\(\);\s*ws\?\.forceReconnect\(\);/);
+  });
+
+  it("memoizes heavy rich-content blocks", () => {
+    expect(code("components/rich-content/html-block.tsx")).toMatch(/=\s*memo\(/);
+    expect(code("components/rich-content/mermaid-block.tsx")).toMatch(/=\s*memo\(/);
+  });
+});
+
+describe("app-wide context isolation & FlashList guards (iter 315)", () => {
+  it("splits volatile presence/activity contexts from static actor/status/prefix contexts", () => {
+    const ctx = code("data/actor-display-context.tsx");
+    expect(ctx).toContain("StaticDisplayProviders");
+    expect(ctx).toContain("VolatilePresenceProvider");
+    expect(ctx).toContain("VolatileActivityProvider");
+    const shared = code("components/issue/timeline-shared-context.tsx");
+    expect(shared).toContain("useActorLookupContext()");
+    expect(shared).toContain("useStatusCatalogContext()");
+    expect(shared).not.toContain("useActorDisplayContext()");
+    const mentions = code("lib/use-issue-identifier-mentions.ts");
+    expect(mentions).toContain("useWorkspaceIssuePrefixContext(");
+    expect(mentions).not.toContain("useActorDisplayContext()");
+  });
+
+  it("gates inactive HighlightOverlay and plain Markdown fast path", () => {
+    expect(code("components/issue/highlight-overlay.tsx")).toMatch(
+      /if\s*\(!active && !mounted\)\s*return null;/,
+    );
+    expect(code("lib/markdown/markdown.tsx")).toContain("MarkdownWithIdentifierMentions");
+  });
+
+  it("uses FlashList + memoized rows on Inbox, My Issues, and All Issues surfaces", () => {
+    expect(code("app/(app)/[workspace]/(tabs)/inbox.tsx")).toContain("<FlashList");
+    expect(code("app/(app)/[workspace]/(tabs)/my-issues.tsx")).toContain("<FlashList");
+    expect(code("app/(app)/[workspace]/more/issues.tsx")).toContain("<FlashList");
+    for (const rel of [
+      "components/inbox/inbox-row.tsx",
+      "components/inbox/detail-label.tsx",
+      "components/inbox/swipeable-inbox-row.tsx",
+    ]) {
+      expect(code(rel), `${rel} should use memo()`).toMatch(/=\s*memo\(/);
+    }
+  });
+});

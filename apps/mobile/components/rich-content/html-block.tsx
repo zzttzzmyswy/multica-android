@@ -15,7 +15,7 @@
  * already in the document, so there is no read that could fail and leave
  * nothing to magnify.
  */
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { Text } from "@/components/ui/text";
@@ -32,13 +32,16 @@ interface Props {
   selectable?: boolean;
 }
 
-export function HtmlBlockPreview({ html, selectable = true }: Props) {
+export const HtmlBlockPreview = memo(function HtmlBlockPreview({
+  html,
+  selectable = true,
+}: Props) {
   const { isDarkColorScheme } = useColorScheme();
   const { t } = useTranslation();
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [fullscreen, setFullscreen] = useState(false);
 
-  const doc = buildHtmlPreviewDocument(html);
+  const doc = useMemo(() => buildHtmlPreviewDocument(html), [html]);
 
   // Built once and mounted in whichever container is on screen. The WebView is
   // the expensive half of this component and its sandbox flags are the security
@@ -118,7 +121,7 @@ export function HtmlBlockPreview({ html, selectable = true }: Props) {
       </FullscreenPreview>
     </>
   );
-}
+});
 
 function TabButton({
   label,
