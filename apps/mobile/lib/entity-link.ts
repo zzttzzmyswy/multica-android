@@ -26,7 +26,7 @@ import { isReservedSlug } from "@multica/core/paths";
 
 /** An in-app entity page addressed by a link. */
 export interface WorkspaceEntityRef {
-  kind: "issue" | "project";
+  kind: "issue" | "project" | "doc";
   /**
    * Entity id from the path — a UUID for either kind, or, for an issue, a
    * bare identifier (`MUL-123`). Callers dispatch on the shape: an identifier
@@ -47,6 +47,8 @@ const ENTITY_ROUTE_SEGMENTS: Record<string, WorkspaceEntityRef["kind"]> = {
   issues: "issue",
   project: "project",
   projects: "project",
+  doc: "doc",
+  docs: "doc",
 };
 
 const UUID_RE =
@@ -199,7 +201,7 @@ export function entityRoutePath(
 ): string | null {
   if (!wsSlug) return null;
   if (isIssueIdentifier(entity.id)) return null;
-  return entity.kind === "issue"
-    ? `/${wsSlug}/issue/${entity.id}`
-    : `/${wsSlug}/project/${entity.id}`;
+  if (entity.kind === "issue") return `/${wsSlug}/issue/${entity.id}`;
+  if (entity.kind === "project") return `/${wsSlug}/project/${entity.id}`;
+  return `/${wsSlug}/docs/${entity.id}`;
 }

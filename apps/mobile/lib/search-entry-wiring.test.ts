@@ -93,6 +93,7 @@ describe("every screen that replaces the default carries the entry", () => {
   const EXCLUDED: Record<string, string> = {
     "new-issue.tsx": "modal draft; header is the submit arrow",
     "issue/[id]/edit.tsx": "modal form; header is Save",
+    "docs/[id]/edit.tsx": "modal form; header is Save",
     "project/new.tsx": "modal form; header is Create",
     "project/[id]/edit.tsx": "modal form; header is Save",
     "more/autopilots/new.tsx": "modal form; header is Create",
@@ -121,10 +122,12 @@ describe("every screen that replaces the default carries the entry", () => {
     expect(owners.map((r) => r.replace(`${WORKSPACE_DIR}/`, "")).sort()).toEqual([
       // The navigator default lives here, so it is an "owner" too.
       "_layout.tsx",
+      "docs/[id].tsx",
       "issue/[id].tsx",
       "more/agents.tsx",
       "more/autopilots.tsx",
       "more/autopilots/[id].tsx",
+      "more/docs.tsx",
       "more/labels.tsx",
       "more/mcp-servers.tsx",
       "more/projects.tsx",

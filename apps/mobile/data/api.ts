@@ -232,6 +232,19 @@ import type {
   WorkflowHandoffPreview,
   ProjectProgressDetail,
   ProjectActivityPage,
+  Doc,
+  DocComment,
+  DocFolder,
+  DocSummary,
+  DocTaskRun,
+  DocTree,
+  DocVersion,
+  DocVisibility,
+  CreateDocRequest,
+  UpdateDocRequest,
+  CreateDocFolderRequest,
+  CreateDocCommentRequest,
+  SearchDocsResponse,
 } from "@multica/core/types";
 import type {
   CloudRuntimeNode,
@@ -572,6 +585,23 @@ import {
   RefreshSessionResponseSchema,
   EMPTY_REFRESH_SESSION_RESPONSE,
 } from "./schemas";
+import {
+  DocCommentListSchema,
+  DocCommentSchema,
+  DocFolderSchema,
+  DocSchema,
+  DocSearchResponseSchema,
+  DocSummarySchema,
+  DocTaskRunListSchema,
+  DocTreeSchema,
+  DocVersionListSchema,
+  DocVersionSchema,
+  EMPTY_DOC_COMMENT_LIST,
+  EMPTY_DOC_SEARCH_RESPONSE,
+  EMPTY_DOC_TASK_RUN_LIST,
+  EMPTY_DOC_TREE,
+  EMPTY_DOC_VERSION_LIST,
+} from "./docs-schemas";
 import type { ZodType } from "zod";
 import type { AppConfigResponse, CancelAgentTasksResponse } from "./schemas";
 import type { RenewalResponse as RefreshSessionResponse } from "@/lib/session-renewal-policy";
@@ -7147,6 +7177,232 @@ class ApiClient {
       CreateFeedbackResponseSchema,
       EMPTY_FEEDBACK_RESPONSE,
       { endpoint: "createFeedback" },
+    );
+  }
+
+  // --- Workspace Docs (v0.17.4-myswy.1 parity) ---
+  private parseDocStrict(raw: unknown, endpoint: string): Doc {
+    const parsed = parseWithFallback<Doc | null>(raw, DocSchema, null, {
+      endpoint,
+    });
+    if (!parsed) throw new Error(`Malformed response from ${endpoint}`);
+    return parsed;
+  }
+
+  private async writeDocFolder(
+    path: string,
+    method: string,
+    data: unknown,
+  ): Promise<DocFolder> {
+    const raw = await this.fetch<unknown>(path, {
+      method,
+      body: JSON.stringify(data),
+    });
+    const folder = parseWithFallback<DocFolder | null>(
+      raw,
+      DocFolderSchema,
+      null,
+      { endpoint: `${method} ${path}` },
+    );
+    if (!folder) throw new Error("Malformed folder response");
+    return folder;
+  }
+
+  async listDocTree(opts?: { signal?: AbortSignal }): Promise<DocTree> {
+    return this.fetchValidated(
+      "/api/docs",
+      DocTreeSchema,
+      EMPTY_DOC_TREE,
+      { signal: opts?.signal, endpoint: "GET /api/docs" },
+    );
+  }
+
+  async searchDocs(
+    params: { q: string; limit?: number; offset?: number },
+    opts?: { signal?: AbortSignal },
+  ): Promise<SearchDocsResponse> {
+    const search = new URLSearchParams({ q: params.q });
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    return this.fetchValidated(
+      `/api/docs/search?${search}`,
+      DocSearchResponseSchema,
+      EMPTY_DOC_SEARCH_RESPONSE,
+      { signal: opts?.signal, endpoint: "GET /api/docs/search" },
+    );
+  }
+
+  async getDoc(id: string, opts?: { signal?: AbortSignal }): Promise<Doc> {
+    const raw = await this.fetch<unknown>(`/api/docs/${id}`, {
+      signal: opts?.signal,
+    });
+    return this.parseDocStrict(raw, "GET /api/docs/{id}");
+  }
+
+  async createDoc({ folderId, ...data }: CreateDocRequest): Promise<Doc> {
+    const raw = await this.fetch<unknown>("/api/docs", {
+      method: "POST",
+      body: JSON.stringify({ ...data, folder_id: folderId }),
+    });
+    return this.parseDocStrict(raw, "POST /api/docs");
+  }
+
+  async updateDoc(
+    id: string,
+    { baseRevision, actionRef, ...data }: UpdateDocRequest,
+  ): Promise<Doc> {
+    const raw = await this.fetch<unknown>(`/api/docs/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...data,
+        base_revision: baseRevision,
+        ...(actionRef !== undefined ? { action_ref: actionRef } : {}),
+      }),
+    });
+    return this.parseDocStrict(raw, "PATCH /api/docs/{id}");
+  }
+
+  async moveDoc(
+    id: string,
+    folderId: string | null,
+    visibility?: DocVisibility,
+  ): Promise<DocSummary> {
+    const raw = await this.fetch<unknown>(`/api/docs/${id}/move`, {
+      method: "POST",
+      body: JSON.stringify({
+        folder_id: folderId,
+        ...(visibility ? { visibility } : {}),
+      }),
+    });
+    const doc = parseWithFallback<DocSummary | null>(
+      raw,
+      DocSummarySchema,
+      null,
+      { endpoint: "POST /api/docs/{id}/move" },
+    );
+    if (!doc) throw new Error("Malformed document response");
+    return doc;
+  }
+
+  async deleteDoc(id: string): Promise<void> {
+    await this.fetch<void>(`/api/docs/${id}`, { method: "DELETE" });
+  }
+
+  createDocFolder({ parentId, title, visibility }: CreateDocFolderRequest) {
+    return this.writeDocFolder("/api/doc-folders", "POST", {
+      parent_id: parentId ?? null,
+      title,
+      ...(visibility ? { visibility } : {}),
+    });
+  }
+
+  renameDocFolder(id: string, title: string) {
+    return this.writeDocFolder(`/api/doc-folders/${id}`, "PATCH", { title });
+  }
+
+  moveDocFolder(
+    id: string,
+    parentId: string | null,
+    visibility?: DocVisibility,
+  ) {
+    return this.writeDocFolder(`/api/doc-folders/${id}/move`, "POST", {
+      parent_id: parentId,
+      ...(visibility ? { visibility } : {}),
+    });
+  }
+
+  async deleteDocFolder(id: string): Promise<void> {
+    await this.fetch<void>(`/api/doc-folders/${id}`, { method: "DELETE" });
+  }
+
+  async listDocComments(
+    docId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DocComment[]> {
+    const res = await this.fetchValidated(
+      `/api/docs/${docId}/comments`,
+      DocCommentListSchema,
+      EMPTY_DOC_COMMENT_LIST,
+      { signal: opts?.signal, endpoint: "GET /api/docs/{id}/comments" },
+    );
+    return res.comments;
+  }
+
+  async createDocComment(
+    docId: string,
+    data: CreateDocCommentRequest,
+  ): Promise<DocComment> {
+    const raw = await this.fetch<unknown>(`/api/docs/${docId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({
+        content: data.content,
+        ...(data.parentId ? { parent_id: data.parentId } : {}),
+        ...(data.anchorQuote !== undefined
+          ? {
+              anchor_quote: data.anchorQuote,
+              anchor_prefix: data.anchorPrefix ?? "",
+              anchor_suffix: data.anchorSuffix ?? "",
+            }
+          : {}),
+      }),
+    });
+    return DocCommentSchema.parse(raw);
+  }
+
+  async setDocCommentResolved(
+    docId: string,
+    commentId: string,
+    resolved: boolean,
+  ): Promise<DocComment> {
+    const raw = await this.fetch<unknown>(
+      `/api/docs/${docId}/comments/${commentId}/${resolved ? "resolve" : "reopen"}`,
+      { method: "POST" },
+    );
+    return DocCommentSchema.parse(raw);
+  }
+
+  async deleteDocComment(docId: string, commentId: string): Promise<void> {
+    await this.fetch<void>(`/api/docs/${docId}/comments/${commentId}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listDocTaskRuns(
+    docId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DocTaskRun[]> {
+    const res = await this.fetchValidated(
+      `/api/docs/${docId}/task-runs`,
+      DocTaskRunListSchema,
+      EMPTY_DOC_TASK_RUN_LIST,
+      { signal: opts?.signal, endpoint: "GET /api/docs/{id}/task-runs" },
+    );
+    return res.tasks;
+  }
+
+  async listDocVersions(
+    id: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DocVersion[]> {
+    const res = await this.fetchValidated(
+      `/api/docs/${id}/versions`,
+      DocVersionListSchema,
+      EMPTY_DOC_VERSION_LIST,
+      { signal: opts?.signal, endpoint: "GET /api/docs/{id}/versions" },
+    );
+    return res.versions;
+  }
+
+  async getDocVersion(
+    id: string,
+    number: number,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DocVersion | null> {
+    return this.fetchValidated<DocVersion | null>(
+      `/api/docs/${id}/versions/${number}`,
+      DocVersionSchema,
+      null,
+      { signal: opts?.signal, endpoint: "GET /api/docs/{id}/versions/{number}" },
     );
   }
 }

@@ -42,6 +42,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import type {
   Issue,
   MemberWithUser,
+  SearchDocResult,
   SearchIssueResult,
   SearchProjectResult,
 } from "@multica/core/types";
@@ -92,6 +93,7 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 const DEBOUNCE_MS = 300;
 const ISSUE_LIMIT = 20;
 const PROJECT_LIMIT = 10;
+const DOC_LIMIT = 10;
 /**
  * How many of the stored recents to render. Web renders the whole
  * `MAX_RECENT_ISSUES` bucket (20) — this matches it, and the store's capacity
@@ -280,6 +282,61 @@ function SearchProjectRow({ item, query, slug }: SearchProjectRowProps) {
   );
 }
 
+interface SearchDocRowProps {
+  item: SearchDocResult;
+  query: string;
+  slug: string | null;
+}
+
+function SearchDocRow({ item, query, slug }: SearchDocRowProps) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  const title = item.title || t("docs.untitled");
+  const isPrivate = item.visibility === "private";
+  const showSnippet = item.matchSource === "content" && !!item.matchedSnippet;
+  return (
+    <Pressable
+      onPress={() => navigateOnTap(slug, `/${slug}/docs/${item.id}`)}
+      accessibilityRole="button"
+      className="mx-3 min-h-12 rounded-xl px-3 py-3 active:bg-secondary"
+    >
+      <View className="flex-row items-start gap-3">
+        <View className="size-8 items-center justify-center rounded-lg bg-surface-1">
+          <Ionicons
+            name={isPrivate ? "lock-closed-outline" : "document-text-outline"}
+            size={16}
+            color={palette.mutedForeground}
+          />
+        </View>
+        <View className="min-w-0 flex-1 gap-1">
+          <HighlightText
+            text={title}
+            query={query}
+            className="text-body-lg font-semibold text-foreground"
+            numberOfLines={2}
+          />
+          <View className="flex-row items-center gap-1.5">
+            <Text className="text-caption text-muted-foreground">
+              {isPrivate ? t("docs.visibility.private") : t("docs.visibility.workspace")}
+            </Text>
+            <Text className="text-caption text-muted-foreground">
+              · {t("docs.versionNumber", { number: item.versionCount })}
+            </Text>
+          </View>
+          {showSnippet ? (
+            <HighlightText
+              text={item.matchedSnippet ?? ""}
+              query={query}
+              className="text-caption text-muted-foreground"
+              numberOfLines={2}
+            />
+          ) : null}
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 interface SearchMemberRowProps {
   member: MemberWithUser;
   query: string;
@@ -431,9 +488,10 @@ function ActionRow({
 interface SearchResultsState {
   issues: SearchIssueResult[];
   projects: SearchProjectResult[];
+  docs: SearchDocResult[];
 }
 
-const EMPTY_RESULTS: SearchResultsState = { issues: [], projects: [] };
+const EMPTY_RESULTS: SearchResultsState = { issues: [], projects: [], docs: [] };
 
 export default function SearchModal() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -508,7 +566,7 @@ export default function SearchModal() {
       const controller = new AbortController();
       abortRef.current = controller;
       try {
-        const [issueRes, projectRes] = await Promise.all([
+        const [issueRes, projectRes, docRes] = await Promise.all([
           api.searchIssues(
             { q: q.trim(), limit: ISSUE_LIMIT, include_closed: true },
             { signal: controller.signal },
@@ -517,9 +575,19 @@ export default function SearchModal() {
             { q: q.trim(), limit: PROJECT_LIMIT, include_closed: true },
             { signal: controller.signal },
           ),
+          api
+            .searchDocs(
+              { q: q.trim(), limit: DOC_LIMIT },
+              { signal: controller.signal },
+            )
+            .catch(() => ({ docs: [] })),
         ]);
         if (!controller.signal.aborted) {
-          setResults({ issues: issueRes.issues, projects: projectRes.projects });
+          setResults({
+            issues: issueRes.issues,
+            projects: projectRes.projects,
+            docs: docRes.docs,
+          });
           setIsLoading(false);
         }
       } catch {
@@ -706,6 +774,7 @@ export default function SearchModal() {
   const hasResults =
     results.issues.length > 0 ||
     results.projects.length > 0 ||
+    results.docs.length > 0 ||
     filteredMembers.length > 0 ||
     pages.length > 0 ||
     commands.length > 0;
@@ -720,6 +789,7 @@ export default function SearchModal() {
         query,
         issues: results.issues,
         projects: results.projects,
+        docs: results.docs,
         members: filteredMembers,
         recentIssues,
         pages,
@@ -764,6 +834,8 @@ export default function SearchModal() {
           return <SearchIssueRow item={item.issue} query={item.query} slug={slug} />;
         case "project":
           return <SearchProjectRow item={item.project} query={item.query} slug={slug} />;
+        case "doc":
+          return <SearchDocRow item={item.doc} query={item.query} slug={slug} />;
         case "member":
           return <SearchMemberRow member={item.member} query={item.query} slug={slug} />;
         case "recent":
