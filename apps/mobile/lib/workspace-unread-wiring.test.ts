@@ -36,7 +36,7 @@ function code(rel: string): string {
 
 const SWITCH_SHEET = "app/(app)/[workspace]/switch-workspace.tsx";
 const CHOICE_ROW = "components/workspace/workspace-choice-row.tsx";
-const MORE_POPOVER = "components/nav/more-tab-dropdown.tsx";
+const WORKSPACE_HUB = "components/nav/workspace-hub-screen.tsx";
 const BADGE = "lib/workspace-unread-badge.ts";
 
 describe("switch-workspace sheet wiring", () => {
@@ -57,12 +57,12 @@ describe("switch-workspace sheet wiring", () => {
   });
 });
 
-describe("More popover WorkspaceCard wiring", () => {
-  const src = code(MORE_POPOVER);
+describe("Workspace Hub WorkspaceCard wiring", () => {
+  const src = code(WORKSPACE_HUB);
 
   it("fetches the account-level summary, gated on the active workspace", () => {
     expect(src).toContain("...inboxUnreadSummaryOptions(),");
-    expect(src).toContain("enabled: !!wsId,");
+    expect(src).toContain("enabled: !!wsId && isFocused,");
   });
 
   it("derives the aggregate dot through the shared helper", () => {
