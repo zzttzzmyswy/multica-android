@@ -929,6 +929,7 @@ export default function IssueDetail() {
             timelineLoading={timeline.isLoading}
             refreshing={manualRefreshing}
             onRefresh={onRefresh}
+            preferLatest={fromInbox || Boolean(highlight)}
             highlightCommentId={highlight}
             highlightNonce={h}
             jumpToThreadId={jumpTarget?.id}

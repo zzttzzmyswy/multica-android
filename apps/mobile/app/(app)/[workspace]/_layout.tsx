@@ -22,6 +22,7 @@ import { ActorDisplayProvider } from "@/data/actor-display-context";
 import { useNewIssueDraftWorkspace } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
+import { useCommentCollapseStore } from "@/data/stores/comment-collapse-store";
 import { useTranslation } from "@/lib/i18n/react";
 
 /**
@@ -117,6 +118,10 @@ export default function WorkspaceLayout() {
   useEffect(() => {
     if (matched) {
       setCurrentWorkspace(matched.id, matched.slug);
+      // Warm comment-fold preferences once at workspace entry so opening a
+      // long issue already has collapse state hydrated (no post-mount fold
+      // shift while reading).
+      void useCommentCollapseStore.getState().hydrate(matched.id);
     }
   }, [matched, setCurrentWorkspace]);
 

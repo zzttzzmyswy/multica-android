@@ -6,7 +6,7 @@ import {
   type UseQueryOptions,
 } from "@tanstack/react-query";
 import type { ArchivedInboxPage, InboxItem } from "@multica/core/types";
-import { api } from "@/data/api";
+import { api, ApiError } from "@/data/api";
 import { isIssueUuid } from "@multica/core/issues";
 import {
   normalizeInboxFilters,
@@ -83,11 +83,47 @@ export const inboxKeys = {
   unreadSummary: () => ["inbox", "unread-summary"] as const,
 };
 
+/**
+ * True when an inbox read failed due to a transient transport or gateway
+ * timeout (`status === 0` timeout / socket drop, 408, 502, 503, 504) rather
+ * than a client error (4xx) or schema drift.
+ */
+export function isTransientInboxError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return (
+      error.status === 0 ||
+      error.status === 408 ||
+      error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504
+    );
+  }
+  return false;
+}
+
+/**
+ * Retry policy for main inbox reads: recover automatically from intermittent
+ * mobile NAT / gateway timeouts up to 3 attempts, while failing immediately on
+ * non-transient 4xx or malformed responses.
+ */
+export function shouldRetryInboxQuery(
+  failureCount: number,
+  error: unknown,
+): boolean {
+  return failureCount < 3 && isTransientInboxError(error);
+}
+
+function inboxRetryDelay(attemptIndex: number): number {
+  return Math.min(600 * 2 ** attemptIndex, 2_500);
+}
+
 export const inboxListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: inboxKeys.list(wsId),
     queryFn: ({ signal }) => api.listInbox({ signal }),
     enabled: !!wsId,
+    retry: shouldRetryInboxQuery,
+    retryDelay: inboxRetryDelay,
   });
 
 /**
@@ -103,6 +139,8 @@ export const snoozedInboxOptions = (wsId: string | null) =>
     queryKey: inboxKeys.snoozed(wsId),
     queryFn: ({ signal }) => api.listSnoozedInbox({ signal }),
     enabled: !!wsId,
+    retry: shouldRetryInboxQuery,
+    retryDelay: inboxRetryDelay,
   });
 
 /**
@@ -119,6 +157,8 @@ export const inboxUnreadSummaryOptions = () =>
   queryOptions({
     queryKey: inboxKeys.unreadSummary(),
     queryFn: ({ signal }) => api.getInboxUnreadSummary({ signal }),
+    retry: shouldRetryInboxQuery,
+    retryDelay: inboxRetryDelay,
   });
 
 /**
