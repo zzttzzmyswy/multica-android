@@ -80,9 +80,17 @@ export function useIssueRealtime(
     (ws, wsId) => {
       if (!issueId) return;
 
+      // Coalesce bursts of task lifecycle invalidations (e.g. task:queued +
+      // task:dispatch landing back-to-back) so a long 1,500-entry timeline is
+      // not refetched multiple times in rapid succession.
+      let issueInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
       const invalidateThisIssue = () => {
-        qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
-        qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
+        if (issueInvalidateTimer) clearTimeout(issueInvalidateTimer);
+        issueInvalidateTimer = setTimeout(() => {
+          issueInvalidateTimer = null;
+          qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, issueId) });
+          qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
+        }, 350);
       };
 
       // Task-query invalidation — separate from detail/timeline so the
@@ -96,15 +104,22 @@ export function useIssueRealtime(
         qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
       };
 
-      // Shared cross-event handler for the 6 task:* subscriptions below.
-      // All task events DO carry `issue_id` server-side, but `task:progress`
-      // has no formal payload interface yet (WSEventPayloadMap entry is
-      // `unknown`), so we cast through the union of the typed ones. If a new
-      // task event lands without `issue_id`, this cast is the failure point —
-      // grep here.
+      // Shared cross-event handler for task lifecycle transitions that can
+      // affect issue status or comment/queue placement (`task:queued`,
+      // `task:coalesced`, `task:dispatch`, `task:completed`, `task:failed`,
+      // `task:cancelled`).
       const onTaskEvent = (p: unknown) => {
         if ((p as TaskEventPayload).issue_id !== issueId) return;
         invalidateThisIssue();
+        invalidateTaskQueries();
+      };
+
+      // `task:progress` fires continuously while an agent runs and never adds
+      // comments/activities (those stream over `comment:created` /
+      // `activity:created`). Refreshing only task queries avoids repeatedly
+      // refetching a multi-megabyte timeline while the user is reading.
+      const onTaskProgress = (p: unknown) => {
+        if ((p as TaskEventPayload).issue_id !== issueId) return;
         invalidateTaskQueries();
       };
 
@@ -265,7 +280,7 @@ export function useIssueRealtime(
         ws.on("task:queued", onTaskEvent),
         ws.on("task:coalesced", onTaskEvent),
         ws.on("task:dispatch", onTaskEvent),
-        ws.on("task:progress", onTaskEvent),
+        ws.on("task:progress", onTaskProgress),
         ws.on("task:completed", onTaskEvent),
         ws.on("task:failed", onTaskEvent),
         ws.on("task:cancelled", onTaskEvent),
@@ -274,6 +289,14 @@ export function useIssueRealtime(
         ws.onReconnect(() => {
           invalidateIssueAfterReconnect(qc, wsId, issueId);
         }),
+
+        // Clear any pending debounced invalidation timer on unmount.
+        () => {
+          if (issueInvalidateTimer) {
+            clearTimeout(issueInvalidateTimer);
+            issueInvalidateTimer = null;
+          }
+        },
       ];
     },
     [issueId, qc, onDeleted],

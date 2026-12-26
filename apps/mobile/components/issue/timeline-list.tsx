@@ -77,7 +77,6 @@
  */
 import {
   memo,
-  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -146,6 +145,16 @@ import {
   flattenCommentThread,
   type VirtualCommentItem,
 } from "@/lib/timeline-virtual-items";
+import {
+  createHeadTimelineWindow,
+  createInitialTimelineWindow,
+  createTailTimelineWindow,
+  expandWindowNewer,
+  expandWindowOlder,
+  focusRowInWindow,
+  reconcileTimelineWindow,
+  type TimelineWindow,
+} from "@/lib/timeline-window";
 import { groupSubIssuesByStage } from "@/lib/sub-issue-grouping";
 import { openIssuePicker } from "@/lib/issue-picker-route";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
@@ -197,6 +206,10 @@ interface Props {
   onUnmarkDuplicate?: () => void;
   /** A mark write is in flight, so the banner's action is disabled. */
   unmarkingDuplicate?: boolean;
+  /** True when opened from Inbox or with a deep-link highlight so even shorter
+   *  issues anchor cleanly at the latest comments. Long issues (> 40 rows)
+   *  automatically start tail-anchored regardless of entry point. */
+  preferLatest?: boolean;
   /** Inbox deep-link target. Root comment id OR reply id — replies live
    *  inline inside their parent's CommentCard, so a reply target scrolls
    *  to the parent's row and the card highlights the matching child. */
@@ -285,10 +298,34 @@ type TimelineListItem =
 const LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
 const MVCP_NORMAL = { startRenderingFromBottom: false } as const;
 const MVCP_DEEP_LINK = { startRenderingFromBottom: true } as const;
-/** Initial FlashList slice rendered on Frame 1 for giant issues (> 48 items):
- *  covers ~6 full screens below the header immediately while deferring layout
- *  bookkeeping for items 49..1,900 into a post-first-paint React transition. */
-const INITIAL_WINDOW_SIZE = 48;
+/** Minimum cooldown between scroll-triggered lazy window expansions so one
+ *  fling cannot cascade multiple pages in a single frame burst. */
+const LAZY_EXPAND_COOLDOWN_MS = 220;
+
+interface TimelineWindowState {
+  issueId: string;
+  total: number;
+  epoch: number;
+  highlightStamp: string;
+  window: TimelineWindow;
+}
+
+function findRowIndexForCommentId(
+  rows: readonly TimelineRow[],
+  targetId: string | undefined,
+): number | undefined {
+  if (!targetId) return undefined;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (
+      row.entry.id === targetId ||
+      row.replies.some((reply) => reply.id === targetId)
+    ) {
+      return i;
+    }
+  }
+  return undefined;
+}
 
 function extractListItemKey(item: TimelineListItem): string {
   return item.key;
@@ -337,6 +374,7 @@ export function TimelineList({
   wsSlug,
   onUnmarkDuplicate,
   unmarkingDuplicate,
+  preferLatest,
   highlightCommentId,
   highlightNonce,
   jumpToThreadId,
@@ -486,10 +524,18 @@ export function TimelineList({
   // starts at the bottom (FlashList `startRenderingFromBottom`), where the
   // FAB starts hidden. The up button starts hidden either way: at the top it
   // is pointless, and at the bottom the "caught up" state stays clean.
-  const [showJumpFab, setShowJumpFab] = useState(!highlightCommentId);
-  const showJumpFabRef = useRef(!highlightCommentId);
+  const [showJumpFab, setShowJumpFab] = useState(!(preferLatest || highlightCommentId));
+  const showJumpFabRef = useRef(!(preferLatest || highlightCommentId));
   const [showJumpTopFab, setShowJumpTopFab] = useState(false);
   const showJumpTopFabRef = useRef(false);
+  // Anti-cascade guards for scroll-driven lazy loading: `userHasDraggedRef`
+  // flips true only once the scroll offset moves past its initial settle point,
+  // preventing FlashList's initial bottom-anchored layout from firing
+  // `onStartReached` before the reader actually scrolls; `lastExpandAtRef`
+  // throttles rapid expansion bursts during fast flings.
+  const userHasDraggedRef = useRef(false);
+  const initialScrollYRef = useRef<number | null>(null);
+  const lastExpandAtRef = useRef(0);
 
   const lastDataLenRef = useRef(0);
   useEffect(() => {
@@ -507,6 +553,11 @@ export function TimelineList({
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      if (initialScrollYRef.current === null) {
+        initialScrollYRef.current = contentOffset.y;
+      } else if (Math.abs(contentOffset.y - initialScrollYRef.current) > 8) {
+        userHasDraggedRef.current = true;
+      }
       // The visible height, kept for the find landing: centring a description
       // hit needs it, and `onScroll` is the earliest point it is known without
       // adding a second layout listener to the list. A ref, not state — nothing
@@ -545,15 +596,6 @@ export function TimelineList({
     },
     [newCount],
   );
-
-  const onJumpToNew = useCallback(() => {
-    listRef.current?.scrollToEnd({ animated: true });
-    setNewCount(0);
-  }, []);
-
-  const onJumpToTop = useCallback(() => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
-  }, []);
 
   // ── Inject divider as a sentinel row before its anchor entry ──────────
   // FlatList wants a flat data[] and a stable key per row. Rather than
@@ -615,36 +657,217 @@ export function TimelineList({
     useMemo(() => selectExpandedResolved(issue.id), [issue.id]),
   );
 
-  // Unified virtualized list items:
-  //   [sub-issue header + stage headers + sub-issue rows] → [meta sections + Activity heading] → [flattened virtualized comment parts & activity rows]
+  // ── Bidirectional lazy windowing state ──────────────────────────────
+  // Long issues (> 40 rows) start anchored at the latest 25 rows with
+  // `includeHeader: false`, keeping FlashList bounded and preventing async
+  // header / sub-issue / meta-section height shifts from yanking the scroll
+  // position while loading.
+  const wantLatest = Boolean(preferLatest || highlightCommentId);
+  const highlightStamp = highlightCommentId
+    ? `${highlightCommentId}:${highlightNonce ?? ""}`
+    : "";
+
+  const [windowState, setWindowState] = useState<TimelineWindowState>(() => ({
+    issueId: issue.id,
+    total: dataWithDivider.length,
+    epoch: 0,
+    highlightStamp,
+    window: createInitialTimelineWindow({
+      totalRows: dataWithDivider.length,
+      preferLatest: wantLatest,
+      targetRowIndex: findRowIndexForCommentId(
+        dataWithDivider,
+        highlightCommentId,
+      ),
+    }),
+  }));
+
+  // Synchronous state reconciliation when the issue changes, timeline data
+  // arrives / grows / shrinks, or an inbox deep-link re-fires with a new nonce.
+  // Doing this inline (React's "adjusting state when props change" pattern)
+  // ensures FlashList mounts ONCE with the exact window on the very first frame
+  // timeline data lands — zero top-then-bottom flash.
+  let activeWindowState = windowState;
+  if (windowState.issueId !== issue.id) {
+    userHasDraggedRef.current = false;
+    activeWindowState = {
+      issueId: issue.id,
+      total: dataWithDivider.length,
+      epoch: windowState.epoch + 1,
+      highlightStamp,
+      window: createInitialTimelineWindow({
+        totalRows: dataWithDivider.length,
+        preferLatest: wantLatest,
+        targetRowIndex: findRowIndexForCommentId(
+          dataWithDivider,
+          highlightCommentId,
+        ),
+      }),
+    };
+    setWindowState(activeWindowState);
+  } else if (
+    highlightStamp !== "" &&
+    highlightStamp !== windowState.highlightStamp &&
+    dataWithDivider.length > 0
+  ) {
+    userHasDraggedRef.current = false;
+    activeWindowState = {
+      issueId: issue.id,
+      total: dataWithDivider.length,
+      epoch: windowState.epoch + 1,
+      highlightStamp,
+      window: createInitialTimelineWindow({
+        totalRows: dataWithDivider.length,
+        preferLatest: true,
+        targetRowIndex: findRowIndexForCommentId(
+          dataWithDivider,
+          highlightCommentId,
+        ),
+      }),
+    };
+    setWindowState(activeWindowState);
+  } else if (windowState.total !== dataWithDivider.length) {
+    const nextWin =
+      windowState.total === 0 && dataWithDivider.length > 0
+        ? createInitialTimelineWindow({
+            totalRows: dataWithDivider.length,
+            preferLatest: wantLatest,
+            targetRowIndex: findRowIndexForCommentId(
+              dataWithDivider,
+              highlightCommentId,
+            ),
+          })
+        : reconcileTimelineWindow(
+            windowState.window,
+            windowState.total,
+            dataWithDivider.length,
+            wantLatest,
+          );
+    activeWindowState = {
+      ...windowState,
+      total: dataWithDivider.length,
+      window: nextWin,
+    };
+    setWindowState(activeWindowState);
+  }
+
+  const windowStateRef = useRef(activeWindowState);
+  windowStateRef.current = activeWindowState;
+  const activeWindow = activeWindowState.window;
+
+  // When a long issue opens directly into tail-anchored mode, hide the
+  // "jump to bottom" FAB until the user actually scrolls up away from the tail.
+  useEffect(() => {
+    initialScrollYRef.current = null;
+    if (activeWindow.startFromBottom && activeWindow.end >= dataWithDivider.length) {
+      showJumpFabRef.current = false;
+      setShowJumpFab(false);
+    }
+  }, [activeWindowState.epoch, activeWindow.startFromBottom, activeWindow.end, dataWithDivider.length]);
+
+  const onJumpToNew = useCallback(() => {
+    setNewCount(0);
+    if (windowStateRef.current.window.end < dataWithDivider.length) {
+      userHasDraggedRef.current = false;
+      showJumpFabRef.current = false;
+      setShowJumpFab(false);
+      setWindowState((prev) => ({
+        ...prev,
+        total: dataWithDivider.length,
+        epoch: prev.epoch + 1,
+        window: createTailTimelineWindow(dataWithDivider.length),
+      }));
+    } else {
+      listRef.current?.scrollToEnd({ animated: true });
+    }
+  }, [dataWithDivider.length]);
+
+  const onJumpToTop = useCallback(() => {
+    if (
+      !windowStateRef.current.window.includeHeader ||
+      windowStateRef.current.window.start > 0
+    ) {
+      userHasDraggedRef.current = false;
+      showJumpTopFabRef.current = false;
+      setShowJumpTopFab(false);
+      setWindowState((prev) => ({
+        ...prev,
+        total: dataWithDivider.length,
+        epoch: prev.epoch + 1,
+        window: createHeadTimelineWindow(dataWithDivider.length),
+      }));
+    } else {
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    }
+  }, [dataWithDivider.length]);
+
+  const handleLoadOlderManual = useCallback(() => {
+    setWindowState((prev) => {
+      const next = expandWindowOlder(prev.window, dataWithDivider.length);
+      if (next === prev.window) return prev;
+      return { ...prev, total: dataWithDivider.length, window: next };
+    });
+  }, [dataWithDivider.length]);
+
+  const handleLoadOlderOnScroll = useCallback(() => {
+    if (!userHasDraggedRef.current) return;
+    const now = Date.now();
+    if (now - lastExpandAtRef.current < LAZY_EXPAND_COOLDOWN_MS) return;
+    lastExpandAtRef.current = now;
+    handleLoadOlderManual();
+  }, [handleLoadOlderManual]);
+
+  const handleLoadNewerManual = useCallback(() => {
+    setWindowState((prev) => {
+      const next = expandWindowNewer(prev.window, dataWithDivider.length);
+      if (next === prev.window) return prev;
+      return { ...prev, total: dataWithDivider.length, window: next };
+    });
+  }, [dataWithDivider.length]);
+
+  const handleLoadNewerOnScroll = useCallback(() => {
+    if (!userHasDraggedRef.current) return;
+    const now = Date.now();
+    if (now - lastExpandAtRef.current < LAZY_EXPAND_COOLDOWN_MS) return;
+    lastExpandAtRef.current = now;
+    handleLoadNewerManual();
+  }, [handleLoadNewerManual]);
+
+  // Unified virtualized list items — strictly bounded to the active lazy window
+  // `[activeWindow.start, activeWindow.end)` so `flattenCommentThread` and
+  // FlashList never process 1,600+ offscreen rows at once.
   const listItems = useMemo<TimelineListItem[]>(() => {
     const items: TimelineListItem[] = [];
-    if (subIssues && subIssues.length > 0) {
-      items.push({ kind: "subissue-header", key: "__subissue_header__" });
-      const groups = groupSubIssuesByStage(subIssues);
-      for (let gi = 0; gi < groups.length; gi++) {
-        const group = groups[gi]!;
-        if (group.stage != null) {
-          items.push({
-            kind: "subissue-stage",
-            key: `__subissue_stage_${group.stage}__`,
-            stage: group.stage,
-          });
-        }
-        for (const child of group.items) {
-          items.push({
-            kind: "subissue-row",
-            key: `sub:${child.id}`,
-            child,
-          });
+    if (activeWindow.includeHeader) {
+      if (subIssues && subIssues.length > 0) {
+        items.push({ kind: "subissue-header", key: "__subissue_header__" });
+        const groups = groupSubIssuesByStage(subIssues);
+        for (let gi = 0; gi < groups.length; gi++) {
+          const group = groups[gi]!;
+          if (group.stage != null) {
+            items.push({
+              kind: "subissue-stage",
+              key: `__subissue_stage_${group.stage}__`,
+              stage: group.stage,
+            });
+          }
+          for (const child of group.items) {
+            items.push({
+              kind: "subissue-row",
+              key: `sub:${child.id}`,
+              child,
+            });
+          }
         }
       }
+      items.push({ kind: "meta-sections", key: "__meta_sections__" });
     }
-    items.push({ kind: "meta-sections", key: "__meta_sections__" });
     const flattenOpts = { expandedResolvedIds, foldedRootIds };
-    for (let i = 0; i < dataWithDivider.length; i++) {
+    const start = Math.max(0, activeWindow.start);
+    const end = Math.min(dataWithDivider.length, activeWindow.end);
+    for (let i = start; i < end; i++) {
       const row = dataWithDivider[i]!;
-      const isFirst = i === 0;
+      const isFirst = i === start;
       if (row.entry.id !== DIVIDER_ID && row.entry.type === "comment") {
         const parts = flattenCommentThread(row, isFirst, flattenOpts);
         for (let p = 0; p < parts.length; p++) {
@@ -661,7 +884,15 @@ export function TimelineList({
       }
     }
     return items;
-  }, [subIssues, dataWithDivider, expandedResolvedIds, foldedRootIds]);
+  }, [
+    activeWindow.includeHeader,
+    activeWindow.start,
+    activeWindow.end,
+    subIssues,
+    dataWithDivider,
+    expandedResolvedIds,
+    foldedRootIds,
+  ]);
 
   // Auto-expand a collapsed resolved or manually folded thread when an inbox
   // deep-link or in-page find targets it or one of its replies.
@@ -704,7 +935,6 @@ export function TimelineList({
     if (!jumpToThreadId || dataWithDivider.length === 0) return;
     const stamp = `${jumpToThreadId}:${jumpNonce ?? ""}`;
     if (lastJumpRef.current === stamp) return;
-    lastJumpRef.current = stamp;
 
     const index = listItems.findIndex(
       (row) =>
@@ -712,7 +942,33 @@ export function TimelineList({
         (row.kind === "comment-resolved-bar" && row.entry.id === jumpToThreadId) ||
         (row.kind === "comment-part" && row.entry.id === jumpToThreadId),
     );
-    if (index < 0) return;
+    if (index < 0) {
+      // Target thread lies outside the current lazy window — focus a bounded
+      // window around it and let the next commit resolve `scrollToIndex`.
+      const targetRowIdx = findRowIndexForCommentId(
+        dataWithDivider,
+        jumpToThreadId,
+      );
+      if (targetRowIdx !== undefined) {
+        setWindowState((prev) => {
+          const next = focusRowInWindow(
+            prev.window,
+            targetRowIdx,
+            dataWithDivider.length,
+          );
+          if (next === prev.window) return prev;
+          userHasDraggedRef.current = false;
+          return {
+            ...prev,
+            total: dataWithDivider.length,
+            epoch: prev.epoch + 1,
+            window: next,
+          };
+        });
+      }
+      return;
+    }
+    lastJumpRef.current = stamp;
 
     // The promise rejects when the index cannot be resolved yet (FlashList
     // still measuring); swallowing it is right here — the row is on screen
@@ -723,7 +979,7 @@ export function TimelineList({
     setHighlightedId(jumpToThreadId);
     const fade = setTimeout(() => setHighlightedId(null), JUMP_HIGHLIGHT_HOLD_MS);
     return () => clearTimeout(fade);
-  }, [jumpToThreadId, jumpNonce, dataWithDivider.length, listItems]);
+  }, [jumpToThreadId, jumpNonce, dataWithDivider, listItems]);
 
   // ── In-page find step ─────────────────────────────────────────────────
   // Stepping through find hits reuses the SAME `highlightedId` channel the
@@ -757,6 +1013,22 @@ export function TimelineList({
     if (lastFindRef.current === stamp) return;
 
     if (isHeaderFindTarget(findTargetId)) {
+      // If currently in tail-windowed mode without the header mounted, switch
+      // to the head window first and defer committing `lastFindRef` until the
+      // header is on screen.
+      if (!activeWindow.includeHeader) {
+        setWindowState((prev) => {
+          if (prev.window.includeHeader) return prev;
+          userHasDraggedRef.current = false;
+          return {
+            ...prev,
+            total: dataWithDivider.length,
+            epoch: prev.epoch + 1,
+            window: createHeadTimelineWindow(dataWithDivider.length),
+          };
+        });
+        return;
+      }
       // Deliberately NOT gated on `dataWithDivider.length`: the header exists
       // whether or not the issue has comments, and an issue whose description
       // is its only prose (the case this round exists for) must still land.
@@ -834,7 +1106,30 @@ export function TimelineList({
     // where the target's row is not in `data` yet, and the scroll could then
     // never fire — the stamp would already match on the render that does have
     // it. Re-running `findIndex` on later renders is free; a lost jump is not.
-    if (index < 0) return;
+    if (index < 0) {
+      const targetRowIdx = findRowIndexForCommentId(
+        dataWithDivider,
+        findTargetId,
+      );
+      if (targetRowIdx !== undefined) {
+        setWindowState((prev) => {
+          const next = focusRowInWindow(
+            prev.window,
+            targetRowIdx,
+            dataWithDivider.length,
+          );
+          if (next === prev.window) return prev;
+          userHasDraggedRef.current = false;
+          return {
+            ...prev,
+            total: dataWithDivider.length,
+            epoch: prev.epoch + 1,
+            window: next,
+          };
+        });
+      }
+      return;
+    }
     lastFindRef.current = stamp;
 
     // Swallowed for the same reason the navigator's is: a rejection means
@@ -852,7 +1147,14 @@ export function TimelineList({
     // stamp guard would not already have allowed: the guard is keyed on
     // (targetId, nonce), and a fraction that changed under a fixed nonce would be
     // a screen bug, not a reason to scroll.
-  }, [findTargetId, findNonce, findFraction, dataWithDivider.length, listItems]);
+  }, [
+    findTargetId,
+    findNonce,
+    findFraction,
+    activeWindow.includeHeader,
+    dataWithDivider,
+    listItems,
+  ]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
@@ -955,64 +1257,44 @@ export function TimelineList({
   }, []);
 
   const ListHeader = (
-    <TimelineListHeader
-      issue={issue}
-      onUnmarkDuplicate={onUnmarkDuplicate}
-      unmarkingDuplicate={unmarkingDuplicate}
-      findHeaderFlash={findHeaderFlash}
-      onDescriptionLayout={onDescriptionLayout}
-      onSegmentLayout={onSegmentLayout}
-      descriptionFlashRect={descriptionFlashRect}
-      wsSlug={wsSlug}
-    />
+    activeWindow.includeHeader ? (
+      <TimelineListHeader
+        issue={issue}
+        onUnmarkDuplicate={onUnmarkDuplicate}
+        unmarkingDuplicate={unmarkingDuplicate}
+        findHeaderFlash={findHeaderFlash}
+        onDescriptionLayout={onDescriptionLayout}
+        onSegmentLayout={onSegmentLayout}
+        descriptionFlashRect={descriptionFlashRect}
+        wsSlug={wsSlug}
+      />
+    ) : (
+      <OlderTimelineHeader
+        olderCount={activeWindow.start}
+        issueTitle={issue.title}
+        onLoadOlder={handleLoadOlderManual}
+        onJumpToTop={onJumpToTop}
+      />
+    )
   );
 
-  // Two-phase windowing for giant lists (> 48 items): Frame 1 paints the header
-  // + first 48 virtualized rows (~6 screens) immediately; the remaining rows
-  // hydrate in a non-blocking React transition on the very next animation frame
-  // so FlashList never stalls Frame 1 measuring 1,900 offscreen rows. Disabled
-  // whenever a deep-link/jump/find target needs immediate full-list indexing.
-  const needsImmediateFullList = Boolean(
-    highlightCommentId || jumpToThreadId || findTargetId,
+  const remainingNewerCount = Math.max(
+    0,
+    dataWithDivider.length - activeWindow.end,
   );
-  const [hydratedIssueId, setHydratedIssueId] = useState<string | null>(() =>
-    needsImmediateFullList || listItems.length <= INITIAL_WINDOW_SIZE
-      ? issue.id
-      : null,
-  );
-  const isFullListReady =
-    needsImmediateFullList ||
-    hydratedIssueId === issue.id ||
-    listItems.length <= INITIAL_WINDOW_SIZE;
+  const ListFooter =
+    remainingNewerCount > 0 ? (
+      <NewerTimelineFooter
+        newerCount={remainingNewerCount}
+        onLoadNewer={handleLoadNewerManual}
+        onJumpToBottom={onJumpToNew}
+      />
+    ) : null;
 
-  useEffect(() => {
-    if (isFullListReady) return;
-    let cancelled = false;
-    const raf = requestAnimationFrame(() => {
-      if (cancelled) return;
-      startTransition(() => {
-        setHydratedIssueId(issue.id);
-      });
-    });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-    };
-  }, [isFullListReady, issue.id]);
-
-  const renderedListItems = useMemo(
-    () =>
-      isFullListReady
-        ? listItems
-        : listItems.slice(0, INITIAL_WINDOW_SIZE),
-    [isFullListReady, listItems],
-  );
-
-  const hasData = dataWithDivider.length > 0;
-  const flashListKey =
-    highlightCommentId && hasData
-      ? `hl-${highlightNonce ?? "0"}`
-      : "list";
+  // Stable key per `(issue.id, epoch)`: NEVER changes during SWR revalidation,
+  // WS appends, or lazy window expansion — eliminating the full FlashList
+  // unmount/remount jump that previously occurred when `hasData` flipped.
+  const flashListKey = `${issue.id}:${activeWindowState.epoch}`;
 
   const renderItem = useCallback(
     ({ item }: { item: TimelineListItem }) => {
@@ -1115,6 +1397,36 @@ export function TimelineList({
     ],
   );
 
+  // Stationary initial loading shell: when cold-opening an issue without cached
+  // timeline entries, wait for the timeline response before mounting FlashList.
+  // Mounting FlashList at y=0 and then remounting it at the bottom when data
+  // arrives was the primary cause of visible loading jumps on long issues.
+  if (entries === undefined && timelineLoading) {
+    return (
+      <View className="flex-1 bg-background">
+        <View className="px-4 pt-3 pb-2 border-b border-border/60">
+          <Text
+            className="text-body font-semibold text-foreground"
+            numberOfLines={2}
+          >
+            {issue.title}
+          </Text>
+        </View>
+        <View className="flex-1 items-center justify-center gap-2 px-6">
+          <ActivityIndicator />
+          <Text className="text-caption text-muted-foreground">
+            {t("timeline.loadingComments")}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  const effectiveShowJumpTop =
+    showJumpTopFab || !activeWindow.includeHeader || activeWindow.start > 0;
+  const effectiveShowJumpBottom =
+    showJumpFab || remainingNewerCount > 0;
+
   return (
     <TimelineSharedProvider
       issueId={issue.id}
@@ -1150,14 +1462,23 @@ export function TimelineList({
       <FlashList
         key={flashListKey}
         ref={listRef}
-        data={renderedListItems}
+        data={listItems}
         keyExtractor={extractListItemKey}
         ListHeaderComponent={ListHeader}
+        ListFooterComponent={ListFooter}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         maintainVisibleContentPosition={
-          highlightCommentId ? MVCP_DEEP_LINK : MVCP_NORMAL
+          activeWindow.startFromBottom ? MVCP_DEEP_LINK : MVCP_NORMAL
         }
+        onStartReached={
+          activeWindow.start > 0 ? handleLoadOlderOnScroll : undefined
+        }
+        onStartReachedThreshold={0.3}
+        onEndReached={
+          remainingNewerCount > 0 ? handleLoadNewerOnScroll : undefined
+        }
+        onEndReachedThreshold={0.4}
         drawDistance={280}
         maxItemsInRecyclePool={8}
         renderItem={renderItem}
@@ -1181,8 +1502,8 @@ export function TimelineList({
         <NewCommentChip count={newCount} onPress={onJumpToNew} />
       ) : null}
       <ScrollJumpControl
-        showJumpToTop={showJumpTopFab}
-        showJumpToBottom={showJumpFab}
+        showJumpToTop={effectiveShowJumpTop}
+        showJumpToBottom={effectiveShowJumpBottom}
         onJumpToTop={onJumpToTop}
         onJumpToBottom={onJumpToNew}
         jumpToTopLabel={t("a11y.jumpToTop")}
@@ -1193,6 +1514,121 @@ export function TimelineList({
     </TimelineSharedProvider>
   );
 }
+
+/**
+ * Compact, fixed-height header shown above tail-windowed long issues while
+ * older entries are still collapsed above. Contains zero async queries and
+ * zero variable-height markdown so it cannot cause layout shifts during load.
+ */
+const OlderTimelineHeader = memo(function OlderTimelineHeader({
+  olderCount,
+  issueTitle,
+  onLoadOlder,
+  onJumpToTop,
+}: {
+  olderCount: number;
+  issueTitle: string;
+  onLoadOlder: () => void;
+  onJumpToTop: () => void;
+}) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  return (
+    <View className="px-4 pt-3 pb-2 gap-2">
+      <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-surface-1 px-3 py-2">
+        <Text
+          className="flex-1 text-caption font-medium text-foreground"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {issueTitle}
+        </Text>
+        <Pressable
+          onPress={onJumpToTop}
+          hitSlop={8}
+          className="flex-row items-center gap-1 rounded-md bg-secondary px-2 py-1 active:opacity-70"
+          accessibilityRole="button"
+          accessibilityLabel={t("timeline.viewDetailsTop")}
+        >
+          <Ionicons
+            name="arrow-up-outline"
+            size={12}
+            color={palette.foreground}
+          />
+          <Text className="text-micro font-medium text-foreground">
+            {t("timeline.viewDetailsTop")}
+          </Text>
+        </Pressable>
+      </View>
+      <Pressable
+        onPress={onLoadOlder}
+        className="flex-row items-center justify-center gap-1.5 rounded-xl border border-border/80 bg-muted/40 py-2.5 px-3 active:opacity-70"
+        accessibilityRole="button"
+        accessibilityLabel={t("timeline.loadOlderCount", { count: olderCount })}
+      >
+        <Ionicons
+          name="chevron-up"
+          size={14}
+          color={palette.mutedForeground}
+        />
+        <Text className="text-caption font-medium text-muted-foreground">
+          {t("timeline.loadOlderCount", { count: olderCount })}
+        </Text>
+      </Pressable>
+    </View>
+  );
+});
+
+/**
+ * Compact footer shown below a head/around lazy window when newer entries
+ * remain below. Tapping loads the next slice or jumps straight to latest.
+ */
+const NewerTimelineFooter = memo(function NewerTimelineFooter({
+  newerCount,
+  onLoadNewer,
+  onJumpToBottom,
+}: {
+  newerCount: number;
+  onLoadNewer: () => void;
+  onJumpToBottom: () => void;
+}) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  return (
+    <View className="px-4 pt-3 pb-2 flex-row items-center gap-2">
+      <Pressable
+        onPress={onLoadNewer}
+        className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border/80 bg-muted/40 py-2.5 px-3 active:opacity-70"
+        accessibilityRole="button"
+        accessibilityLabel={t("timeline.loadNewerCount", { count: newerCount })}
+      >
+        <Ionicons
+          name="chevron-down"
+          size={14}
+          color={palette.mutedForeground}
+        />
+        <Text className="text-caption font-medium text-muted-foreground">
+          {t("timeline.loadNewerCount", { count: newerCount })}
+        </Text>
+      </Pressable>
+      <Pressable
+        onPress={onJumpToBottom}
+        className="flex-row items-center gap-1 rounded-xl bg-primary px-3 py-2.5 active:opacity-80"
+        accessibilityRole="button"
+        accessibilityLabel={t("timeline.jumpToLatest")}
+      >
+        <Ionicons
+          name="arrow-down"
+          size={13}
+          color={palette.primaryForeground}
+        />
+        <Text className="text-caption font-semibold text-primary-foreground">
+          {t("timeline.jumpToLatest")}
+        </Text>
+      </Pressable>
+    </View>
+  );
+});
 
 const TimelineListHeader = memo(function TimelineListHeader({
   issue,

@@ -6,7 +6,7 @@ import {
   View,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIsFocused } from "@react-navigation/native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -30,9 +30,15 @@ import {
   archivedInboxFacetsOptions,
   archivedInboxListOptions,
   archivedInboxPagesOptions,
+  inboxKeys,
   inboxListOptions,
   snoozedInboxOptions,
 } from "@/data/queries/inbox";
+import { getDisplayBaseUrl } from "@/data/server-config";
+import {
+  readInboxSnapshotSync,
+  scheduleWriteInboxSnapshot,
+} from "@/data/disk-cache";
 import {
   useArchiveAllInbox,
   useArchiveAllReadInbox,
@@ -99,12 +105,45 @@ export default function Inbox() {
   const palette = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const qc = useQueryClient();
   const { t, locale } = useTranslation();
   const isFocused = useIsFocused();
-  const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery({
+
+  // Synchronous SWR disk hydration: cold-opening Inbox renders the last
+  // persisted list immediately while revalidating in the background, and a
+  // transient refresh timeout never blanks out the user's screen.
+  const inboxDiskSnapshot = useMemo(() => {
+    if (!wsId) return null;
+    if (qc.getQueryData(inboxKeys.list(wsId)) !== undefined) return null;
+    return readInboxSnapshotSync(getDisplayBaseUrl(), wsId);
+  }, [qc, wsId]);
+
+  const {
+    data: rawItems,
+    dataUpdatedAt: rawItemsUpdatedAt,
+    isLoading,
+    error,
+    refetch,
+    isRefetching,
+  } = useQuery({
     ...inboxListOptions(wsId),
     enabled: !!wsId && isFocused,
+    ...(inboxDiskSnapshot?.items
+      ? { initialData: inboxDiskSnapshot.items, initialDataUpdatedAt: 0 }
+      : {}),
   });
+
+  useEffect(() => {
+    if (!wsId || !rawItems || rawItemsUpdatedAt <= 0) return;
+    const baseUrl = getDisplayBaseUrl();
+    if (!baseUrl) return;
+    scheduleWriteInboxSnapshot(
+      baseUrl,
+      wsId,
+      rawItems,
+      `${rawItemsUpdatedAt}:${rawItems.length}`,
+    );
+  }, [wsId, rawItems, rawItemsUpdatedAt]);
   // Dedup + drop archived to match web/desktop. See CLAUDE.md
   // "Behavioral parity" → inbox dedup incident.
   const data = useMemo(
@@ -822,9 +861,12 @@ export default function Inbox() {
           onToggleUnreadOnly={() => wsId && toggleUnreadOnly(wsId)}
           onClear={() => wsId && clearFilters(wsId)}
         />
+        {archivedError && rawArchivedItems.length > 0 ? (
+          <InboxRefreshErrorBanner onRetry={() => void refetchArchived()} />
+        ) : null}
         {archivedLoading ? (
           <InboxLoading />
-        ) : archivedError ? (
+        ) : archivedError && rawArchivedItems.length === 0 ? (
           <View className="px-4 gap-3 pt-4">
             <Text className="text-body text-destructive">
               {t("inbox.archivedLoadError")}
@@ -1011,6 +1053,9 @@ export default function Inbox() {
         onToggleIdleOnly={() => wsId && toggleIdleOnly(wsId)}
         onClear={() => wsId && clearFilters(wsId)}
       />
+      {error && rawItems !== undefined ? (
+        <InboxRefreshErrorBanner onRetry={() => void refetch()} />
+      ) : null}
       {isLoading || idleFilterPending ? (
         // `idleFilterPending` rides the same skeleton as the inbox query
         // itself: an idle selection whose task snapshot has not answered has
@@ -1018,7 +1063,7 @@ export default function Inbox() {
         // draw nothing and call it "no matches") are both worse than the
         // loading state the user already understands.
         <InboxLoading />
-      ) : error ? (
+      ) : error && rawItems === undefined ? (
         <View className="px-4 gap-3 pt-4">
           <Text className="text-body text-destructive">
             {t("inbox.loadError")}
@@ -1078,6 +1123,33 @@ export default function Inbox() {
           setSnoozeTimeOpen(false);
         }}
       />
+    </View>
+  );
+}
+
+/**
+ * Non-destructive inline banner shown when a background refresh times out or
+ * fails while cached inbox rows are already on screen. Keeps the list usable
+ * instead of replacing the screen with a full-page error.
+ */
+function InboxRefreshErrorBanner({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <View className="mx-4 mt-2 mb-1 flex-row items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+      <Text className="flex-1 text-caption text-destructive" numberOfLines={2}>
+        {t("inbox.refreshFailedBanner")}
+      </Text>
+      <Pressable
+        onPress={onRetry}
+        hitSlop={8}
+        className="rounded-md bg-background px-2.5 py-1 border border-border active:opacity-70"
+        accessibilityRole="button"
+        accessibilityLabel={t("workspace.retry")}
+      >
+        <Text className="text-caption font-medium text-foreground">
+          {t("workspace.retry")}
+        </Text>
+      </Pressable>
     </View>
   );
 }

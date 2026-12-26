@@ -28,6 +28,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import type {
   Attachment,
+  InboxItem,
   Issue,
   TimelineEntry,
   User,
@@ -38,7 +39,17 @@ const CACHE_VERSION = 1;
 const CACHE_ROOT_DIR = "multica-query-cache";
 const MAX_CACHED_ISSUES = 20;
 const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const WRITE_DEBOUNCE_MS = 450;
+// Keep disk serialization well outside the initial open & first-scroll window
+// so JSON.stringify on a large issue timeline never stalls user interaction.
+const WRITE_DEBOUNCE_MS = 1_500;
+
+export interface InboxDiskSnapshot {
+  version: number;
+  apiBaseUrl: string;
+  wsId: string;
+  items: InboxItem[];
+  savedAt: number;
+}
 
 export interface SessionDiskSnapshot {
   version: number;
@@ -170,6 +181,10 @@ function issueFilename(wsId: string, issueId: string): string {
 
 function issuePath(apiBaseUrl: string, wsId: string, issueId: string): string {
   return `${hostScopeKey(apiBaseUrl)}/${issueFilename(wsId, issueId)}`;
+}
+
+function inboxPath(apiBaseUrl: string, wsId: string): string {
+  return `${hostScopeKey(apiBaseUrl)}/inbox-${sanitizeKeySegment(wsId)}.json`;
 }
 
 function indexPath(apiBaseUrl: string): string {
@@ -386,12 +401,79 @@ export function scheduleWriteIssueSnapshot(
   pendingIssueWrites.set(key, timer);
 }
 
+// ── Inbox snapshot (per-workspace main inbox list) ──────────────────────
+
+export function readInboxSnapshotSync(
+  apiBaseUrl: string,
+  wsId: string,
+  now = Date.now(),
+): InboxDiskSnapshot | null {
+  if (!apiBaseUrl || !wsId) return null;
+  const text = adapter.readTextSync(inboxPath(apiBaseUrl, wsId));
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as Partial<InboxDiskSnapshot>;
+    if (
+      parsed.version !== CACHE_VERSION ||
+      parsed.apiBaseUrl !== apiBaseUrl ||
+      parsed.wsId !== wsId ||
+      !Array.isArray(parsed.items) ||
+      !isFresh(parsed.savedAt, now)
+    ) {
+      return null;
+    }
+    return {
+      version: CACHE_VERSION,
+      apiBaseUrl,
+      wsId,
+      items: parsed.items as InboxItem[],
+      savedAt: parsed.savedAt as number,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const pendingInboxWrites = new Map<string, ReturnType<typeof setTimeout>>();
+const lastPersistedInboxStamps = new Map<string, string>();
+
+export function scheduleWriteInboxSnapshot(
+  apiBaseUrl: string,
+  wsId: string,
+  items: InboxItem[],
+  stamp?: string,
+): void {
+  if (!apiBaseUrl || !wsId) return;
+  const key = `${apiBaseUrl}\0${wsId}`;
+  if (stamp && lastPersistedInboxStamps.get(key) === stamp) return;
+  const prev = pendingInboxWrites.get(key);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    pendingInboxWrites.delete(key);
+    if (stamp) lastPersistedInboxStamps.set(key, stamp);
+    const snapshot: InboxDiskSnapshot = {
+      version: CACHE_VERSION,
+      apiBaseUrl,
+      wsId,
+      items,
+      savedAt: Date.now(),
+    };
+    adapter.writeText(inboxPath(apiBaseUrl, wsId), JSON.stringify(snapshot));
+  }, WRITE_DEBOUNCE_MS);
+  pendingInboxWrites.set(key, timer);
+}
+
 export function cancelPendingIssueWrites(): void {
   for (const timer of pendingIssueWrites.values()) {
     clearTimeout(timer);
   }
   pendingIssueWrites.clear();
   lastPersistedStamps.clear();
+  for (const timer of pendingInboxWrites.values()) {
+    clearTimeout(timer);
+  }
+  pendingInboxWrites.clear();
+  lastPersistedInboxStamps.clear();
 }
 
 export function clearDiskCache(): void {

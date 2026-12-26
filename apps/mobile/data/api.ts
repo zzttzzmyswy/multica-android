@@ -658,6 +658,54 @@ const MAX_FILE_SIZE = 100 * 1024 * 1024;
  *  reasonable Multica payload size on cellular. */
 const FETCH_TIMEOUT_MS = 30_000;
 
+/** Timeout per attempt for inbox read endpoints: shorter than the 30s hard
+ *  ceiling so a dead keep-alive socket fails over quickly onto a fresh
+ *  connection retry instead of stalling the user for a full minute. */
+const INBOX_FETCH_TIMEOUT_MS = 20_000;
+
+/** Per-endpoint transport resilience policy for idempotent GET reads.
+ *  Kept inside `fetch()` rather than passed in the `init` bag so existing
+ *  call-site signatures (`this.fetch(path, { signal })`) stay minimal. */
+function resilientGetPolicy(
+  path: string,
+  method: string,
+): { timeoutMs: number; retries: number } {
+  if (method !== "GET" && method !== "HEAD") {
+    return { timeoutMs: FETCH_TIMEOUT_MS, retries: 0 };
+  }
+  if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
+    return { timeoutMs: INBOX_FETCH_TIMEOUT_MS, retries: 1 };
+  }
+  if (path.endsWith("/timeline") && path.startsWith("/api/issues/")) {
+    return { timeoutMs: FETCH_TIMEOUT_MS, retries: 1 };
+  }
+  return { timeoutMs: FETCH_TIMEOUT_MS, retries: 0 };
+}
+
+/** Wait `ms` milliseconds, rejecting immediately if `signal` aborts. */
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason ??
+        Object.assign(new Error("aborted"), { name: "AbortError" }),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason ??
+          Object.assign(new Error("aborted"), { name: "AbortError" }),
+      );
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Rows per archived-inbox page. 50 matches web's `listArchivedInboxPage`,
  * which pins `limit=50` for the same reason the server pins the ceiling at
@@ -848,7 +896,53 @@ class ApiClient {
 
   private async fetch<T>(
     path: string,
-    init: RequestInit & { signal?: AbortSignal } = {},
+    init: RequestInit & {
+      signal?: AbortSignal;
+      /** Per-attempt timeout ceiling in ms (defaults to endpoint policy / FETCH_TIMEOUT_MS). */
+      timeoutMs?: number;
+      /** Automatic transport retries for idempotent GET/HEAD requests on
+       *  transient status-0 timeout / dead-socket failures. */
+      retries?: number;
+    } = {},
+  ): Promise<T> {
+    const {
+      timeoutMs: explicitTimeoutMs,
+      retries: explicitRetries,
+      ...fetchInit
+    } = init;
+    const method = (fetchInit.method ?? "GET").toUpperCase();
+    const policy = resilientGetPolicy(path, method);
+    const timeoutMs = explicitTimeoutMs ?? policy.timeoutMs;
+    const maxRetries =
+      method === "GET" || method === "HEAD"
+        ? Math.max(0, explicitRetries ?? policy.retries)
+        : 0;
+
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await this.fetchOnce<T>(path, fetchInit, timeoutMs);
+      } catch (err) {
+        lastErr = err;
+        const canRetry =
+          attempt < maxRetries &&
+          !fetchInit.signal?.aborted &&
+          err instanceof ApiError &&
+          err.status === 0;
+        if (!canRetry) throw err;
+        console.warn(`[api] ↻ RETRY ${attempt + 1}/${maxRetries} ${path}`, {
+          reason: err.message,
+        });
+        await sleepWithSignal(400 * (attempt + 1), fetchInit.signal);
+      }
+    }
+    throw lastErr;
+  }
+
+  private async fetchOnce<T>(
+    path: string,
+    init: RequestInit & { signal?: AbortSignal },
+    timeoutMs: number,
   ): Promise<T> {
     const rid = createRequestId();
     const start = Date.now();
@@ -879,15 +973,14 @@ class ApiClient {
     // see facebook/react-native#42042 and livekit#4014. So we manually
     // compose a single controller that aborts on:
     //   (a) caller-side signal (TQ cancelling a stale/inactive query, etc),
-    //   (b) 30s timeout (defends against iOS suspending the network task
-    //       silently during background — fetch() then never resolves;
-    //       facebook/react-native#35384). Without this, a refetch
-    //       triggered by WS reconnect can leave the FlatList pull-to-refresh
-    //       spinner stuck on the screen indefinitely.
+    //   (b) timeoutMs ceiling (defends against suspended network tasks or
+    //       half-open NAT sockets that never resolve).
     const controller = new AbortController();
+    let timedOut = false;
     const timeoutId = setTimeout(() => {
-      controller.abort(new Error(`request timed out after ${FETCH_TIMEOUT_MS}ms`));
-    }, FETCH_TIMEOUT_MS);
+      timedOut = true;
+      controller.abort(new Error(`request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
     const callerSignal = init.signal;
     const onCallerAbort = () => controller.abort(callerSignal?.reason);
     if (callerSignal) {
@@ -897,6 +990,11 @@ class ApiClient {
 
     console.log(`[api] → ${method} ${path}`, { rid });
 
+    const cleanup = () => {
+      clearTimeout(timeoutId);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    };
+
     let res: Response;
     try {
       res = await fetch(`${getApiBaseUrl()}${path}`, {
@@ -905,12 +1003,10 @@ class ApiClient {
         headers,
       });
     } catch (err) {
-      clearTimeout(timeoutId);
-      callerSignal?.removeEventListener("abort", onCallerAbort);
+      cleanup();
       // Re-throw with a clearer message if this was our own timeout abort.
       if (
-        err instanceof Error &&
-        err.name === "AbortError" &&
+        (timedOut || (err instanceof Error && err.name === "AbortError")) &&
         !callerSignal?.aborted
       ) {
         const duration = Date.now() - start;
@@ -919,7 +1015,7 @@ class ApiClient {
           duration: `${duration}ms`,
         });
         throw new ApiError(
-          `Request timed out after ${FETCH_TIMEOUT_MS}ms`,
+          `Request timed out after ${timeoutMs}ms`,
           0,
           undefined,
         );
@@ -938,65 +1034,63 @@ class ApiClient {
       });
       throw new ApiError("Network request failed", 0, undefined);
     }
-    clearTimeout(timeoutId);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
     const duration = Date.now() - start;
 
-    if (!res.ok) {
-      // 401 sign-out hook: invoke once, let the platform layer (auth-store)
-      // clear the token + navigate. Subsequent requests in flight will also
-      // 401 and re-enter here, so the callback must be idempotent.
-      //
-      // ONLY when a credential was actually sent. A request that carried no
-      // token cannot have had a session expire: `/api/auth/refresh` runs on
-      // every cold start (a fresh install reaches it with no token at all) and
-      // public endpoints like `/api/share-links/{code}` are meant to answer
-      // anonymous callers. Firing the hook for those signed the visitor out
-      // and navigated to /login — measured on device: opening a share link on a
-      // fresh install, the preview loaded correctly and then the page was
-      // replaced by the sign-in screen.
-      if (res.status === 401 && sentCredential) {
-        this.options.onUnauthorized?.();
+    try {
+      if (!res.ok) {
+        if (res.status === 401 && sentCredential) {
+          this.options.onUnauthorized?.();
+        }
+
+        let body: unknown;
+        try {
+          body = await res.json();
+        } catch {
+          body = undefined;
+        }
+        const bodyRecord =
+          body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+        const message =
+          (bodyRecord && typeof bodyRecord.message === "string"
+            ? bodyRecord.message
+            : null) ??
+          (bodyRecord && typeof bodyRecord.error === "string" ? bodyRecord.error : null) ??
+          (res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`);
+
+        const level = res.status === 404 ? "warn" : "error";
+        console[level](`[api] ← ${res.status} ${path}`, {
+          rid,
+          duration: `${duration}ms`,
+          error: message,
+        });
+
+        throw new ApiError(message, res.status, body);
       }
 
-      let body: unknown;
-      try {
-        body = await res.json();
-      } catch {
-        body = undefined;
-      }
-      // The server's error envelope is `{"error": "..."}` (writeError /
-      // writeErrorCode in server/internal/handler/handler.go:467-477).
-      // Reading only `message` left every failure rendering as a bare status
-      // — "400 " with an empty statusText over HTTP/2 — so the handler's
-      // actual sentence never reached the user. `message` is still checked
-      // first for any endpoint that returns that shape instead.
-      const bodyRecord =
-        body && typeof body === "object" ? (body as Record<string, unknown>) : null;
-      const message =
-        (bodyRecord && typeof bodyRecord.message === "string"
-          ? bodyRecord.message
-          : null) ??
-        (bodyRecord && typeof bodyRecord.error === "string" ? bodyRecord.error : null) ??
-        (res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`);
-
-      const level = res.status === 404 ? "warn" : "error";
-      console[level](`[api] ← ${res.status} ${path}`, {
+      console.log(`[api] ← ${res.status} ${path}`, {
         rid,
         duration: `${duration}ms`,
-        error: message,
       });
 
-      throw new ApiError(message, res.status, body);
+      if (res.status === 204) return undefined as T;
+      return (await res.json()) as T;
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (
+        (timedOut || (err instanceof Error && err.name === "AbortError")) &&
+        !callerSignal?.aborted
+      ) {
+        throw new ApiError(
+          `Request timed out after ${timeoutMs}ms`,
+          0,
+          undefined,
+        );
+      }
+      if (callerSignal?.aborted) throw err;
+      throw err;
+    } finally {
+      cleanup();
     }
-
-    console.log(`[api] ← ${res.status} ${path}`, {
-      rid,
-      duration: `${duration}ms`,
-    });
-
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
   }
 
   /**

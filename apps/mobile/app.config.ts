@@ -37,7 +37,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? "Multica (Staging)"
         : "Multica (Dev)",
     slug: "multica-mobile",
-    version: "0.6.161",
+    version: "0.6.162",
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: "multica",
@@ -54,7 +54,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Convention: minor*100 + patch — keep it monotonic with every
       // `version` bump so self-hosted APK updates always upgrade. Shown as the
       // About-page "build" number (Constants.platform.android.versionCode).
-      versionCode: 761,
+      versionCode: 762,
       // Adaptive icon: separate full-bleed background + centered foreground so
       // Android launchers can mask them into circles / squiggles cleanly.
       adaptiveIcon: {
@@ -164,6 +164,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // serves no assetlinks.json; a failed verification makes Android drop the
       // filter entirely). `multica://join/<code>` covers every other host.
       "./plugins/with-share-link-intent.js",
+      // Configures Android OkHttpClientProvider with finite timeouts, HTTP/2
+      // pingInterval (20s), and retryOnConnectionFailure(true) to prevent
+      // intermittent dead-socket hangs on inbox/API reads after idle/NAT sleep.
+      "./plugins/with-okhttp-network-config.js",
     ],
     extra: { APP_ENV: env },
   };

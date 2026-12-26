@@ -43,9 +43,18 @@ export function useInboxRealtime() {
       //
       // The account-level unread summary rides along: it spans every
       // workspace, so a read/archive here must also clear the switcher dot.
+      // Coalesce bursts of inbox events (batch archives, agent completion
+      // waves, or reconnect coinciding with AppState focus) into a single
+      // invalidation sweep so the backend and OkHttp pool are not flooded by
+      // back-to-back overlapping inbox refetches.
+      let invalidateTimer: ReturnType<typeof setTimeout> | null = null;
       const invalidate = () => {
-        qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
-        invalidateInboxSummary(qc);
+        if (invalidateTimer) clearTimeout(invalidateTimer);
+        invalidateTimer = setTimeout(() => {
+          invalidateTimer = null;
+          qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+          invalidateInboxSummary(qc);
+        }, 250);
       };
 
       return [
@@ -79,6 +88,13 @@ export function useInboxRealtime() {
         // After a reconnect we don't know what we missed during the
         // downtime — refresh from server.
         ws.onReconnect(invalidate),
+
+        () => {
+          if (invalidateTimer) {
+            clearTimeout(invalidateTimer);
+            invalidateTimer = null;
+          }
+        },
       ];
     },
     [qc],
