@@ -858,6 +858,49 @@ export const EMPTY_ATTACHMENT: Attachment = {
 // wasn't updated in lock-step. `.loose()` removes that synchronisation
 // hazard — the schema validates the shape it knows about and leaves the
 // rest alone.
+// Agent question card (MUL-7067). Lenient on purpose: a question this client
+// cannot read parses to undefined and the comment renders its Markdown copy,
+// instead of one malformed payload blanking the timeline or crashing the card.
+const AgentQuestionOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional().catch(undefined),
+  recommended: z.boolean().optional().catch(undefined),
+});
+
+const AgentQuestionItemSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(["single", "multiple"]).catch("single"),
+  title: z.string().min(1),
+  description: z.string().optional().catch(undefined),
+  options: z.array(AgentQuestionOptionSchema).min(1),
+  allow_other: z.boolean().catch(true),
+});
+
+const AgentQuestionSchema = z.object({
+  text: z.string().optional().catch(undefined),
+  questions: z.array(AgentQuestionItemSchema).min(1),
+}).nullable().optional().catch(undefined);
+
+const AgentQuestionAnswerSchema = z.object({
+  question_comment_id: z.string(),
+  answers: z.array(z.object({
+    question_id: z.string(),
+    option_ids: z.array(z.string()).catch([]),
+    other: z.string().optional().catch(undefined),
+  })),
+  annotations: z.array(z.object({ quote: z.string(), note: z.string() })).optional().catch(undefined),
+  note: z.string().optional().catch(undefined),
+}).nullable().optional().catch(undefined);
+
+const agentQuestionFields = {
+  question: AgentQuestionSchema,
+  question_answer: AgentQuestionAnswerSchema,
+  question_answered_at: z.string().nullable().optional().catch(undefined),
+  question_answer_comment_id: z.string().nullable().optional().catch(undefined),
+  question_dismissed: z.boolean().optional().catch(undefined),
+};
+
 const TimelineEntrySchema = z.object({
   type: z.string(),
   id: z.string(),
@@ -882,6 +925,7 @@ const TimelineEntrySchema = z.object({
   source_task_id: z.string().nullable().optional(),
   // Tombstone marker (#8296); a malformed value reads as a live comment.
   deleted_at: z.string().nullable().optional().catch(undefined),
+  ...agentQuestionFields,
   coalesced_count: z.number().optional(),
 }).loose();
 

@@ -40,6 +40,10 @@ import {
   removeCommentSubtree,
 } from "@/lib/comment-deletion";
 import {
+  onInboxQuestionReopened,
+  refreshInboxFromPrimary,
+} from "@/data/realtime/inbox-ws-updaters";
+import {
   mapIssueRows,
   type IssueListCache,
 } from "@/data/queries/issue-list-cache";
@@ -82,6 +86,13 @@ import {
   removeBlockingWrite,
 } from "@multica/core/issues/blockers";
 import { Alert } from "react-native";
+
+export {
+  hasPendingQuestionRequest,
+  useAnswerCommentQuestion,
+  useDismissCommentQuestion,
+  usePendingQuestionRequest,
+} from "./question-comments";
 
 export type ToggleCommentReactionVars = {
   commentId: string;
@@ -403,6 +414,16 @@ export function useDeleteComment(issueId: string) {
     },
     onSuccess: (keptReplies, commentId) => {
       const key = issueKeys.timeline(wsId, issueId);
+      const prevTimeline = qc.getQueryData<TimelineEntry[]>(key);
+      const deletedEntry = prevTimeline?.find(
+        (entry) => entry.type === "comment" && entry.id === commentId,
+      );
+      const reopenedQuestionId =
+        deletedEntry?.question_answer?.question_comment_id;
+      if (wsId && reopenedQuestionId) {
+        onInboxQuestionReopened(qc, wsId, issueId, reopenedQuestionId);
+        void refreshInboxFromPrimary(qc, wsId);
+      }
       qc.setQueryData<TimelineEntry[]>(key, (old) =>
         keptReplies
           ? applyCommentDeletion(old, commentId, new Date().toISOString())

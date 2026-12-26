@@ -36,7 +36,11 @@ export type InboxItemType =
   | "autopilot_quota_exceeded"
   // Sub-issues of an issue assigned to the recipient closed (the child_done
   // system rule notifies a member assignee instead of waking an agent).
-  | "children_done";
+  | "children_done"
+  // Structured agent question card waiting for a member's answer (MUL-7067).
+  | "agent_question"
+  // Dismissed agent question converted to a personal follow-up reminder (MUL-11760).
+  | "question_follow_up";
 
 /**
  * One workspace's unread inbox count in the cross-workspace summary

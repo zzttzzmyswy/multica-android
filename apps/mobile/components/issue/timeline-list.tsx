@@ -185,6 +185,12 @@ import {
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { ScrollJumpControl } from "@/components/ui/scroll-jump-control";
 import type { MarkdownSegmentLayout } from "@/lib/markdown";
+import {
+  collectOpenQuestions,
+  computeOffscreenOpenQuestionState,
+  HIDDEN_OFFSCREEN_QUESTION,
+  type OffscreenOpenQuestionState,
+} from "@/lib/offscreen-open-question";
 
 interface Props {
   issue: Issue;
@@ -243,6 +249,9 @@ interface Props {
    *  to a previous one, or two hits inside one comment) must re-fire the
    *  scroll and re-flash, so the target alone cannot be the trigger. */
   findNonce?: string;
+  /** Reports offscreen open Agent Question Card dock pill state whenever
+   *  visibility, count, target id, or scroll direction changes. */
+  onOffscreenOpenQuestionChange?: (state: OffscreenOpenQuestionState) => void;
   /** Where inside a description segment the match sits, `0 ≤ fraction ≤ 1`, as
    *  computed by `lib/issue-find.ts` (MYS-2112). Only meaningful together with
    *  a description `findTargetId`: it is what turns "the segment that holds the
@@ -382,6 +391,7 @@ export function TimelineList({
   findTargetId,
   findNonce,
   findFraction,
+  onOffscreenOpenQuestionChange,
 }: Props) {
   const { t } = useTranslation();
   // Selection controls the Android Done toolbar and iOS tap-to-dismiss
@@ -936,6 +946,30 @@ export function TimelineList({
     const stamp = `${jumpToThreadId}:${jumpNonce ?? ""}`;
     if (lastJumpRef.current === stamp) return;
 
+    const targetRow = data.find(
+      (row) =>
+        row.entry.type === "comment" &&
+        (row.entry.id === jumpToThreadId ||
+          row.replies.some((reply) => reply.id === jumpToThreadId)),
+    );
+    if (targetRow) {
+      const needsResolvedExpand =
+        Boolean(targetRow.entry.resolved_at || targetRow.replies.some((r) => r.resolved_at)) &&
+        !expandedResolvedIds?.has(targetRow.entry.id);
+      const needsUnfold = Boolean(wsId && foldedRootIds?.has(targetRow.entry.id));
+      if (needsResolvedExpand) {
+        useResolvedExpandStore
+          .getState()
+          .setExpanded(issue.id, targetRow.entry.id, true);
+      }
+      if (needsUnfold && wsId) {
+        useCommentCollapseStore
+          .getState()
+          .toggle(wsId, issue.id, targetRow.entry.id);
+      }
+      if (needsResolvedExpand || needsUnfold) return;
+    }
+
     const index = listItems.findIndex(
       (row) =>
         (row.kind === "timeline" && row.entry.id === jumpToThreadId) ||
@@ -979,7 +1013,17 @@ export function TimelineList({
     setHighlightedId(jumpToThreadId);
     const fade = setTimeout(() => setHighlightedId(null), JUMP_HIGHLIGHT_HOLD_MS);
     return () => clearTimeout(fade);
-  }, [jumpToThreadId, jumpNonce, dataWithDivider, listItems]);
+  }, [
+    jumpToThreadId,
+    jumpNonce,
+    data,
+    dataWithDivider,
+    listItems,
+    expandedResolvedIds,
+    foldedRootIds,
+    issue.id,
+    wsId,
+  ]);
 
   // ── In-page find step ─────────────────────────────────────────────────
   // Stepping through find hits reuses the SAME `highlightedId` channel the
@@ -1156,6 +1200,70 @@ export function TimelineList({
     listItems,
   ]);
 
+  // ── Offscreen open Agent Question tracking (MUL-11773) ───────────────
+  const openQuestions = useMemo(
+    () => collectOpenQuestions(entries),
+    [entries],
+  );
+  const viewableKeysRef = useRef<Set<string>>(new Set());
+  const visibleRangeRef = useRef<{
+    min: number | null;
+    max: number | null;
+    settled: boolean;
+  }>({ min: null, max: null, settled: false });
+  const lastReportedOffscreenRef = useRef<OffscreenOpenQuestionState>(
+    HIDDEN_OFFSCREEN_QUESTION,
+  );
+  const offscreenCallbackRef = useRef(onOffscreenOpenQuestionChange);
+  offscreenCallbackRef.current = onOffscreenOpenQuestionChange;
+
+  const emitOffscreenQuestion = useCallback(() => {
+    const cb = offscreenCallbackRef.current;
+    if (!cb) return;
+    const next = computeOffscreenOpenQuestionState({
+      openQuestions,
+      listItems,
+      viewableKeys: viewableKeysRef.current,
+      viewabilitySettled:
+        visibleRangeRef.current.settled || listItems.length === 0,
+      minVisibleIndex: visibleRangeRef.current.min,
+      maxVisibleIndex: visibleRangeRef.current.max,
+      allRows: dataWithDivider,
+      windowStart: activeWindow.start,
+      windowEnd: activeWindow.end,
+    });
+    const prev = lastReportedOffscreenRef.current;
+    if (
+      prev.visible === next.visible &&
+      prev.target?.id === next.target?.id &&
+      prev.count === next.count &&
+      prev.direction === next.direction
+    ) {
+      return;
+    }
+    lastReportedOffscreenRef.current = next;
+    cb(next);
+  }, [
+    openQuestions,
+    listItems,
+    dataWithDivider,
+    activeWindow.start,
+    activeWindow.end,
+  ]);
+
+  useEffect(() => {
+    viewableKeysRef.current = new Set();
+    visibleRangeRef.current = { min: null, max: null, settled: false };
+    if (lastReportedOffscreenRef.current.visible) {
+      lastReportedOffscreenRef.current = HIDDEN_OFFSCREEN_QUESTION;
+      offscreenCallbackRef.current?.(HIDDEN_OFFSCREEN_QUESTION);
+    }
+  }, [issue.id, activeWindowState.epoch]);
+
+  useEffect(() => {
+    emitOffscreenQuestion();
+  }, [emitOffscreenQuestion]);
+
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
   const viewabilityConfig = useMemo(
@@ -1164,6 +1272,27 @@ export function TimelineList({
   );
   const handleViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
+      if (openQuestions.length > 0 && offscreenCallbackRef.current) {
+        const keys = new Set<string>();
+        let minIdx = Number.POSITIVE_INFINITY;
+        let maxIdx = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < viewableItems.length; i++) {
+          const token = viewableItems[i]!;
+          if (token.isViewable === false) continue;
+          if (typeof token.key === "string") keys.add(token.key);
+          if (typeof token.index === "number") {
+            if (token.index < minIdx) minIdx = token.index;
+            if (token.index > maxIdx) maxIdx = token.index;
+          }
+        }
+        viewableKeysRef.current = keys;
+        visibleRangeRef.current = {
+          min: Number.isFinite(minIdx) ? minIdx : null,
+          max: Number.isFinite(maxIdx) ? maxIdx : null,
+          settled: true,
+        };
+        emitOffscreenQuestion();
+      }
       if (!dividerAnchorId) return;
       if (dividerScrolledPastRef.current) return;
       const dividerIdx = listItems.findIndex(
@@ -1178,7 +1307,7 @@ export function TimelineList({
         dividerScrolledPastRef.current = true;
       }
     },
-    [dividerAnchorId, listItems],
+    [dividerAnchorId, listItems, openQuestions.length, emitOffscreenQuestion],
   );
   // FlashList v2 captures `viewabilityConfigCallbackPairs` at mount —
   // "Changing viewabilityConfig on the fly is not supported." So we wrap

@@ -197,6 +197,9 @@ function InboxDetailLabelView({
         const detail = singleLine(details.error) || singleLine(item.body);
         return detail || typeLabel(t, item.type);
       }
+      case "agent_question":
+      case "question_follow_up":
+        return typeLabel(t, item.type);
       default:
         return typeLabel(t, item.type) || item.type;
     }

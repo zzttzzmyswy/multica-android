@@ -20,6 +20,8 @@ import type {
   AgentBuilderSession,
   AgentBuilderSessionSummary,
   AgentEnvResponse,
+  AgentQuestionAnnotation,
+  AgentQuestionAnswerItem,
   AgentRunCount,
   AgentTask,
   Attachment,
@@ -361,6 +363,7 @@ import {
   FALLBACK_WEBHOOK_DELIVERY,
   AttachmentListSchema,
   AttachmentSchema,
+  AnswerCommentQuestionResponseSchema,
   ChatMessageListSchema,
   ChatMessagesPageSchema,
   CommentSchema,
@@ -404,6 +407,7 @@ import {
   EMPTY_CHAT_SESSION_LIST,
   EMPTY_CHILD_ISSUES_RESPONSE,
   EMPTY_COMMENT,
+  EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE,
   EMPTY_CRON_PREVIEW_RESPONSE,
   EMPTY_INBOX_LIST,
   EMPTY_SNOOZED_INBOX,
@@ -1346,8 +1350,12 @@ class ApiClient {
   }
 
   // --- Inbox ---
-  async listInbox(opts?: { signal?: AbortSignal }): Promise<InboxItem[]> {
-    const raw = await this.fetch<unknown>("/api/inbox", {
+  async listInbox(opts?: {
+    signal?: AbortSignal;
+    fresh?: boolean;
+  }): Promise<InboxItem[]> {
+    const path = opts?.fresh ? "/api/inbox?fresh=1" : "/api/inbox";
+    const raw = await this.fetch<unknown>(path, {
       signal: opts?.signal,
     });
     return parseWithFallback(raw, InboxListSchema, EMPTY_INBOX_LIST, {
@@ -1434,8 +1442,12 @@ class ApiClient {
   // taking down every screen that renders the workspace shell.
   async getInboxUnreadSummary(opts?: {
     signal?: AbortSignal;
+    fresh?: boolean;
   }): Promise<InboxWorkspaceUnread[]> {
-    const raw = await this.fetch<unknown>("/api/inbox/unread-summary", {
+    const path = opts?.fresh
+      ? "/api/inbox/unread-summary?fresh=1"
+      : "/api/inbox/unread-summary";
+    const raw = await this.fetch<unknown>(path, {
       signal: opts?.signal,
     });
     return parseWithFallback(
@@ -4658,6 +4670,48 @@ class ApiClient {
       ? `/api/comments/${commentId}/keep-replies`
       : `/api/comments/${commentId}`;
     await this.fetch<void>(path, { method: "DELETE" });
+  }
+
+  /**
+   * Answer an agent question card (MUL-7067). The server records the first
+   * valid answer and posts it as the member's reply under the question; a
+   * question that already closed rejects with 409 carrying the latest
+   * `question` snapshot.
+   */
+  async answerCommentQuestion(
+    commentId: string,
+    answers: AgentQuestionAnswerItem[],
+    note?: string,
+    annotations?: AgentQuestionAnnotation[],
+  ): Promise<{ question: Comment; answer: Comment; agent_started: boolean }> {
+    return this.fetchValidatedWith(
+      `/api/comments/${commentId}/question-answer`,
+      AnswerCommentQuestionResponseSchema,
+      EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          answers,
+          ...(annotations?.length ? { annotations } : {}),
+          ...(note ? { note } : {}),
+        }),
+      },
+      { endpoint: "POST /api/comments/:id/question-answer" },
+    );
+  }
+
+  /**
+   * Dismiss an agent question card without answering it (MUL-11760). Returns
+   * the closed question comment; posts no reply and starts no agent.
+   */
+  async dismissCommentQuestion(commentId: string): Promise<Comment> {
+    return this.fetchValidatedWith(
+      `/api/comments/${commentId}/question-dismiss`,
+      CommentSchema,
+      EMPTY_COMMENT,
+      { method: "POST" },
+      { endpoint: "POST /api/comments/:id/question-dismiss" },
+    );
   }
 
   // POST /api/comments/:id/resolve — marks the thread root resolved; only

@@ -52,6 +52,78 @@ function isValidAttachment(a: unknown): boolean {
   return isPlainObject(a) && typeof a.id === "string";
 }
 
+function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) return false;
+  }
+  return true;
+}
+
+const QUESTION_KEYS = new Set(["text", "questions"]);
+const QUESTION_ITEM_KEYS = new Set(["id", "type", "title", "description", "options", "allow_other"]);
+const QUESTION_OPTION_KEYS = new Set(["id", "label", "description", "recommended"]);
+const QUESTION_ANSWER_KEYS = new Set(["question_comment_id", "answers", "annotations", "note"]);
+const QUESTION_ANSWER_ITEM_KEYS = new Set(["question_id", "option_ids", "other"]);
+const QUESTION_ANNOTATION_KEYS = new Set(["quote", "note"]);
+
+/**
+ * Returns true when `q` is already in exact Zod-parsed shape (zero coercion,
+ * zero key stripping needed). Otherwise returns false so the caller delegates
+ * to `TimelineEntriesSchema` for lenient `.catch(...)` normalization.
+ */
+function isExactAgentQuestion(q: unknown): boolean {
+  if (q === undefined || q === null) return true;
+  if (!isPlainObject(q) || !hasOnlyKeys(q, QUESTION_KEYS)) return false;
+  if (q.text !== undefined && typeof q.text !== "string") return false;
+  if (!Array.isArray(q.questions) || q.questions.length === 0) return false;
+  for (let i = 0; i < q.questions.length; i++) {
+    const item = q.questions[i];
+    if (!isPlainObject(item) || !hasOnlyKeys(item, QUESTION_ITEM_KEYS)) return false;
+    if (typeof item.id !== "string" || item.id.length === 0) return false;
+    if (item.type !== "single" && item.type !== "multiple") return false;
+    if (typeof item.title !== "string" || item.title.length === 0) return false;
+    if (item.description !== undefined && typeof item.description !== "string") return false;
+    if (typeof item.allow_other !== "boolean") return false;
+    if (!Array.isArray(item.options) || item.options.length === 0) return false;
+    for (let j = 0; j < item.options.length; j++) {
+      const opt = item.options[j];
+      if (!isPlainObject(opt) || !hasOnlyKeys(opt, QUESTION_OPTION_KEYS)) return false;
+      if (typeof opt.id !== "string" || opt.id.length === 0) return false;
+      if (typeof opt.label !== "string" || opt.label.length === 0) return false;
+      if (opt.description !== undefined && typeof opt.description !== "string") return false;
+      if (opt.recommended !== undefined && typeof opt.recommended !== "boolean") return false;
+    }
+  }
+  return true;
+}
+
+function isExactAgentQuestionAnswer(a: unknown): boolean {
+  if (a === undefined || a === null) return true;
+  if (!isPlainObject(a) || !hasOnlyKeys(a, QUESTION_ANSWER_KEYS)) return false;
+  if (typeof a.question_comment_id !== "string") return false;
+  if (a.note !== undefined && typeof a.note !== "string") return false;
+  if (!Array.isArray(a.answers)) return false;
+  for (let i = 0; i < a.answers.length; i++) {
+    const ans = a.answers[i];
+    if (!isPlainObject(ans) || !hasOnlyKeys(ans, QUESTION_ANSWER_ITEM_KEYS)) return false;
+    if (typeof ans.question_id !== "string") return false;
+    if (!Array.isArray(ans.option_ids)) return false;
+    for (let j = 0; j < ans.option_ids.length; j++) {
+      if (typeof ans.option_ids[j] !== "string") return false;
+    }
+    if (ans.other !== undefined && typeof ans.other !== "string") return false;
+  }
+  if (a.annotations !== undefined) {
+    if (!Array.isArray(a.annotations)) return false;
+    for (let i = 0; i < a.annotations.length; i++) {
+      const ann = a.annotations[i];
+      if (!isPlainObject(ann) || !hasOnlyKeys(ann, QUESTION_ANNOTATION_KEYS)) return false;
+      if (typeof ann.quote !== "string" || typeof ann.note !== "string") return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Validates `raw` against the `TimelineEntriesSchema` contract without
  * allocating Zod result envelopes. Returns the validated `TimelineEntry[]` on
@@ -112,21 +184,48 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       }
     }
 
-    // `.catch(undefined)` parity for `revision` and `deleted_at`:
-    // Valid payloads need zero allocation; only a drifted value clones.
-    const badRevision =
-      item.revision !== undefined &&
-      (typeof item.revision !== "number" || !Number.isFinite(item.revision));
-    const badDeletedAt =
-      item.deleted_at !== undefined &&
-      item.deleted_at !== null &&
-      typeof item.deleted_at !== "string";
+    // Complex nested agent question fields: zero-cost check when absent;
+    // clean server payloads stay on the zero-clone fast path; any coercion or
+    // malformed nested field delegates to `TimelineEntriesSchema` so `.catch()`
+    // semantics stay identical.
+    const q = item.question;
+    if (q !== undefined && !isExactAgentQuestion(q)) return null;
+    const qa = item.question_answer;
+    if (qa !== undefined && !isExactAgentQuestionAnswer(qa)) return null;
 
-    if (badRevision || badDeletedAt) {
+    // `.catch(undefined)` parity for `revision`, `deleted_at`, and scalar
+    // agent question metadata: valid payloads need zero allocation; only a
+    // drifted value clones.
+    const rev = item.revision;
+    const del = item.deleted_at;
+    const qAt = item.question_answered_at;
+    const qCid = item.question_answer_comment_id;
+    const qDis = item.question_dismissed;
+    const badRevision =
+      rev !== undefined && (typeof rev !== "number" || !Number.isFinite(rev));
+    const badDeletedAt =
+      del !== undefined && del !== null && typeof del !== "string";
+    const badQuestionAnsweredAt =
+      qAt !== undefined && qAt !== null && typeof qAt !== "string";
+    const badQuestionAnswerCommentId =
+      qCid !== undefined && qCid !== null && typeof qCid !== "string";
+    const badQuestionDismissed =
+      qDis !== undefined && typeof qDis !== "boolean";
+
+    if (
+      badRevision ||
+      badDeletedAt ||
+      badQuestionAnsweredAt ||
+      badQuestionAnswerCommentId ||
+      badQuestionDismissed
+    ) {
       if (!cloned) cloned = (raw as TimelineEntry[]).slice();
       const copy: Record<string, unknown> = { ...item };
       if (badRevision) copy.revision = undefined;
       if (badDeletedAt) copy.deleted_at = undefined;
+      if (badQuestionAnsweredAt) copy.question_answered_at = undefined;
+      if (badQuestionAnswerCommentId) copy.question_answer_comment_id = undefined;
+      if (badQuestionDismissed) copy.question_dismissed = undefined;
       cloned[i] = copy as unknown as TimelineEntry;
     }
   }

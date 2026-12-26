@@ -100,7 +100,24 @@ export type {
   SnoozedInboxIssue,
 } from "./inbox";
 export type { NotificationGroupKey, NotificationGroupValue, NotificationPreferences, NotificationPreferenceResponse } from "./notification-preference";
-export type { Comment, CommentType, CommentAuthorType, CommentTriggerPreview, CommentTriggerPreviewAgent, CommentTriggerSource, CommentTriggerOutcome, CommentTriggerStatus, Reaction } from "./comment";
+export type {
+  AgentQuestion,
+  AgentQuestionAnnotation,
+  AgentQuestionAnswer,
+  AgentQuestionAnswerItem,
+  AgentQuestionFields,
+  AgentQuestionItem,
+  AgentQuestionOption,
+  Comment,
+  CommentType,
+  CommentAuthorType,
+  CommentTriggerPreview,
+  CommentTriggerPreviewAgent,
+  CommentTriggerSource,
+  CommentTriggerOutcome,
+  CommentTriggerStatus,
+  Reaction,
+} from "./comment";
 export type { Label, LabelResourceType, CreateLabelRequest, UpdateLabelRequest, ListLabelsResponse, IssueLabelsResponse, ResourceLabelsResponse } from "./label";
 export type { IssueProperty, IssuePropertyType, IssuePropertyOption, IssuePropertyConfig, IssuePropertyValue, IssuePropertyValues, IssuePropertyActorRef, IssuePropertyActorKind, ScalarIssuePropertyType, CreatePropertyRequest, UpdatePropertyRequest, ListPropertiesResponse, IssuePropertiesResponse } from "./property";
 export {
