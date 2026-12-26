@@ -1,4 +1,4 @@
-import type { CommentAuthorType, Reaction } from "./comment";
+import type { AgentQuestionFields, CommentAuthorType, Reaction } from "./comment";
 import type { Attachment } from "./attachment";
 
 export interface AssigneeFrequencyEntry {
@@ -7,7 +7,7 @@ export interface AssigneeFrequencyEntry {
   frequency: number;
 }
 
-export interface TimelineEntry {
+export interface TimelineEntry extends AgentQuestionFields {
   type: "activity" | "comment";
   id: string;
   actor_type: string;

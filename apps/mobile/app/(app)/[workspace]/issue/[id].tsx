@@ -41,6 +41,12 @@ import {
   type HeaderActionKey,
 } from "@/lib/issue-header-actions";
 import { InlineCommentComposer } from "@/components/issue/inline-comment-composer";
+import { OpenQuestionJumpPill } from "@/components/issue/open-question-pill";
+import {
+  HIDDEN_OFFSCREEN_QUESTION,
+  type OffscreenOpenQuestionState,
+} from "@/lib/offscreen-open-question";
+import { actorNameText } from "@/lib/actor-name-state";
 import {
   issueDetailOptions,
   issueKeys,
@@ -162,6 +168,13 @@ export default function IssueDetail() {
   const onJumpToThread = useCallback((threadId: string) => {
     setJumpTarget({ id: threadId, nonce: String(Date.now()) });
   }, []);
+  const [offscreenQuestion, setOffscreenQuestion] =
+    useState<OffscreenOpenQuestionState>(HIDDEN_OFFSCREEN_QUESTION);
+  const onJumpToOpenQuestion = useCallback(() => {
+    if (offscreenQuestion.target) {
+      onJumpToThread(offscreenQuestion.target.id);
+    }
+  }, [offscreenQuestion.target, onJumpToThread]);
 
   // ── In-page find (web's Cmd/Ctrl+F) ───────────────────────────────────
   // State lives here rather than in a hook so the search itself stays a pure
@@ -941,6 +954,7 @@ export default function IssueDetail() {
             wsSlug={wsSlug}
             onUnmarkDuplicate={onUnmarkDuplicate}
             unmarkingDuplicate={unmarkDuplicate.isPending}
+            onOffscreenOpenQuestionChange={setOffscreenQuestion}
           />
           {/* In-page find bar. Floats over the timeline so the reader keeps
               seeing the document it is scrolling — a sheet would cover the
@@ -970,6 +984,23 @@ export default function IssueDetail() {
               timeline reads as unfinished. The full-screen lists deliberately
               omit it so several edits can be chained. */}
           <BatchActionBar issues={children.data ?? []} oneShot />
+          {offscreenQuestion.visible && offscreenQuestion.target ? (
+            <OpenQuestionJumpPill
+              direction={offscreenQuestion.direction}
+              count={offscreenQuestion.count}
+              askerName={actorNameText(
+                resolveActorName(
+                  offscreenQuestion.target.actor_type as
+                    | "member"
+                    | "agent"
+                    | null
+                    | undefined,
+                  offscreenQuestion.target.actor_id,
+                ),
+              )}
+              onPress={onJumpToOpenQuestion}
+            />
+          ) : null}
           <InlineCommentComposer issueId={id} />
         </View>
       )}

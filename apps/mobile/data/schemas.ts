@@ -175,10 +175,68 @@ export const AttachmentSchema: z.ZodType<Attachment> = z.object({
 export const AttachmentListSchema = z.array(AttachmentSchema).default([]);
 export const EMPTY_ATTACHMENT_LIST: Attachment[] = [];
 
+/** Agent question card (MUL-7067). Lenient on purpose: a question this client
+ *  cannot read parses to undefined and the comment renders its Markdown copy,
+ *  instead of one malformed payload blanking the timeline or crashing the card.
+ *  Mirrors `packages/core/api/schemas.ts` in v0.17.4-myswy.1. */
+export const AgentQuestionOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional().catch(undefined),
+  recommended: z.boolean().optional().catch(undefined),
+});
+
+export const AgentQuestionItemSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(["single", "multiple"]).catch("single"),
+  title: z.string().min(1),
+  description: z.string().optional().catch(undefined),
+  options: z.array(AgentQuestionOptionSchema).min(1),
+  allow_other: z.boolean().catch(true),
+});
+
+export const AgentQuestionSchema = z
+  .object({
+    text: z.string().optional().catch(undefined),
+    questions: z.array(AgentQuestionItemSchema).min(1),
+  })
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+export const AgentQuestionAnswerSchema = z
+  .object({
+    question_comment_id: z.string(),
+    answers: z.array(
+      z.object({
+        question_id: z.string(),
+        option_ids: z.array(z.string()).catch([]),
+        other: z.string().optional().catch(undefined),
+      }),
+    ),
+    annotations: z
+      .array(z.object({ quote: z.string(), note: z.string() }))
+      .optional()
+      .catch(undefined),
+    note: z.string().optional().catch(undefined),
+  })
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+export const agentQuestionFields = {
+  question: AgentQuestionSchema,
+  question_answer: AgentQuestionAnswerSchema,
+  question_answered_at: z.string().nullable().optional().catch(undefined),
+  question_answer_comment_id: z.string().nullable().optional().catch(undefined),
+  question_dismissed: z.boolean().optional().catch(undefined),
+};
+
 /** Comment write endpoints all return a full Comment. Used by createComment /
- *  updateComment / resolveComment / unresolveComment via fetchValidatedWith.
- *  Empty fallback yields `id: ""` so downstream code (the mutations'
- *  onSuccess writers) can detect drift and fall back to invalidate. */
+ *  updateComment / resolveComment / unresolveComment / dismissCommentQuestion
+ *  via fetchValidatedWith. Empty fallback yields `id: ""` so downstream code
+ *  (the mutations' onSuccess writers) can detect drift and fall back to
+ *  invalidate. */
 export const CommentSchema = z.object({
   id: z.string(),
   issue_id: z.string().default(""),
@@ -195,6 +253,7 @@ export const CommentSchema = z.object({
   resolved_by_type: z.string().nullable().default(null),
   resolved_by_id: z.string().nullable().default(null),
   source_task_id: z.string().nullable().optional(),
+  deleted_at: z.string().nullable().optional().catch(undefined),
   // The aggregate optimistic-concurrency token (MYS-2132). Optional because
   // older servers do not send it; `.catch(undefined)` so a malformed value
   // downgrades to "no token" instead of failing the whole response. Losing it
@@ -205,6 +264,7 @@ export const CommentSchema = z.object({
   // The parent issue's revision after this mutation bumped it. Same
   // optional/lenient treatment, and same consumer (`useEditComment`).
   issue_revision: z.number().optional().catch(undefined),
+  ...agentQuestionFields,
 }).loose() as unknown as z.ZodType<Comment>;
 
 export const EMPTY_COMMENT: Comment = {
@@ -222,6 +282,33 @@ export const EMPTY_COMMENT: Comment = {
   resolved_at: null,
   resolved_by_type: null,
   resolved_by_id: null,
+};
+
+/** Response of `POST /api/comments/{id}/question-answer` (MUL-7067): the
+ *  answered question and the member's answer comment. An unreadable response
+ *  degrades to empty ids, which the caller treats as "refresh the timeline". */
+export const AnswerCommentQuestionResponseSchema = z
+  .object({
+    question: CommentSchema,
+    answer: CommentSchema,
+    // False only when the answer is saved but the asking agent did not start.
+    // Servers before this field always started it.
+    agent_started: z
+      .boolean()
+      .optional()
+      .catch(undefined)
+      .transform((v) => v ?? true),
+  })
+  .loose();
+
+export const EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE: {
+  question: Comment;
+  answer: Comment;
+  agent_started: boolean;
+} = {
+  question: EMPTY_COMMENT,
+  answer: EMPTY_COMMENT,
+  agent_started: true,
 };
 
 /** Agent this comment WOULD trigger — same shape as core's

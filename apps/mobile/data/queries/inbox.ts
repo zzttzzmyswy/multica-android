@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type { ArchivedInboxPage, InboxItem } from "@multica/core/types";
 import { api, ApiError } from "@/data/api";
+import { isAnyInboxReadFresh, isInboxReadFresh } from "./inbox-freshness";
 import { isIssueUuid } from "@multica/core/issues";
 import {
   normalizeInboxFilters,
@@ -120,7 +121,10 @@ function inboxRetryDelay(attemptIndex: number): number {
 export const inboxListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: inboxKeys.list(wsId),
-    queryFn: ({ signal }) => api.listInbox({ signal }),
+    queryFn: ({ signal, client }) => {
+      const fresh = wsId ? isInboxReadFresh(client, wsId) : false;
+      return api.listInbox(fresh ? { signal, fresh: true } : { signal });
+    },
     enabled: !!wsId,
     retry: shouldRetryInboxQuery,
     retryDelay: inboxRetryDelay,
@@ -156,7 +160,12 @@ export const snoozedInboxOptions = (wsId: string | null) =>
 export const inboxUnreadSummaryOptions = () =>
   queryOptions({
     queryKey: inboxKeys.unreadSummary(),
-    queryFn: ({ signal }) => api.getInboxUnreadSummary({ signal }),
+    queryFn: ({ signal, client }) => {
+      const fresh = isAnyInboxReadFresh(client);
+      return api.getInboxUnreadSummary(
+        fresh ? { signal, fresh: true } : { signal },
+      );
+    },
     retry: shouldRetryInboxQuery,
     retryDelay: inboxRetryDelay,
   });
@@ -285,8 +294,11 @@ export function inboxBucketOptions(
   const archived = bucket === "archived";
   return {
     queryKey: archived ? inboxKeys.archived(wsId) : inboxKeys.list(wsId),
-    queryFn: ({ signal }) =>
-      archived ? api.listArchivedInbox({ signal }) : api.listInbox({ signal }),
+    queryFn: ({ signal, client }) => {
+      if (archived) return api.listArchivedInbox({ signal });
+      const fresh = wsId ? isInboxReadFresh(client, wsId) : false;
+      return api.listInbox(fresh ? { signal, fresh: true } : { signal });
+    },
     enabled: !!wsId,
   };
 }

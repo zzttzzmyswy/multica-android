@@ -209,6 +209,8 @@ export const INBOX_TYPE_KEYS: Record<InboxItemType, string> = {
   autopilot_paused: "autopilot_paused",
   autopilot_quota_exceeded: "autopilot_quota_exceeded",
   children_done: "children_done",
+  agent_question: "agent_question",
+  question_follow_up: "question_follow_up",
 };
 
 /** `runtimes.health.*` — the derived four-way health. */

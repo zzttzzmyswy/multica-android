@@ -36,6 +36,17 @@ const ISSUE_ENTITY_PATTERN = /\b(sub-?)?issues?\b/i;
  */
 const PROBLEM_SENSE_KEYS = [
   "agents.new.ai.description", // "will ask focused questions"
+  // Agent Question Cards (MUL-7067, MUL-11760): literal questions asked by an agent, never the issue entity.
+  "comment.question.alreadyAnswered",
+  "comment.question.alreadyDismissed",
+  "comment.question.dismissAllConfirmTitle",
+  "comment.question.dismissConfirmTitle",
+  "comment.question.dismissFailed",
+  "comment.question.dismissNotAllowed",
+  "comment.question.dockCount_one",
+  "comment.question.dockCount_other",
+  "comment.question.dockSingle",
+  "comment.question.notAllowed",
   "usage.errors.byAgent", // "Top offenders" — failed runs, not filed issues
   // "check the result and continue if it looks right" — 没有问题 is "if nothing
   // is wrong", the problem sense. Upstream's own zh-Hans bundle renders this

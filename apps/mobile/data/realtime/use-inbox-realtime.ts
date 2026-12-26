@@ -30,6 +30,7 @@ import {
   invalidateInboxSummary,
   patchInboxIssueStatus,
 } from "./inbox-ws-updaters";
+import { handleCommentUpdatedQuestionSync } from "@/data/mutations/question-comments";
 
 export function useInboxRealtime() {
   const qc = useQueryClient();
@@ -72,7 +73,10 @@ export function useInboxRealtime() {
         ws.on("inbox:batch-read", invalidate),
         ws.on("inbox:batch-archived", invalidate),
 
-        // Cross-cutting: issue events that need to patch inbox state.
+        // Cross-cutting: issue & comment events that affect inbox state.
+        ws.on("comment:updated", (payload) => {
+          handleCommentUpdatedQuestionSync(qc, wsId, payload.comment);
+        }),
         ws.on("issue:updated", (payload) => {
           patchInboxIssueStatus(
             qc,

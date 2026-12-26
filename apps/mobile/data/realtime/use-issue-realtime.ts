@@ -61,6 +61,7 @@ import {
   removeFromMyIssuesList,
   removeIssueReaction,
 } from "./issue-ws-updaters";
+import { handleCommentUpdatedQuestionSync } from "@/data/mutations/question-comments";
 
 type TaskEventPayload =
   | TaskQueuedPayload
@@ -177,6 +178,7 @@ export function useIssueRealtime(
         }),
         ws.on("comment:updated", (payload) => {
           if (payload.comment.issue_id !== issueId) return;
+          handleCommentUpdatedQuestionSync(qc, wsId, payload.comment);
           const entry = commentToTimelineEntry(payload.comment);
           patchTimelineEntry(
             qc,

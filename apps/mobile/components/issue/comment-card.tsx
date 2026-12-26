@@ -73,6 +73,14 @@ import {
 import { useResolvedExpandStore } from "@/data/stores/resolved-expand-store";
 import { commentPreview } from "@/lib/comment-collapse";
 import { isDeletedComment } from "@/lib/comment-deletion";
+import {
+  commentQuestion,
+  hasQuestionAnswer,
+} from "@/lib/agent-question";
+import {
+  AgentQuestionAnswerBody,
+  AgentQuestionBody,
+} from "./agent-question-card";
 import { actorNameText, joinedActorNames } from "@/lib/actor-name-state";
 import {
   REVISION_CONFLICT_KEY,
@@ -944,6 +952,8 @@ function CommentBodyShared(
 
   const canOfferEdit =
     entry.actor_type === "member" &&
+    !entry.question &&
+    !entry.question_answer &&
     (entry.actor_id === shared.userId || canManageRole(shared.role));
 
   const openEditor = useCallback(() => {
@@ -1011,6 +1021,8 @@ function CommentBodyStandalone(props: CommentBodyProps) {
   const [draft, setDraft] = useState("");
   const canOfferEdit =
     entry.actor_type === "member" &&
+    !entry.question &&
+    !entry.question_answer &&
     (entry.actor_id === userId || canManageRole(role));
   const openEditorStandalone = useCallback(() => {
     const content = entry.content ?? "";
@@ -1197,6 +1209,12 @@ function CommentBodyView({
     );
   }
 
+  const question = commentQuestion(entry);
+  const showQuestionAnswer = !question && hasQuestionAnswer(entry);
+  const foldedPreviewSource = question
+    ? question.text || question.questions[0]?.title || entry.content
+    : entry.content;
+
   const body = (
     <View className="gap-2">
       <View className="flex-row items-center gap-2">
@@ -1277,7 +1295,7 @@ function CommentBodyView({
             ellipsizeMode="tail"
             className="min-w-0 flex-1 text-caption text-muted-foreground"
           >
-            {commentPreview(entry.content)}
+            {commentPreview(foldedPreviewSource)}
           </Text>
         ) : null}
         {isFolded && replyCount > 0 ? (
@@ -1302,6 +1320,23 @@ function CommentBodyView({
               editBase={editBase}
               setEditBase={setEditBase}
               onClose={onCancelEdit}
+            />
+          ) : question ? (
+            <AgentQuestionBody
+              issueId={issueId}
+              entry={entry}
+              question={question}
+              attachments={attachments}
+              downloadSource={downloadSource}
+              selectable={isSelecting}
+            />
+          ) : showQuestionAnswer ? (
+            <AgentQuestionAnswerBody
+              issueId={issueId}
+              entry={entry}
+              attachments={attachments}
+              downloadSource={downloadSource}
+              selectable={isSelecting}
             />
           ) : entry.content ? (
             <Markdown

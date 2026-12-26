@@ -10,6 +10,7 @@
  * cookies, desktop uses localStorage via StorageAdapter.
  */
 import { create } from "zustand";
+import { resetAllRegisteredDrafts } from "@multica/core/drafts";
 import type { User, Workspace } from "@multica/core/types";
 import { api, ApiError } from "./api";
 import { clearToken, getToken, setToken } from "./secure-storage";
@@ -90,6 +91,7 @@ export const useAuthStore = create<AuthState>((set) => ({
           if (err instanceof ApiError && err.status === 401) {
             await clearToken();
             clearDiskCache();
+            resetAllRegisteredDrafts();
             api.setToken(null);
             set({ user: null, isLoading: false });
           }
@@ -108,6 +110,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       if (err instanceof ApiError && err.status === 401) {
         await clearToken();
         clearDiskCache();
+        resetAllRegisteredDrafts();
         api.setToken(null);
       }
       set({ user: null, isLoading: false });
@@ -131,6 +134,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   logout: async () => {
     await clearToken();
     clearDiskCache();
+    resetAllRegisteredDrafts();
     api.setToken(null);
     set({ user: null });
   },

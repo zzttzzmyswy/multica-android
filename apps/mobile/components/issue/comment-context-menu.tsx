@@ -137,7 +137,9 @@ function useCommentLongPressCore(
     // `canModerate` is null-role safe: an unresolved list is not a manager.
     const canModerate = canManageRole(role);
     const canEditEntry =
-      isOwn || (canModerate && entry.actor_type === "member");
+      !entry.question &&
+      !entry.question_answer &&
+      (isOwn || (canModerate && entry.actor_type === "member"));
     const canDeleteEntry = isOwn || canModerate;
     // Resolved once — the delete confirmation and the reply target both want
     // the author's display name, and they want the SAME one: the user opened

@@ -493,5 +493,22 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
     // would turn the tombstone back into a blank live comment in the cache and
     // the card would render an empty bubble the reader cannot explain.
     deleted_at: comment.deleted_at,
+    // Carry revision and structured agent question fields when present so
+    // live answer/dismiss/reopen updates patch the card in place without
+    // losing state or forcing a full timeline refetch.
+    ...(comment.revision !== undefined ? { revision: comment.revision } : {}),
+    ...(comment.question !== undefined ? { question: comment.question } : {}),
+    ...(comment.question_answer !== undefined
+      ? { question_answer: comment.question_answer }
+      : {}),
+    ...(comment.question_answered_at !== undefined
+      ? { question_answered_at: comment.question_answered_at }
+      : {}),
+    ...(comment.question_answer_comment_id !== undefined
+      ? { question_answer_comment_id: comment.question_answer_comment_id }
+      : {}),
+    ...(comment.question_dismissed !== undefined
+      ? { question_dismissed: comment.question_dismissed }
+      : {}),
   };
 }
