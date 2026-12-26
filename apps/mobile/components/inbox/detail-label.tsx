@@ -10,6 +10,7 @@
  * Web is i18n-driven (useT). Mobile v1 is English-only; when mobile ships
  * i18n, mirror the namespace structure.
  */
+import { memo, useCallback } from "react";
 import { View } from "react-native";
 import type {
   InboxItem,
@@ -22,10 +23,16 @@ import { Text } from "@/components/ui/text";
 import { StatusIcon } from "@/components/ui/status-icon";
 import { PriorityIcon } from "@/components/ui/priority-icon";
 import { useActorLookup } from "@/data/use-actor-name";
+import {
+  useActorLookupContext,
+  useStatusCatalogContext,
+  type ActorLookupValue,
+  type IssueStatusesValue,
+} from "@/data/actor-display-context";
+import { isIssueStatusCategory } from "@/lib/issue-status-catalog";
 import { actorNameText } from "@/lib/actor-name-state";
 import { cn } from "@/lib/utils";
 import { issuePriorityLabel } from "@/lib/issue-status";
-import { useStatusLabel } from "@/lib/status-options";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
 
@@ -46,18 +53,61 @@ function singleLine(value: string | null | undefined): string {
   return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
-export function InboxDetailLabel({
-  item,
-  className,
-}: {
+export const InboxDetailLabel = memo(function InboxDetailLabel(props: {
+  item: InboxItem;
+  className?: string;
+}) {
+  const sharedLookup = useActorLookupContext();
+  const sharedStatus = useStatusCatalogContext();
+  if (sharedLookup && sharedStatus) {
+    return (
+      <InboxDetailLabelView
+        {...props}
+        resolveActorName={sharedLookup.resolveActorName}
+        statusCatalog={sharedStatus}
+      />
+    );
+  }
+  return <InboxDetailLabelStandalone {...props} />;
+});
+
+function InboxDetailLabelStandalone(props: {
   item: InboxItem;
   className?: string;
 }) {
   const { resolveActorName } = useActorLookup();
+  const statusCatalog = useIssueStatuses();
+  return (
+    <InboxDetailLabelView
+      {...props}
+      resolveActorName={resolveActorName}
+      statusCatalog={statusCatalog}
+    />
+  );
+}
+
+function InboxDetailLabelView({
+  item,
+  className,
+  resolveActorName,
+  statusCatalog,
+}: {
+  item: InboxItem;
+  className?: string;
+  resolveActorName: ActorLookupValue["resolveActorName"];
+  statusCatalog: IssueStatusesValue;
+}) {
   const { t } = useTranslation();
   const intlLocale = useIntlLocale();
-  const statusLabel = useStatusLabel();
-  const statusCatalog = useIssueStatuses();
+  const statusLabel = useCallback(
+    (statusKey: string): string => {
+      if (isIssueStatusCategory(statusKey)) {
+        return t(`enum.status.${statusKey}`);
+      }
+      return statusCatalog.entryOf(statusKey)?.name ?? statusKey;
+    },
+    [t, statusCatalog],
+  );
   const details = item.details ?? {};
 
   // Cases with inline icons → Row layout.

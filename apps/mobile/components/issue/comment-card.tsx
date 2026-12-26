@@ -22,7 +22,7 @@
  * when expanded the resolved indicator stays at the top of the body so the
  * user keeps the "this thread is resolved" signal even while reading.
  */
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -1174,8 +1174,11 @@ function CommentBodyView({
 
   const onCancelEdit = useCallback(() => setEditing(false), [setEditing]);
 
+  const wasPressedRef = useRef(false);
   useEffect(() => {
     if (isSelecting) return;
+    if (longPress.isPressed === wasPressedRef.current) return;
+    wasPressedRef.current = longPress.isPressed;
     onPressChange?.(entry.id, longPress.isPressed);
   }, [longPress.isPressed, entry.id, isSelecting, onPressChange]);
 

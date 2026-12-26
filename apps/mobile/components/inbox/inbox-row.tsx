@@ -10,6 +10,7 @@
  *   - Right column stacks vertically: status icon on top row, time on bottom.
  *   - Secondary line uses the type-aware `InboxDetailLabel`, not raw body.
  */
+import { memo } from "react";
 import { Pressable, View } from "react-native";
 import type { InboxItem } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -18,6 +19,10 @@ import { StatusIcon } from "@/components/ui/status-icon";
 import { InboxDetailLabel } from "@/components/inbox/detail-label";
 import { IssueAgentActivityIndicator } from "@/components/issue/issue-agent-activity-indicator";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
+import {
+  useStatusCatalogContext,
+  type IssueStatusesValue,
+} from "@/data/actor-display-context";
 import { getInboxDisplayTitle } from "@/lib/inbox-display";
 import { useTimeAgo } from "@/lib/time-ago";
 import { cn } from "@/lib/utils";
@@ -38,13 +43,31 @@ interface Props {
   archived?: boolean;
 }
 
-export function InboxRow({ item, onPress, onLongPress, archived }: Props) {
+export const InboxRow = memo(function InboxRow(props: Props) {
+  const sharedStatus = useStatusCatalogContext();
+  if (sharedStatus) {
+    return <InboxRowView {...props} statusCatalog={sharedStatus} />;
+  }
+  return <InboxRowStandalone {...props} />;
+});
+
+function InboxRowStandalone(props: Props) {
+  const statusCatalog = useIssueStatuses();
+  return <InboxRowView {...props} statusCatalog={statusCatalog} />;
+}
+
+function InboxRowView({
+  item,
+  onPress,
+  onLongPress,
+  archived,
+  statusCatalog,
+}: Props & { statusCatalog: IssueStatusesValue }) {
   const timeAgo = useTimeAgo();
   const isUnread = !archived && !item.read;
   const displayTitle = getInboxDisplayTitle(item);
   const actorType = item.actor_type ?? item.recipient_type;
   const actorId = item.actor_id ?? item.recipient_id;
-  const statusCatalog = useIssueStatuses();
   const statusEntry = item.issue_status
     ? statusCatalog.entryOf(item.issue_status)
     : undefined;

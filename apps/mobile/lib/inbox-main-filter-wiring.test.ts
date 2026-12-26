@@ -161,7 +161,7 @@ describe("main inbox filter wiring", () => {
     // filter matches nothing can still reach what they filed away.
     const emptyBranch = main.slice(
       main.indexOf('mainEmptyReason !== "none"'),
-      main.indexOf("<FlatList"),
+      main.indexOf("<FlashList"),
     );
     expect(emptyBranch).toMatch(/\{archivedEntry\}/);
   });

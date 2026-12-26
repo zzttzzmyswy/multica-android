@@ -1,6 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import {
+  useActorLookupContext,
+  type ActorLookupValue,
+} from "@/data/actor-display-contexts";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListAllOptions } from "@/data/queries/agents";
 import { squadListOptions } from "@/data/queries/squads";
@@ -28,11 +32,19 @@ import {
  * Resolving from the archived-free list degraded every one of those to an
  * initials chip.
  */
-export function useActorLookup() {
+const EMPTY_LOOKUP_MAPS = {
+  members: new Map<string, never>(),
+  agents: new Map<string, never>(),
+  squads: new Map<string, never>(),
+};
+
+export function useActorLookup(): ActorLookupValue {
+  const shared = useActorLookupContext();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const membersRead = catalogRead(useQuery(memberListOptions(wsId)));
-  const agentsRead = catalogRead(useQuery(agentListAllOptions(wsId)));
-  const squadsRead = catalogRead(useQuery(squadListOptions(wsId)));
+  const activeWsId = shared ? null : wsId;
+  const membersRead = catalogRead(useQuery(memberListOptions(activeWsId)));
+  const agentsRead = catalogRead(useQuery(agentListAllOptions(activeWsId)));
+  const squadsRead = catalogRead(useQuery(squadListOptions(activeWsId)));
   const members = membersRead.items;
   const agents = agentsRead.items;
   const squads = squadsRead.items;
@@ -73,12 +85,15 @@ export function useActorLookup() {
   // scroll. Maps make both lookups O(1). Costs one build per data change,
   // which happens far less often than a render pass.
   const maps = useMemo(
-    () => ({
-      members: new Map(members.map((m) => [m.user_id, m])),
-      agents: new Map(agents.map((a) => [a.id, a])),
-      squads: new Map(squads.map((s) => [s.id, s])),
-    }),
-    [members, agents, squads],
+    () =>
+      shared
+        ? EMPTY_LOOKUP_MAPS
+        : {
+            members: new Map(members.map((m) => [m.user_id, m])),
+            agents: new Map(agents.map((a) => [a.id, a])),
+            squads: new Map(squads.map((s) => [s.id, s])),
+          },
+    [shared, members, agents, squads],
   );
 
   // Both helpers are memoised on `maps` so their identity is stable across
@@ -153,6 +168,7 @@ export function useActorLookup() {
     [maps],
   );
 
+  if (shared) return shared;
   return { getName, getAvatarUrl, resolveActorName, resolved, resolvedBy };
 }
 

@@ -136,3 +136,39 @@ describe("issue detail performance guards (iter 314)", () => {
     expect(code("components/rich-content/mermaid-block.tsx")).toMatch(/=\s*memo\(/);
   });
 });
+
+describe("app-wide context isolation & FlashList guards (iter 315)", () => {
+  it("splits volatile presence/activity contexts from static actor/status/prefix contexts", () => {
+    const ctx = code("data/actor-display-context.tsx");
+    expect(ctx).toContain("StaticDisplayProviders");
+    expect(ctx).toContain("VolatilePresenceProvider");
+    expect(ctx).toContain("VolatileActivityProvider");
+    const shared = code("components/issue/timeline-shared-context.tsx");
+    expect(shared).toContain("useActorLookupContext()");
+    expect(shared).toContain("useStatusCatalogContext()");
+    expect(shared).not.toContain("useActorDisplayContext()");
+    const mentions = code("lib/use-issue-identifier-mentions.ts");
+    expect(mentions).toContain("useWorkspaceIssuePrefixContext(");
+    expect(mentions).not.toContain("useActorDisplayContext()");
+  });
+
+  it("gates inactive HighlightOverlay and plain Markdown fast path", () => {
+    expect(code("components/issue/highlight-overlay.tsx")).toMatch(
+      /if\s*\(!active && !mounted\)\s*return null;/,
+    );
+    expect(code("lib/markdown/markdown.tsx")).toContain("MarkdownWithIdentifierMentions");
+  });
+
+  it("uses FlashList + memoized rows on Inbox, My Issues, and All Issues surfaces", () => {
+    expect(code("app/(app)/[workspace]/(tabs)/inbox.tsx")).toContain("<FlashList");
+    expect(code("app/(app)/[workspace]/(tabs)/my-issues.tsx")).toContain("<FlashList");
+    expect(code("app/(app)/[workspace]/more/issues.tsx")).toContain("<FlashList");
+    for (const rel of [
+      "components/inbox/inbox-row.tsx",
+      "components/inbox/detail-label.tsx",
+      "components/inbox/swipeable-inbox-row.tsx",
+    ]) {
+      expect(code(rel), `${rel} should use memo()`).toMatch(/=\s*memo\(/);
+    }
+  });
+});

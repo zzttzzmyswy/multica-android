@@ -169,7 +169,7 @@ describe("the actor lookup exposes what the primitive needs", () => {
     // It used to be `const { data: squads = [] } = useQuery(...)`, which is the
     // construct `lib/catalog-read.ts` exists to remove — and without a state
     // there is no way to know whether an empty squad list is an answer.
-    expect(lookup).toMatch(/catalogRead\(useQuery\(squadListOptions\(wsId\)\)\)/);
+    expect(lookup).toMatch(/catalogRead\(useQuery\(squadListOptions\((?:wsId|activeWsId)\)\)\)/);
     expect(lookup).not.toMatch(/data: squads = \[\]/);
   });
 

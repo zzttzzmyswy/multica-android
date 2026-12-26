@@ -14,7 +14,7 @@
  *   - `IssueSectionHeader` — SectionList header for status / assignee lanes
  *   - `SurfaceEmptyState`  — centered muted message
  */
-import { useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -76,14 +76,18 @@ export type IssueSection = {
  * selection mode pre-selecting this row. Non-selecting callers don't opt
  * in and keep native tap-to-navigate.
  */
-export function IssueSelectionRow({
+export const IssueSelectionRow = memo(function IssueSelectionRow({
   issue,
   onOpen,
+  onOpenIssue,
   project,
   cardProperties,
 }: {
   issue: Issue;
-  onOpen: () => void;
+  onOpen?: () => void;
+  /** Stable issue-aware press callback for virtualized lists (avoids creating
+   *  fresh closures per row in `renderItem`). */
+  onOpenIssue?: (issue: Issue) => void;
   /**
    * The project this issue belongs to, resolved by the surface from its own
    * project read (`lib/issue-row-project.ts` owns the gate; `null` covers both
@@ -100,6 +104,15 @@ export function IssueSelectionRow({
   );
   const toggle = useIssueBatchSelectionStore((s) => s.toggle);
   const enterSelection = useIssueBatchSelectionStore((s) => s.enterSelection);
+  const handlePress = useCallback(() => {
+    if (selectionMode) toggle(issue.id);
+    else if (onOpenIssue) onOpenIssue(issue);
+    else onOpen?.();
+  }, [selectionMode, toggle, issue, onOpenIssue, onOpen]);
+  const handleLongPress = useCallback(
+    () => enterSelection(issue.id),
+    [enterSelection, issue.id],
+  );
   return (
     <IssueRow
       issue={issue}
@@ -107,14 +120,11 @@ export function IssueSelectionRow({
       selected={selected}
       project={project}
       cardProperties={cardProperties}
-      onPress={() => {
-        if (selectionMode) toggle(issue.id);
-        else onOpen();
-      }}
-      onLongPress={() => enterSelection(issue.id)}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
     />
   );
-}
+});
 
 /**
  * Outline icon button matching the pill height so the toolbar row reads as
@@ -620,22 +630,29 @@ function Chip({ label, onClear }: { label: string; onClear: () => void }) {
  * The count comes from `section.count` when the section is folded, because a
  * folded section's `data` is empty by construction (see `collapseSections`).
  */
-export function IssueSectionHeader({
+export const IssueSectionHeader = memo(function IssueSectionHeader({
   section,
   collapsed = false,
   onToggle,
+  onToggleKey,
 }: {
   section: IssueSection;
   collapsed?: boolean;
   onToggle?: () => void;
+  onToggleKey?: (sectionKey: string) => void;
 }) {
   const palette = useThemePalette();
   const { resolveActorName } = useActorLookup();
   const statusLabel = useStatusLabel();
   const { t } = useTranslation();
   const count = section.count ?? section.data.length;
+  const hasToggle = !!(onToggle || onToggleKey);
+  const handleToggle = useCallback(() => {
+    if (onToggleKey) onToggleKey(section.key);
+    else onToggle?.();
+  }, [onToggleKey, onToggle, section.key]);
 
-  const chevron = onToggle ? (
+  const chevron = hasToggle ? (
     <Ionicons
       name={collapsed ? "chevron-forward" : "chevron-down"}
       size={13}
@@ -687,7 +704,7 @@ export function IssueSectionHeader({
     </>
   );
 
-  if (!onToggle) {
+  if (!hasToggle) {
     return (
       <View className="flex-row items-center gap-2 px-4 py-2 bg-background">
         {body}
@@ -698,7 +715,7 @@ export function IssueSectionHeader({
 
   return (
     <Pressable
-      onPress={onToggle}
+      onPress={handleToggle}
       className="flex-row items-center gap-2 px-4 py-2 bg-background active:bg-secondary/40"
       accessibilityRole="button"
       accessibilityState={{ expanded: !collapsed }}
@@ -712,7 +729,7 @@ export function IssueSectionHeader({
       <Text className="text-caption text-muted-foreground/60">{count}</Text>
     </Pressable>
   );
-}
+});
 
 export function SurfaceEmptyState({ message }: { message: string }) {
   return (

@@ -95,9 +95,14 @@ describe("iteration 261 wiring", () => {
         );
       });
       it(`${surface.name}: passes the resolved project into the row`, () => {
-        expect(src(surface.file)).toMatch(
-          /project=\{findRowProject\(projects, item\.project_id\)\}/,
+        const text = src(surface.file);
+        const usesLinear = /project=\{findRowProject\(projects, item\.project_id\)\}/.test(
+          text,
         );
+        const usesMap =
+          /for \(const p of projects\) map\.set\(p\.id, p\)/.test(text) &&
+          /projectById\.get\(item\.issue\.project_id\)/.test(text);
+        expect(usesLinear || usesMap).toBe(true);
       });
     }
   });

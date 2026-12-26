@@ -101,7 +101,11 @@ export const CodeBlock = memo(function CodeBlock({
 
   return (
     <View className={CODE_BLOCK_CONTAINER_CLASS}>
-      <CodeBlockHeader code={code} lang={lang} />
+      <CodeBlockHeader
+        code={code}
+        lang={lang}
+        isDarkColorScheme={isDarkColorScheme}
+      />
       <ScrollView
         horizontal
         // Without nestedScrollEnabled the enclosing vertical list intercepts
@@ -136,7 +140,20 @@ function PlainCode({
   );
 }
 
-function HighlightedCode({
+// Intern per-color token style objects so highlighted code blocks allocate
+// zero inline `{ color }` objects per token across FlashList recycles.
+const TOKEN_COLOR_STYLES = new Map<string, { color: string }>();
+function tokenColorStyle(color: string | undefined): { color: string } | undefined {
+  if (!color) return undefined;
+  let style = TOKEN_COLOR_STYLES.get(color);
+  if (!style) {
+    style = { color };
+    TOKEN_COLOR_STYLES.set(color, style);
+  }
+  return style;
+}
+
+const HighlightedCode = memo(function HighlightedCode({
   lines,
   selectable,
 }: {
@@ -154,7 +171,7 @@ function HighlightedCode({
         <RNText key={i}>
           {i > 0 ? "\n" : ""}
           {line.tokens.map((token, j) => (
-            <RNText key={j} style={token.color ? { color: token.color } : undefined}>
+            <RNText key={j} style={tokenColorStyle(token.color)}>
               {token.content}
             </RNText>
           ))}
@@ -162,10 +179,17 @@ function HighlightedCode({
       ))}
     </Text>
   );
-}
+});
 
-function CodeBlockHeader({ code, lang }: Props) {
-  const { isDarkColorScheme } = useColorScheme();
+const CodeBlockHeader = memo(function CodeBlockHeader({
+  code,
+  lang,
+  isDarkColorScheme,
+}: {
+  code: string;
+  lang?: string;
+  isDarkColorScheme: boolean;
+}) {
   const theme = isDarkColorScheme ? THEME.dark : THEME.light;
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -220,7 +244,7 @@ function CodeBlockHeader({ code, lang }: Props) {
       </Pressable>
     </View>
   );
-}
+});
 
 // Inline SVG icons. react-native-svg primitives don't accept className via
 // NativeWind, so colors are passed in as props from the parent — which

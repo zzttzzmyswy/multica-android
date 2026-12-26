@@ -38,7 +38,8 @@ import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
 import { useActorLookup } from "@/data/use-actor-name";
 import {
-  useActorDisplayContext,
+  useActorLookupContext,
+  useStatusCatalogContext,
   type ActorLookupValue,
   type IssueStatusesValue,
 } from "@/data/actor-display-context";
@@ -111,13 +112,14 @@ interface Props {
 }
 
 export const IssueRow = memo(function IssueRow(props: Props) {
-  const shared = useActorDisplayContext();
-  if (shared) {
+  const sharedLookup = useActorLookupContext();
+  const sharedStatus = useStatusCatalogContext();
+  if (sharedLookup && sharedStatus) {
     return (
       <IssueRowInner
         {...props}
-        statusCatalog={shared.statusCatalog}
-        resolveActorName={shared.lookup.resolveActorName}
+        statusCatalog={sharedStatus}
+        resolveActorName={sharedLookup.resolveActorName}
       />
     );
   }
