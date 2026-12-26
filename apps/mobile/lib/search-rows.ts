@@ -8,6 +8,7 @@
 import type {
   Issue,
   MemberWithUser,
+  SearchDocResult,
   SearchIssueResult,
   SearchProjectResult,
 } from "@multica/core/types";
@@ -21,6 +22,7 @@ export type RowItem =
   | { kind: "command"; key: string; command: SearchCommand; query: string }
   | { kind: "issue"; key: string; issue: SearchIssueResult; query: string }
   | { kind: "project"; key: string; project: SearchProjectResult; query: string }
+  | { kind: "doc"; key: string; doc: SearchDocResult; query: string }
   | { kind: "member"; key: string; member: MemberWithUser; query: string }
   | { kind: "recent"; key: string; issue: Issue };
 
@@ -47,6 +49,7 @@ export function buildSearchRows({
   query,
   issues,
   projects,
+  docs,
   members,
   recentIssues,
   pages,
@@ -55,6 +58,7 @@ export function buildSearchRows({
   query: string;
   issues: SearchIssueResult[];
   projects: SearchProjectResult[];
+  docs?: SearchDocResult[];
   members?: MemberWithUser[];
   recentIssues: Issue[];
   /** Already filtered + translated — see `lib/search-commands.ts`. */
@@ -121,6 +125,12 @@ export function buildSearchRows({
     rows.push({ kind: "header", key: "h-projects", title: translate("search.projects") });
     for (const project of parts.liveProjects) {
       rows.push({ kind: "project", key: `p-${project.id}`, project, query: trimmedQuery });
+    }
+  }
+  if (docs && docs.length > 0) {
+    rows.push({ kind: "header", key: "h-docs", title: translate("search.docs") });
+    for (const doc of docs) {
+      rows.push({ kind: "doc", key: `d-${doc.id}`, doc, query: trimmedQuery });
     }
   }
   if (parts.liveIssues.length > 0) {

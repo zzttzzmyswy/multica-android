@@ -54,6 +54,7 @@ import {
   rebaseDownloadUrl,
 } from "@/lib/attachment-download";
 import { preprocessMobileMarkdown, stripHtml } from "./preprocess";
+import { entityRoutePath, parseWorkspaceEntityLink } from "@/lib/entity-link";
 import {
   useResolvedIssueIdentifiers,
   type ResolvedIssueIdentifiers,
@@ -264,6 +265,7 @@ function MarkdownRenderer({
       //
       //   mention://issue/<uuid>   → navigate to that issue detail
       //   mention://project/<uuid> → navigate to that project detail
+      //   mention://doc/<uuid>     → navigate to that doc reader
       //   mention://member/<uuid>  → no-op (no member profile screen yet)
       //   mention://agent/<uuid>   → no-op (no agent profile screen yet)
       //   mention://squad/<uuid>   → no-op (no squad profile screen yet)
@@ -276,13 +278,33 @@ function MarkdownRenderer({
         const type = rest.slice(0, slash);
         const id = rest.slice(slash + 1);
         if (id && wsSlug) {
-          // Route segments are singular on mobile (`/issue/`, `/project/`)
-          // while the mention type and web's route are the same word — keep
-          // the mapping explicit so a new type can't silently no-op.
+          // Route segments are singular for issue/project (`/issue/`,
+          // `/project/`) and plural for docs (`/docs/`) — keep the mapping
+          // explicit so a new type can't silently no-op.
           if (type === "issue") router.push(`/${wsSlug}/issue/${id}`);
           else if (type === "project") router.push(`/${wsSlug}/project/${id}`);
+          else if (type === "doc") router.push(`/${wsSlug}/docs/${id}`);
         }
         return;
+      }
+      // Same-deployment workspace entity link with a custom prose label
+      // (e.g. `[Runbook](https://mu.zztweb.top/{slug}/docs/{id})` or
+      // `[Runbook](/{slug}/docs/{id})`): bare links were unfurled into
+      // `mention://` during preprocess, while authored-label links arrive
+      // here as raw URLs. Route them in-app instead of dropping the user onto
+      // a signed-out browser tab.
+      const appOrigin = getWebBaseUrl() || getDisplayBaseUrl();
+      const entity = parseWorkspaceEntityLink(url, appOrigin);
+      if (
+        entity &&
+        wsSlug &&
+        (entity.slug === null || entity.slug === wsSlug)
+      ) {
+        const route = entityRoutePath(entity, wsSlug);
+        if (route) {
+          router.push(route);
+          return;
+        }
       }
       // Attachment / upload download URLs must NEVER go to the external
       // browser: the browser tab carries no `Authorization` header, so the

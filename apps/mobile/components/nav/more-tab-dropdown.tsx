@@ -91,6 +91,7 @@ const NAV_ITEMS: NavItem[] = [
   // (`All views`); the phone has no sidebar, so it lives here beside the
   // Issue surfaces it opens.
   { labelKey: "nav.allViews", icon: "layers-outline", path: "/more/all-views" },
+  { labelKey: "nav.docs", icon: "document-text-outline", path: "/more/docs" },
   {
     labelKey: "nav.autopilots",
     icon: "flash",

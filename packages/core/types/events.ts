@@ -94,7 +94,14 @@ export type WSEventType =
   | "github_installation:deleted"
   | "pull_request:linked"
   | "pull_request:updated"
-  | "pull_request:unlinked";
+  | "pull_request:unlinked"
+  | "doc:created"
+  | "doc:updated"
+  | "doc:deleted"
+  | "doc_folder:created"
+  | "doc_folder:updated"
+  | "doc_folder:deleted"
+  | "doc_comment:changed";
 
 export interface WSMessage<T = unknown> {
   type: WSEventType;
@@ -623,6 +630,13 @@ export interface WSEventPayloadMap {
   "pull_request:linked": unknown;
   "pull_request:updated": unknown;
   "pull_request:unlinked": unknown;
+  "doc:created": unknown;
+  "doc:updated": { doc?: unknown; version?: unknown };
+  "doc:deleted": { doc_id?: string };
+  "doc_folder:created": unknown;
+  "doc_folder:updated": { visibility_changed?: boolean };
+  "doc_folder:deleted": unknown;
+  "doc_comment:changed": { doc_id?: string };
 }
 
 /**

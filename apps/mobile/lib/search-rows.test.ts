@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import type {
   Issue,
   MemberWithUser,
+  SearchDocResult,
   SearchIssueResult,
   SearchProjectResult,
 } from "@multica/core/types";
@@ -276,5 +277,30 @@ describe("buildSearchRows", () => {
       recentIssues: [{ id: "r1" } as Issue],
     });
     expect(shape(rows)).toEqual(["#Recent", "r-r1"]);
+  });
+
+  it("renders Docs section between Projects and Issues when doc hits are present", () => {
+    const rows = buildSearchRows({
+      query: "runbook",
+      issues: [issue({ id: "i1", title: "runbook task" })],
+      projects: [project({ id: "p1", title: "runbook project" })],
+      docs: [
+        {
+          id: "d1",
+          title: "Deploy runbook",
+          matchSource: "title",
+          matchedSnippet: null,
+        } as SearchDocResult,
+      ],
+      recentIssues: [],
+    });
+    expect(shape(rows)).toEqual([
+      "#Projects",
+      "p-p1",
+      "#Docs",
+      "d-d1",
+      "#Issues",
+      "i-i1",
+    ]);
   });
 });

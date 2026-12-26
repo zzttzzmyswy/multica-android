@@ -381,3 +381,21 @@ export type {
   DeclaredEnvironment,
   StartIssueEnvironmentRequest,
 } from "./environment";
+export type {
+  DocAuthorType,
+  DocVisibility,
+  DocSummary,
+  Doc,
+  DocFolder,
+  DocTree,
+  SearchDocResult,
+  SearchDocsResponse,
+  DocComment,
+  CreateDocCommentRequest,
+  DocTaskRun,
+  DocVersion,
+  CreateDocRequest,
+  UpdateDocRequest,
+  CreateDocFolderRequest,
+  ReorderDocTreeRequest,
+} from "./doc";

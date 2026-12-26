@@ -24,6 +24,7 @@ const ORIGIN = "https://mu.zztweb.top";
 const SLUG = "acme";
 const ISSUE_ID = "019f49e2-5b07-7970-beef-c0d537fb8c1d";
 const PROJECT_ID = "019f49e2-5b07-7970-beef-c0d537fb8c1e";
+const DOC_ID = "019f49e2-5b07-7970-beef-c0d537fb8c1f";
 
 const parse = (href: string) => parseWorkspaceEntityLink(href, ORIGIN);
 
@@ -59,6 +60,20 @@ describe("parseWorkspaceEntityLink — hits", () => {
     expect(parse(`${ORIGIN}/${SLUG}/project/${PROJECT_ID}`)?.kind).toBe(
       "project",
     );
+  });
+
+  it("resolves docs, singular and plural, absolute and relative", () => {
+    expect(parse(`${ORIGIN}/${SLUG}/docs/${DOC_ID}`)).toEqual({
+      kind: "doc",
+      id: DOC_ID,
+      slug: SLUG,
+    });
+    expect(parse(`/${SLUG}/doc/${DOC_ID}`)?.kind).toBe("doc");
+    expect(parse(`/docs/${DOC_ID}`)).toEqual({
+      kind: "doc",
+      id: DOC_ID,
+      slug: null,
+    });
   });
 
   it("carries an identifier-form issue id through as a candidate", () => {
@@ -183,6 +198,12 @@ describe("entityRoutePath", () => {
     expect(
       entityRoutePath({ kind: "project", id: PROJECT_ID, slug: SLUG }, SLUG),
     ).toBe(`/${SLUG}/project/${PROJECT_ID}`);
+  });
+
+  it("routes a doc", () => {
+    expect(
+      entityRoutePath({ kind: "doc", id: DOC_ID, slug: SLUG }, SLUG),
+    ).toBe(`/${SLUG}/docs/${DOC_ID}`);
   });
 
   it("declines an identifier, which still needs a lookup", () => {

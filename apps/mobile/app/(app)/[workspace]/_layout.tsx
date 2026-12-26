@@ -13,6 +13,7 @@ import { useMyIssuesRealtime } from "@/data/realtime/use-my-issues-realtime";
 import { useChatSessionsRealtime } from "@/data/realtime/use-chat-sessions-realtime";
 import { useProjectsRealtime } from "@/data/realtime/use-projects-realtime";
 import { usePinsRealtime } from "@/data/realtime/use-pins-realtime";
+import { useDocsRealtime } from "@/data/realtime/use-docs-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
 import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefetch";
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
@@ -86,6 +87,7 @@ function RealtimeSubscriptions() {
   useChatSessionsRealtime();
   useProjectsRealtime();
   usePinsRealtime();
+  useDocsRealtime();
   // Presence: warm the three queries up front so avatars don't flash a
   // dotless first render, and listen for daemon/agent/task events to keep
   // the runtime + snapshot caches fresh. See use-presence-realtime.ts for
@@ -534,6 +536,36 @@ export default function WorkspaceLayout() {
         <Stack.Screen
           name="more/all-views"
           options={{ title: t("issueViews.directory.title"), headerBackTitle: t("common.back") }}
+        />
+        <Stack.Screen
+          name="more/docs"
+          options={{ title: t("screen.docs"), headerBackTitle: t("common.back") }}
+        />
+        <Stack.Screen
+          name="docs/[id]"
+          options={{ title: t("screen.docDetail"), headerBackTitle: t("screen.docs") }}
+        />
+        <Stack.Screen
+          name="docs/[id]/edit"
+          options={{
+            title: t("docs.edit.title"),
+            presentation: "modal",
+            headerLeft: () => <ModalCloseButton />,
+          }}
+        />
+        <Stack.Screen
+          name="docs/[id]/comments"
+          options={{
+            title: t("docs.comments.title"),
+            headerBackTitle: t("common.back"),
+          }}
+        />
+        <Stack.Screen
+          name="docs/[id]/history"
+          options={{
+            title: t("docs.history.title"),
+            headerBackTitle: t("common.back"),
+          }}
         />
         <Stack.Screen
           name="more/autopilots"
