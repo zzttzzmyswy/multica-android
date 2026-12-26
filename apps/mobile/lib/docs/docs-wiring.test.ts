@@ -11,10 +11,12 @@ function code(rel: string): string {
 }
 
 describe("Workspace Docs end-to-end mobile wiring", () => {
-  it("exposes Docs entry in the More popover", () => {
-    const src = code("components/nav/more-tab-dropdown.tsx");
-    expect(src).toContain('labelKey: "nav.docs"');
-    expect(src).toContain('path: "/more/docs"');
+  it("exposes Docs as a first-class Quick Grid entry in the Workspace Hub", () => {
+    const nav = code("lib/mobile-nav-architecture.ts");
+    expect(nav).toContain('labelKey: "nav.docs"');
+    expect(nav).toContain('path: "/more/docs"');
+    const hub = code("components/nav/workspace-hub-screen.tsx");
+    expect(hub).toContain("HUB_QUICK_ENTRIES");
   });
 
   it("mounts useDocsRealtime and registers all Docs routes in workspace layout", () => {

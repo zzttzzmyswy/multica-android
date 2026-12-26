@@ -255,6 +255,7 @@ describe("screens that draw their own header carry the entry too", () => {
     ).toEqual([
       "(tabs)/chat.tsx",
       "(tabs)/inbox.tsx",
+      "(tabs)/more.tsx",
       "(tabs)/my-issues.tsx",
       "(tabs)/pins.tsx",
       "(tabs)/projects.tsx",

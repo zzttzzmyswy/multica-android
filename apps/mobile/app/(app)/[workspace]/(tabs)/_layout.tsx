@@ -1,71 +1,115 @@
 /**
- * Bottom tab bar — JS `<Tabs>` from expo-router (react-navigation under the
- * hood). We tried NativeTabs first but its `canPreventDefault: false`
- * constraint makes "tap More → open something" impossible. JS Tabs
- * supports `listeners.tabPress + e.preventDefault()`, the canonical RN
- * pattern for tab-as-action.
+ * Ergonomic 5-tab bottom bar aligned with Web's Multica 1.0 single-sidebar
+ * hierarchy (`packages/views/layout/v1-sidebar.tsx`):
  *
- * The "More" tab is **not a navigation target** — its press opens a
- * DropdownMenu popover anchored above the tab. The popover is rendered
- * by `<MoreTabDropdownAnchor />` as a sibling of `<Tabs>`, NOT as a
- * `tabBarButton` replacement: keeping the real tab button intact means
- * the icon + "More" label render identically to the other five tabs.
- * We just open the dropdown imperatively from `listeners.tabPress` via
- * the exposed `TriggerRef.open()`.
+ *   Inbox → Chat → Issues → Projects → Workspace Hub
  *
- * The stub (tabs)/more.tsx file still exists only because expo-router
- * requires every Tabs.Screen to have a backing route file — the press
- * is preventDefault'd so we never actually navigate to it.
- *
- * Active / inactive tint colors are derived from the current colour
- * scheme via THEME so dark mode picks contrasting values automatically.
+ * Why 5 tabs instead of the legacy 6-tab + floating-popover bar:
+ *   - 5 tabs keeps each touch target ~78–82dp wide on portrait phones
+ *     (matching Apple HIG & Material 3 ergonomic ceilings), eliminating the
+ *     cramped ~65dp hit targets of the old 6-tab bar.
+ *   - Chat moves right next to Inbox with its unread badge (matching Web 1.0's
+ *     "Inbox, Chat, Docs and Automation lead the sidebar").
+ *   - Pinned moves into the 2×2 Quick Grid + inline preview strip of the
+ *     Workspace Hub tab (while keeping `(tabs)/pins` registered with
+ *     `href: null` so existing deep links keep resolving).
+ *   - Tab 5 (`more`) is now a real full-screen grouped Workspace Hub instead
+ *     of a cramped 15-item ungrouped floating popover, and surfaces an ambient
+ *     attention dot whenever an app update, cross-workspace unread, active
+ *     download, or offline runtime needs a look.
  */
-import { useRef, type ComponentProps } from "react";
+import { type ComponentProps, useCallback, useMemo } from "react";
 import { Tabs } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
-import { Platform, View } from "react-native";
-import type { TriggerRef } from "@rn-primitives/dropdown-menu";
+import { Platform, StyleSheet, View } from "react-native";
+import * as Haptics from "expo-haptics";
+import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { inboxUnreadSummaryOptions } from "@/data/queries/inbox";
+import { runtimeListOptions } from "@/data/queries/runtimes";
+import { useUpdateStore } from "@/data/update-store";
+import { useActiveDownloadCount } from "@/data/downloads-store";
 import { THEME } from "@/lib/theme";
 import { useTranslation } from "@/lib/i18n/react";
 import {
   useInboxUnreadCount,
   useChatUnreadMessageCount,
 } from "@/lib/unread-counts";
+import { workspaceUnreadBadge } from "@/lib/workspace-unread-badge";
+import {
+  PRIMARY_TABS,
+  shouldShowHubAttentionDot,
+  type PrimaryTabSpec,
+} from "@/lib/mobile-nav-architecture";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
-import { MoreTabDropdownAnchor } from "@/components/nav/more-tab-dropdown";
+import { scaledByChoice } from "@/lib/type-appearance";
+import { useFontScale } from "@/data/stores/type-appearance-store";
 
 // Only override backgroundColor — @react-navigation/elements Badge internally
 // sets borderRadius = size/2, height = size, minWidth = size, so a single
-// character renders as a perfect circle. Overriding minWidth/fontSize here
-// breaks that geometry. Text color is auto-derived from backgroundColor
-// luminance by Badge itself (white on brand blue).
+// character renders as a perfect circle.
 const BADGE_STYLE = {
   backgroundColor: THEME.light.brand,
 };
 
-function TabGlyph({ name, color, size, focused }: {
-  name: ComponentProps<typeof Ionicons>["name"];
+type IoniconName = ComponentProps<typeof Ionicons>["name"];
+
+function TabGlyph({
+  name,
+  color,
+  size,
+  focused,
+  showAttentionDot = false,
+  dotColor,
+}: {
+  name: IoniconName;
   color: string;
   size: number;
   focused: boolean;
+  showAttentionDot?: boolean;
+  dotColor?: string;
 }) {
   if (Platform.OS !== "android") {
-    return <Ionicons name={name} color={color} size={size} />;
+    return (
+      <View className="relative items-center justify-center" pointerEvents="none">
+        <Ionicons name={name} color={color} size={size} />
+        {showAttentionDot ? (
+          <View
+            className="absolute -top-0.5 -right-1 size-2 rounded-full"
+            style={{ backgroundColor: dotColor ?? THEME.light.destructive }}
+          />
+        ) : null}
+      </View>
+    );
   }
   return (
-    <View className="h-7 w-10 items-center justify-center" pointerEvents="none">
+    <View
+      className="relative h-7 w-12 items-center justify-center"
+      pointerEvents="none"
+    >
       {focused ? (
-        <View className="absolute inset-0 rounded-full bg-brand/[0.15]" />
+        <View className="absolute inset-0 rounded-full bg-brand/[0.14]" />
       ) : null}
       <Ionicons name={name} color={color} size={22} />
+      {showAttentionDot ? (
+        <View
+          className="absolute top-0.5 right-2 size-2 rounded-full border border-surface-1"
+          style={{ backgroundColor: dotColor ?? THEME.light.destructive }}
+        />
+      ) : null}
     </View>
   );
 }
 
+function formatCountBadge(count: number): string | undefined {
+  if (count <= 0) return undefined;
+  return count > 99 ? "99+" : String(count);
+}
+
 export default function TabsLayout() {
-  const t = useThemePalette();
+  const palette = useThemePalette();
+  const fontScale = useFontScale();
   const { t: translate } = useTranslation();
 
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -73,132 +117,106 @@ export default function TabsLayout() {
   const inboxUnread = useInboxUnreadCount(wsId, isFocused);
   const chatUnread = useChatUnreadMessageCount(wsId, isFocused);
 
-  // Truncation aligned with web's sidebar badges: 99+ for both. `undefined`
-  // makes React Navigation hide the badge, so zero-count is a free no-op.
-  const inboxBadge =
-    inboxUnread > 0 ? (inboxUnread > 99 ? "99+" : String(inboxUnread)) : undefined;
-  const chatBadge =
-    chatUnread > 0 ? (chatUnread > 99 ? "99+" : String(chatUnread)) : undefined;
+  const { data: unreadSummary = [] } = useQuery({
+    ...inboxUnreadSummaryOptions(),
+    enabled: !!wsId && isFocused,
+  });
+  const otherWorkspaceUnread = workspaceUnreadBadge(unreadSummary, wsId)
+    .showAggregateDot;
 
-  // Imperative handle into the More tab's dropdown — listeners.tabPress
-  // calls .open(); the @rn-primitives Trigger measures itself inside
-  // open() so the popover anchors to MoreTabDropdownAnchor's rect.
-  const moreTriggerRef = useRef<TriggerRef>(null);
+  const { data: runtimes = [] } = useQuery({
+    ...runtimeListOptions(wsId),
+    enabled: !!wsId && isFocused,
+  });
+  const offlineRuntimeCount = useMemo(
+    () => runtimes.filter((r) => r.status === "offline").length,
+    [runtimes],
+  );
+  const hasUpdate = useUpdateStore((s) => s.hasUpdate);
+  const activeDownloads = useActiveDownloadCount();
+
+  const inboxBadge = formatCountBadge(inboxUnread);
+  const chatBadge = formatCountBadge(chatUnread);
+  const hubAttentionDot = shouldShowHubAttentionDot({
+    hasUpdate,
+    otherWorkspaceUnread,
+    activeDownloads,
+    offlineRuntimeCount,
+  });
+
+  const onTabPressFeedback = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+  }, []);
+
+  const badgeForTab = (tab: PrimaryTabSpec): string | undefined => {
+    if (tab.name === "inbox") return inboxBadge;
+    if (tab.name === "chat") return chatBadge;
+    return undefined;
+  };
 
   return (
     <View style={{ flex: 1 }}>
       <Tabs
         screenOptions={{
           headerShown: false,
-          tabBarActiveTintColor: t.foreground,
-          tabBarInactiveTintColor: t.mutedForeground,
+          tabBarActiveTintColor: palette.foreground,
+          tabBarInactiveTintColor: palette.mutedForeground,
           tabBarStyle: {
-            backgroundColor: Platform.OS === "android" ? t.surface1 : t.background,
+            backgroundColor:
+              Platform.OS === "android" ? palette.surface1 : palette.background,
+            borderTopColor: palette.border,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            paddingTop: Platform.OS === "android" ? 4 : 2,
           },
-          tabBarLabelStyle: { fontSize: 11 },
+          tabBarLabelStyle: {
+            fontSize: scaledByChoice(11, fontScale),
+            fontWeight: "500",
+          },
         }}
       >
-        <Tabs.Screen
-          name="inbox"
-          options={{
-            title: translate("nav.inbox"),
-            tabBarBadge: inboxBadge,
-            tabBarBadgeStyle: BADGE_STYLE,
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph
-                focused={focused}
-                name={focused ? "file-tray" : "file-tray-outline"}
-                color={color}
-                size={size}
-              />
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="projects"
-          options={{
-            title: translate("nav.projects"),
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph
-                focused={focused}
-                name={focused ? "layers" : "layers-outline"}
-                color={color}
-                size={size}
-              />
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="my-issues"
-          options={{
-            title: translate("nav.myIssues"),
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph
-                focused={focused}
-                name={focused ? "checkbox" : "checkbox-outline"}
-                color={color}
-                size={size}
-              />
-            ),
-          }}
-        />
+        {PRIMARY_TABS.map((tab) => {
+          const badge = badgeForTab(tab);
+          const isHub = tab.name === "more";
+          return (
+            <Tabs.Screen
+              key={tab.name}
+              name={tab.name}
+              options={{
+                title: translate(tab.labelKey),
+                ...(tab.hideOnKeyboard ? { tabBarHideOnKeyboard: true } : {}),
+                ...(badge
+                  ? { tabBarBadge: badge, tabBarBadgeStyle: BADGE_STYLE }
+                  : {}),
+                tabBarIcon: ({ color, size, focused }) => (
+                  <TabGlyph
+                    focused={focused}
+                    name={
+                      (focused ? tab.iconActive : tab.iconInactive) as IoniconName
+                    }
+                    color={color}
+                    size={size}
+                    showAttentionDot={isHub && hubAttentionDot}
+                    dotColor={
+                      hasUpdate ? palette.destructive : palette.brand
+                    }
+                  />
+                ),
+              }}
+              listeners={{ tabPress: onTabPressFeedback }}
+            />
+          );
+        })}
+
+        {/* Legacy Pinned route stays navigable for deep links (`/${slug}/pins`)
+            while Pinned lives as a Quick Card + inline strip inside the Hub. */}
         <Tabs.Screen
           name="pins"
           options={{
+            href: null,
             title: translate("nav.pinned"),
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph
-                focused={focused}
-                name={focused ? "pin" : "pin-outline"}
-                color={color}
-                size={size}
-              />
-            ),
           }}
-        />
-        <Tabs.Screen
-          name="chat"
-          options={{
-            title: translate("nav.chat"),
-            // Hide the tab bar while the keyboard is open: the keyboard
-            // covers it anyway, and without the bar the chat composer's
-            // KeyboardStickyView full-keyboard-height lift lands flush on
-            // the IME instead of floating above it (see chat.tsx).
-            tabBarHideOnKeyboard: true,
-            tabBarBadge: chatBadge,
-            tabBarBadgeStyle: BADGE_STYLE,
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph
-                focused={focused}
-                name={focused ? "chatbubble" : "chatbubble-outline"}
-                color={color}
-                size={size}
-              />
-            ),
-          }}
-        />
-        <Tabs.Screen
-          name="more"
-          options={{
-            title: translate("nav.more"),
-            tabBarIcon: ({ color, size, focused }) => (
-              <TabGlyph name="ellipsis-horizontal" color={color} size={size} focused={focused} />
-            ),
-          }}
-          listeners={() => ({
-            tabPress: (e) => {
-              // Don't navigate to the (stub) /more screen — open the
-              // dropdown popover instead. The trigger is invisible and
-              // mounted in MoreTabDropdownAnchor below; ref.open() also
-              // measures its rect so the popover anchors correctly.
-              e.preventDefault();
-              moreTriggerRef.current?.open();
-            },
-          })}
         />
       </Tabs>
-
-      <MoreTabDropdownAnchor triggerRef={moreTriggerRef} />
     </View>
   );
 }
