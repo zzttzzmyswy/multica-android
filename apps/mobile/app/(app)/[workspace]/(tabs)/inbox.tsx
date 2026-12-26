@@ -6,6 +6,7 @@ import {
   View,
 } from "react-native";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useIsFocused } from "@react-navigation/native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { InboxItem, SnoozedInboxIssue } from "@multica/core/types";
@@ -92,9 +93,11 @@ export default function Inbox() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t, locale } = useTranslation();
-  const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery(
-    inboxListOptions(wsId),
-  );
+  const isFocused = useIsFocused();
+  const { data: rawItems, isLoading, error, refetch, isRefetching } = useQuery({
+    ...inboxListOptions(wsId),
+    enabled: !!wsId && isFocused,
+  });
   // Dedup + drop archived to match web/desktop. See CLAUDE.md
   // "Behavioral parity" → inbox dedup incident.
   const data = useMemo(
@@ -183,7 +186,10 @@ export default function Inbox() {
   // later regain those rows whether or not the user ever opens the tab, and
   // `useInboxSnoozeWake` refreshes both lists when the earliest snooze runs
   // out. Nothing on the server announces that, so the client has to watch.
-  const { data: snoozedRows } = useQuery(snoozedInboxOptions(wsId));
+  const { data: snoozedRows } = useQuery({
+    ...snoozedInboxOptions(wsId),
+    enabled: !!wsId && isFocused,
+  });
   useInboxSnoozeWake(wsId);
 
   // The idle dimension is ON but the snapshot has not answered yet. This is
@@ -258,7 +264,7 @@ export default function Inbox() {
     isPending: facetsPending,
   } = useQuery({
     ...archivedInboxFacetsOptions(wsId, EMPTY_FILTERS),
-    enabled: !!wsId,
+    enabled: !!wsId && isFocused,
   });
 
   // Fallback for a server with no facets endpoint: the capped legacy list,

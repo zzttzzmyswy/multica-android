@@ -10,15 +10,27 @@
  * cookies, desktop uses localStorage via StorageAdapter.
  */
 import { create } from "zustand";
-import type { User } from "@multica/core/types";
+import type { User, Workspace } from "@multica/core/types";
 import { api, ApiError } from "./api";
 import { clearToken, getToken, setToken } from "./secure-storage";
 import { useWorkspaceStore } from "./workspace-store";
+import { getDisplayBaseUrl } from "./server-config";
+import {
+  clearDiskCache,
+  readSessionSnapshotSync,
+  writeSessionSnapshot,
+} from "./disk-cache";
+
+export interface AuthInitializeOptions {
+  /** Optional hook to pre-seed TanStack Query's workspace list cache when a
+   *  fresh disk session snapshot is available on cold start. */
+  onHydrateWorkspaces?: (workspaces: Workspace[]) => void;
+}
 
 interface AuthState {
   user: User | null;
   isLoading: boolean;
-  initialize: () => Promise<void>;
+  initialize: (opts?: AuthInitializeOptions) => Promise<void>;
   sendCode: (email: string) => Promise<void>;
   verifyCode: (email: string, code: string) => Promise<User>;
   logout: () => Promise<void>;
@@ -31,26 +43,71 @@ export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isLoading: true,
 
-  initialize: async () => {
-    // Restore the persisted workspace slug alongside the auth token so the
-    // entry redirect (app/index.tsx) can route directly to the last-used
-    // workspace without flashing /select-workspace.
-    await useWorkspaceStore.getState().restoreSlug();
+  initialize: async (opts) => {
+    // Restore persisted workspace slug and auth token in parallel so cold
+    // start avoids serial SecureStore IPC round-trips.
+    const [restoredSlug, token] = await Promise.all([
+      useWorkspaceStore.getState().restoreSlug(),
+      getToken(),
+    ]);
 
-    const token = await getToken();
     if (!token) {
       set({ isLoading: false });
       return;
     }
     api.setToken(token);
+
+    const baseUrl = getDisplayBaseUrl();
+    const cachedSession = baseUrl ? readSessionSnapshotSync(baseUrl) : null;
+
+    if (cachedSession?.user) {
+      // Optimistic cold-start hydration: unlock the app & workspace layout
+      // immediately while revalidating the session against `GET /api/me` in
+      // the background. Any 401 still clears the token & disk cache and kicks
+      // the user back to `/login`.
+      if (cachedSession.workspaces && cachedSession.workspaces.length > 0) {
+        opts?.onHydrateWorkspaces?.(cachedSession.workspaces);
+        const slugToMatch =
+          restoredSlug ?? useWorkspaceStore.getState().currentWorkspaceSlug;
+        const matched = slugToMatch
+          ? cachedSession.workspaces.find((w) => w.slug === slugToMatch)
+          : undefined;
+        if (matched) {
+          useWorkspaceStore.setState({
+            currentWorkspaceId: matched.id,
+            currentWorkspaceSlug: matched.slug,
+          });
+        }
+      }
+      set({ user: cachedSession.user, isLoading: false });
+
+      void (async () => {
+        try {
+          const freshUser = await api.getMe();
+          set({ user: freshUser });
+          if (baseUrl) writeSessionSnapshot(baseUrl, { user: freshUser });
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            await clearToken();
+            clearDiskCache();
+            api.setToken(null);
+            set({ user: null, isLoading: false });
+          }
+        }
+      })();
+      return;
+    }
+
     try {
       const user = await api.getMe();
       set({ user, isLoading: false });
+      if (baseUrl) writeSessionSnapshot(baseUrl, { user });
     } catch (err) {
       // Only clear token on a genuine 401. Network blips / 5xx keep the
       // token so the next launch (or a manual refresh) can retry.
       if (err instanceof ApiError && err.status === 401) {
         await clearToken();
+        clearDiskCache();
         api.setToken(null);
       }
       set({ user: null, isLoading: false });
@@ -66,14 +123,21 @@ export const useAuthStore = create<AuthState>((set) => ({
     await setToken(token);
     api.setToken(token);
     set({ user });
+    const baseUrl = getDisplayBaseUrl();
+    if (baseUrl) writeSessionSnapshot(baseUrl, { user });
     return user;
   },
 
   logout: async () => {
     await clearToken();
+    clearDiskCache();
     api.setToken(null);
     set({ user: null });
   },
 
-  setUser: (user) => set({ user }),
+  setUser: (user) => {
+    set({ user });
+    const baseUrl = getDisplayBaseUrl();
+    if (baseUrl) writeSessionSnapshot(baseUrl, { user });
+  },
 }));

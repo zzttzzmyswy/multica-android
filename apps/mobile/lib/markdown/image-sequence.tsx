@@ -60,28 +60,42 @@ export function useImageSequence(): readonly LightboxImage[] {
 
 export function ImageSequenceProvider({
   blocks,
+  getBlocks,
+  blocksVersion,
   children,
 }: {
-  blocks: readonly (ImageSequenceBlock | null | undefined)[];
+  blocks?: readonly (ImageSequenceBlock | null | undefined)[];
+  /** Lazy block builder so long timelines avoid allocating hundreds of block
+   *  objects on every open when the reader never taps an image. */
+  getBlocks?: () => readonly (ImageSequenceBlock | null | undefined)[];
+  /** Cache invalidation key paired with `getBlocks`. */
+  blocksVersion?: unknown;
   children: ReactNode;
 }) {
   const blocksRef = useRef(blocks);
+  const getBlocksRef = useRef(getBlocks);
+  const versionRef = useRef(blocksVersion);
   const cacheRef = useRef<{
-    blocks: readonly (ImageSequenceBlock | null | undefined)[];
+    token: unknown;
     images: readonly LightboxImage[];
   } | null>(null);
   blocksRef.current = blocks;
+  getBlocksRef.current = getBlocks;
+  versionRef.current = blocksVersion;
 
   const getSequence = useCallback<ImageSequenceGetter>(() => {
-    const current = blocksRef.current;
-    if (cacheRef.current && cacheRef.current.blocks === current) {
+    const token = getBlocksRef.current ? versionRef.current : blocksRef.current;
+    if (cacheRef.current && cacheRef.current.token === token) {
       return cacheRef.current.images;
     }
+    const current = getBlocksRef.current
+      ? getBlocksRef.current()
+      : (blocksRef.current ?? []);
     const images = toLightboxImages(
       collectImageSequence(current),
       resolveAttachmentUrl,
     );
-    cacheRef.current = { blocks: current, images };
+    cacheRef.current = { token, images };
     return images;
   }, []);
 

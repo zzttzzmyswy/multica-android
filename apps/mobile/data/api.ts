@@ -587,6 +587,7 @@ import { createDownloadResumable } from "expo-file-system/legacy";
 import { getCurrentSlug } from "./workspace-store";
 import { getApiBaseUrl, getEnvBaseUrl, setApiBaseUrl } from "./server-config";
 import { parseWithFallback } from "@/lib/parse-response";
+import { parseTimelineEntriesFast } from "@/lib/fast-timeline-parse";
 import { CHAT_DRAFT_RESTORE_CAPABILITY } from "@/lib/chat-draft-restore";
 import { clientCapabilitiesHeader } from "@/lib/guest-capability";
 import {
@@ -3736,12 +3737,14 @@ class ApiClient {
     issueId: string,
     opts?: { signal?: AbortSignal },
   ): Promise<TimelineEntry[]> {
-    return this.fetchValidated(
-      `/api/issues/${issueId}/timeline`,
-      TimelineEntriesSchema,
-      EMPTY_TIMELINE_ENTRIES,
-      { ...opts, endpoint: "GET /api/issues/:id/timeline" },
-    );
+    const raw = await this.fetch<unknown>(`/api/issues/${issueId}/timeline`, {
+      signal: opts?.signal,
+    });
+    const fast = parseTimelineEntriesFast(raw);
+    if (fast !== null) return fast;
+    return parseWithFallback(raw, TimelineEntriesSchema, EMPTY_TIMELINE_ENTRIES, {
+      endpoint: "GET /api/issues/:id/timeline",
+    });
   }
 
   // GET /api/issues/:id/attachments — list of file attachments hooked to

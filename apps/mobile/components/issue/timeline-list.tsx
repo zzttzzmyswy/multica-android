@@ -75,7 +75,15 @@
  *     we use `ItemSeparatorComponent` for the 12 px breathing room and
  *     `ListHeaderComponentStyle` to add the same gap below the header.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -116,12 +124,28 @@ import { IssueDetailsSection } from "./issue-details-section";
 import { IssueMetadataSection } from "./issue-metadata-section";
 import { SubscriptionControl } from "./subscription-control";
 import { ActivityRow } from "./activity-row";
-import { CommentCard } from "./comment-card";
+import {
+  VirtualizedCommentPart,
+  VirtualizedCommentsFoldBar,
+  VirtualizedResolvedThreadBar,
+} from "./comment-card";
 import { TimelineSharedProvider } from "./timeline-shared-context";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
 import { useIssueBatchSelectionStore } from "@/data/stores/issue-batch-selection-store";
-import { coalesceTimeline } from "@/lib/timeline-coalesce";
-import { buildTimelineRows, type TimelineRow } from "@/lib/timeline-thread";
+import { useCommentCollapseStore } from "@/data/stores/comment-collapse-store";
+import {
+  selectExpandedResolved,
+  useResolvedExpandStore,
+} from "@/data/stores/resolved-expand-store";
+import type { TimelineRow } from "@/lib/timeline-thread";
+import {
+  getCachedDeliverableFiles,
+  getDerivedTimelineRows,
+} from "@/lib/timeline-derived-cache";
+import {
+  flattenCommentThread,
+  type VirtualCommentItem,
+} from "@/lib/timeline-virtual-items";
 import { groupSubIssuesByStage } from "@/lib/sub-issue-grouping";
 import { openIssuePicker } from "@/lib/issue-picker-route";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
@@ -249,6 +273,7 @@ type TimelineListItem =
   | { kind: "subissue-stage"; key: string; stage: number }
   | { kind: "subissue-row"; key: string; child: Issue }
   | { kind: "meta-sections"; key: string }
+  | VirtualCommentItem
   | {
       kind: "timeline";
       key: string;
@@ -260,6 +285,10 @@ type TimelineListItem =
 const LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
 const MVCP_NORMAL = { startRenderingFromBottom: false } as const;
 const MVCP_DEEP_LINK = { startRenderingFromBottom: true } as const;
+/** Initial FlashList slice rendered on Frame 1 for giant issues (> 48 items):
+ *  covers ~6 full screens below the header immediately while deferring layout
+ *  bookkeeping for items 49..1,900 into a post-first-paint React transition. */
+const INITIAL_WINDOW_SIZE = 48;
 
 function extractListItemKey(item: TimelineListItem): string {
   return item.key;
@@ -275,11 +304,15 @@ function getListItemType(item: TimelineListItem): string {
       return "subissue-row";
     case "meta-sections":
       return "meta-sections";
+    case "comment-resolved-bar":
+      return "comment-resolved";
+    case "comment-fold-bar":
+      return "comment-fold-bar";
+    case "comment-part":
+      return `comment-${item.position}`;
     case "timeline":
       if (item.entry.id === DIVIDER_ID) return "divider";
-      if (item.entry.type !== "comment") return "activity";
-      if (item.entry.resolved_at) return "comment-resolved";
-      return item.replies.length > 0 ? "comment-threaded" : "comment";
+      return "activity";
   }
 }
 
@@ -318,28 +351,22 @@ export function TimelineList({
   // passes through to comment cards / chip rows / reactions normally.
   const selectingId = useCommentSelectStore((s) => s.selectingId);
 
-  // Server already returns ASC oldest-first. Pipeline:
+  // Server already returns ASC oldest-first. Pipeline (WeakMap-cached by
+  // `entries` reference so warm re-entries pay 0.0 ms):
   //   1. coalesceTimeline → merge consecutive identical activities
-  //   2. buildTimelineRows → reorder so replies sit adjacent to their parent
-  //      and tag each reply with `replyTo` for the card to render the
-  //      "↪ Replying to" header + thread-line border. This is the mobile
-  //      flat-list interpretation of web's recursive reply tree.
-  const data = useMemo<TimelineRow[]>(() => {
-    if (!entries) return [];
-    return buildTimelineRows(coalesceTimeline(entries));
-  }, [entries]);
+  //   2. buildTimelineRows → bundle replies with their parent root
+  const data = useMemo<TimelineRow[]>(
+    () => getDerivedTimelineRows(entries),
+    [entries],
+  );
 
-  // Every image on this screen, in render order: the description first, then
-  // each comment row with its replies (MUL-5752). Tapping any of them opens
-  // the lightbox at its real position so a swipe walks to the next.
-  //
-  // The description's attachments come from the same query IssueDescription
-  // uses — TanStack Query dedupes it, so this adds no request.
+  // Every image on this screen, in render order: built lazily ONLY when a user
+  // taps an image to open the lightbox (zero array allocation on open).
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { data: issueAttachments } = useQuery(
     issueAttachmentsOptions(wsId, issue.id),
   );
-  const imageBlocks = useMemo<ImageSequenceBlock[]>(() => {
+  const getImageBlocks = useCallback<() => readonly ImageSequenceBlock[]>(() => {
     const blocks: ImageSequenceBlock[] = [
       { content: issue.description, attachments: issueAttachments },
     ];
@@ -355,23 +382,14 @@ export function TimelineList({
     }
     return blocks;
   }, [issue.description, issueAttachments, data]);
-
-  // The files this issue delivered as a whole (MUL-7649) — the sidebar
-  // section, its overview and the per-file version badges all read this.
-  //
-  // Built from `entries`, NOT from `data`: `buildTimelineRows` folds replies
-  // into their parent row, and `collectDeliverableFiles` must see every comment
-  // entry to count an issue's output correctly. Web computes the same memo from
-  // its raw timeline (`issue-detail.tsx:2343`) for the same reason.
-  const deliverableFiles = useMemo(
-    () => collectDeliverableFiles(entries ?? []),
-    [entries],
+  const imageBlocksVersion = useMemo(
+    () => ({ d: issue.description, a: issueAttachments, r: data }),
+    [issue.description, issueAttachments, data],
   );
 
   // Memoized, not an inline literal: `useOpenDeliverable` carries `source` in a
   // `useCallback` dependency list, so a fresh object each render would rebuild
-  // that callback every time — and the header block re-renders on every
-  // keystroke in the composer below it.
+  // that callback every time.
   const deliverableSource = useMemo<DownloadSource>(
     () => ({ kind: "issue", name: issue.identifier }),
     [issue.identifier],
@@ -576,8 +594,29 @@ export function TimelineList({
     ),
   );
 
+  // Subscribe once per issue for resolved-expansion and manual root-folding so
+  // `flattenCommentThread` can virtualize every reply as its own FlashList row
+  // without mounting per-cell store subscriptions during scrolling.
+  const hydrateCollapse = useCommentCollapseStore((s) => s.hydrate);
+  useEffect(() => {
+    if (wsId) void hydrateCollapse(wsId);
+  }, [wsId, hydrateCollapse]);
+  const collapsedRootList = useCommentCollapseStore((s) =>
+    wsId ? s.byWorkspace[wsId]?.[issue.id] : undefined,
+  );
+  const foldedRootIds = useMemo<ReadonlySet<string> | undefined>(
+    () =>
+      collapsedRootList && collapsedRootList.length > 0
+        ? new Set(collapsedRootList)
+        : undefined,
+    [collapsedRootList],
+  );
+  const expandedResolvedIds = useResolvedExpandStore(
+    useMemo(() => selectExpandedResolved(issue.id), [issue.id]),
+  );
+
   // Unified virtualized list items:
-  //   [sub-issue header + stage headers + sub-issue rows] → [meta sections + Activity heading] → [timeline rows]
+  //   [sub-issue header + stage headers + sub-issue rows] → [meta sections + Activity heading] → [flattened virtualized comment parts & activity rows]
   const listItems = useMemo<TimelineListItem[]>(() => {
     const items: TimelineListItem[] = [];
     if (subIssues && subIssues.length > 0) {
@@ -602,18 +641,53 @@ export function TimelineList({
       }
     }
     items.push({ kind: "meta-sections", key: "__meta_sections__" });
+    const flattenOpts = { expandedResolvedIds, foldedRootIds };
     for (let i = 0; i < dataWithDivider.length; i++) {
       const row = dataWithDivider[i]!;
-      items.push({
-        kind: "timeline",
-        key: row.entry.id,
-        entry: row.entry,
-        replies: row.replies,
-        isFirstTimeline: i === 0,
-      });
+      const isFirst = i === 0;
+      if (row.entry.id !== DIVIDER_ID && row.entry.type === "comment") {
+        const parts = flattenCommentThread(row, isFirst, flattenOpts);
+        for (let p = 0; p < parts.length; p++) {
+          items.push(parts[p]!);
+        }
+      } else {
+        items.push({
+          kind: "timeline",
+          key: row.entry.id,
+          entry: row.entry,
+          replies: row.replies,
+          isFirstTimeline: isFirst,
+        });
+      }
     }
     return items;
-  }, [subIssues, dataWithDivider]);
+  }, [subIssues, dataWithDivider, expandedResolvedIds, foldedRootIds]);
+
+  // Auto-expand a collapsed resolved or manually folded thread when an inbox
+  // deep-link or in-page find targets it or one of its replies.
+  useEffect(() => {
+    if (!highlightedId) return;
+    for (const row of data) {
+      if (row.entry.type !== "comment") continue;
+      if (
+        row.entry.id === highlightedId ||
+        row.replies.some((r) => r.id === highlightedId)
+      ) {
+        if (
+          row.entry.resolved_at ||
+          row.replies.some((r) => r.resolved_at)
+        ) {
+          useResolvedExpandStore
+            .getState()
+            .setExpanded(issue.id, row.entry.id, true);
+        }
+        if (wsId && foldedRootIds?.has(row.entry.id)) {
+          useCommentCollapseStore.getState().toggle(wsId, issue.id, row.entry.id);
+        }
+        break;
+      }
+    }
+  }, [highlightedId, data, issue.id, wsId, foldedRootIds]);
 
   // ── Thread-navigator jump ─────────────────────────────────────────────
   // Land the picked thread's row at the top of the viewport, then flash it
@@ -633,7 +707,10 @@ export function TimelineList({
     lastJumpRef.current = stamp;
 
     const index = listItems.findIndex(
-      (row) => row.kind === "timeline" && row.entry.id === jumpToThreadId,
+      (row) =>
+        (row.kind === "timeline" && row.entry.id === jumpToThreadId) ||
+        (row.kind === "comment-resolved-bar" && row.entry.id === jumpToThreadId) ||
+        (row.kind === "comment-part" && row.entry.id === jumpToThreadId),
     );
     if (index < 0) return;
 
@@ -727,12 +804,31 @@ export function TimelineList({
     }
 
     if (dataWithDivider.length === 0) return;
-    const index = listItems.findIndex(
-      (row) =>
-        row.kind === "timeline" &&
-        (row.entry.id === findTargetId ||
-          row.replies.some((reply) => reply.id === findTargetId)),
-    );
+    const index = listItems.findIndex((row) => {
+      if (row.kind === "timeline") {
+        return (
+          row.entry.id === findTargetId ||
+          row.replies.some((reply) => reply.id === findTargetId)
+        );
+      }
+      if (row.kind === "comment-part") {
+        return (
+          row.entry.id === findTargetId ||
+          (row.rootFolded &&
+            row.replies.some((reply) => reply.id === findTargetId))
+        );
+      }
+      if (row.kind === "comment-resolved-bar") {
+        return (
+          row.entry.id === findTargetId ||
+          row.replies.some((reply) => reply.id === findTargetId)
+        );
+      }
+      if (row.kind === "comment-fold-bar") {
+        return row.replies.some((reply) => reply.id === findTargetId);
+      }
+      return false;
+    });
     // The stamp is committed only once the row resolves. Committing it first
     // (as the navigator effect below does) would burn the one shot on a render
     // where the target's row is not in `data` yet, and the scroll could then
@@ -859,91 +955,57 @@ export function TimelineList({
   }, []);
 
   const ListHeader = (
-    <View>
-      {onUnmarkDuplicate ? (
-        <IssueDuplicateBanner
-          issue={issue}
-          onUnmark={onUnmarkDuplicate}
-          unmarking={unmarkingDuplicate}
-        />
-      ) : null}
-      <IssueSourceContextBanner issue={issue} />
-      <IssueHeaderCard
-        issue={issue}
-        titleHighlighted={findHeaderFlash === FIND_TARGET_TITLE}
-      />
-      <View onLayout={onDescriptionLayout}>
-        <IssueDescription
-          issueId={issue.id}
-          description={issue.description}
-          onSegmentLayout={onSegmentLayout}
-        />
-        <HighlightOverlay
-          active={findHeaderFlash !== null && isDescriptionFindTarget(findHeaderFlash)}
-          className="absolute rounded-lg border-2 border-brand/50 bg-brand/5"
-          style={descriptionFlashRect}
-        />
-      </View>
-      <IssueReactionRow issue={issue} />
-      <IssueParentSection issue={issue} wsSlug={wsSlug} />
-    </View>
+    <TimelineListHeader
+      issue={issue}
+      onUnmarkDuplicate={onUnmarkDuplicate}
+      unmarkingDuplicate={unmarkingDuplicate}
+      findHeaderFlash={findHeaderFlash}
+      onDescriptionLayout={onDescriptionLayout}
+      onSegmentLayout={onSegmentLayout}
+      descriptionFlashRect={descriptionFlashRect}
+      wsSlug={wsSlug}
+    />
   );
 
-  // Meta sections + Activity heading sit right below the virtualized sub-issues
-  // and immediately above the first timeline row — exact visual order as before,
-  // but decoupled from ListHeader so sub-issue rows virtualize cleanly.
-  const metaSections = useMemo(
-    () => (
-      <View className="mb-1">
-        <IssueRelationsSection issue={issue} />
-        <IssueDuplicatesSection issueId={issue.id} />
-        <PullRequestList issueId={issue.id} />
-        <IssueEnvironmentsSection issueId={issue.id} />
-        <DeliverablesSection
-          files={deliverableFiles}
-          identifier={issue.identifier}
-          entries={entries}
-          source={deliverableSource}
-        />
-        <QuickActionsSection issueId={issue.id} />
-        <WakeupsSection
-          issueId={issue.id}
-          closed={isClosedIssue(issue)}
-          defaultAgentId={
-            issue.assignee_type === "agent"
-              ? (issue.assignee_id ?? undefined)
-              : undefined
-          }
-        />
-        <IssueDetailsSection issue={issue} />
-        <IssueMetadataSection metadata={issue.metadata} />
-        <View className="px-4 pt-4 pb-2 border-t border-border">
-          <View className="flex-row items-center justify-between gap-2">
-            <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
-              {t("timeline.activity")}
-            </Text>
-            <SubscriptionControl
-              issueId={issue.id}
-              childCount={subIssues ? subIssues.length : null}
-            />
-          </View>
-        </View>
-        {timelineLoading && (!entries || entries.length === 0) ? (
-          <View className="py-6 items-center">
-            <ActivityIndicator />
-          </View>
-        ) : null}
-      </View>
-    ),
-    [
-      issue,
-      deliverableFiles,
-      entries,
-      deliverableSource,
-      t,
-      subIssues,
-      timelineLoading,
-    ],
+  // Two-phase windowing for giant lists (> 48 items): Frame 1 paints the header
+  // + first 48 virtualized rows (~6 screens) immediately; the remaining rows
+  // hydrate in a non-blocking React transition on the very next animation frame
+  // so FlashList never stalls Frame 1 measuring 1,900 offscreen rows. Disabled
+  // whenever a deep-link/jump/find target needs immediate full-list indexing.
+  const needsImmediateFullList = Boolean(
+    highlightCommentId || jumpToThreadId || findTargetId,
+  );
+  const [hydratedIssueId, setHydratedIssueId] = useState<string | null>(() =>
+    needsImmediateFullList || listItems.length <= INITIAL_WINDOW_SIZE
+      ? issue.id
+      : null,
+  );
+  const isFullListReady =
+    needsImmediateFullList ||
+    hydratedIssueId === issue.id ||
+    listItems.length <= INITIAL_WINDOW_SIZE;
+
+  useEffect(() => {
+    if (isFullListReady) return;
+    let cancelled = false;
+    const raf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      startTransition(() => {
+        setHydratedIssueId(issue.id);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [isFullListReady, issue.id]);
+
+  const renderedListItems = useMemo(
+    () =>
+      isFullListReady
+        ? listItems
+        : listItems.slice(0, INITIAL_WINDOW_SIZE),
+    [isFullListReady, listItems],
   );
 
   const hasData = dataWithDivider.length > 0;
@@ -970,32 +1032,64 @@ export function TimelineList({
             />
           );
         case "meta-sections":
-          return metaSections;
+          return (
+            <TimelineMetaSections
+              issue={issue}
+              entries={entries}
+              deliverableSource={deliverableSource}
+              subIssueCount={subIssues ? subIssues.length : null}
+              timelineLoading={timelineLoading}
+            />
+          );
+        case "comment-resolved-bar": {
+          const rowGapClass = item.isFirstTimeline ? undefined : "mt-3";
+          return (
+            <View className={rowGapClass}>
+              <VirtualizedResolvedThreadBar
+                entry={item.entry}
+                replies={item.replies}
+                issueId={issue.id}
+              />
+            </View>
+          );
+        }
+        case "comment-fold-bar":
+          return (
+            <VirtualizedCommentsFoldBar
+              rootId={item.rootId}
+              replies={item.replies}
+              issueId={issue.id}
+              hasBottomSibling={item.hasBottomSibling}
+              rootResolved={item.rootResolved}
+            />
+          );
+        case "comment-part": {
+          const rowGapClass =
+            item.isRoot && !item.isFirstTimeline ? "mt-3" : undefined;
+          return (
+            <View className={rowGapClass}>
+              <VirtualizedCommentPart
+                entry={item.entry}
+                rootEntry={item.rootEntry}
+                issueId={issue.id}
+                issueIdentifier={issue.identifier}
+                position={item.position}
+                isRoot={item.isRoot}
+                rootResolved={item.rootResolved}
+                rootFolded={item.rootFolded}
+                isResolutionReply={item.isResolutionReply}
+                visibleReplyCount={item.visibleReplyCount}
+                highlighted={highlightedId === item.entry.id}
+              />
+            </View>
+          );
+        }
         case "timeline": {
           const rowGapClass = item.isFirstTimeline ? undefined : "mt-3";
           if (item.entry.id === DIVIDER_ID) {
             return (
               <View className={rowGapClass}>
                 <UnreadDivider />
-              </View>
-            );
-          }
-          if (item.entry.type === "comment") {
-            const matchedHighlight =
-              highlightedId &&
-              (highlightedId === item.entry.id ||
-                item.replies.some((r) => r.id === highlightedId))
-                ? highlightedId
-                : null;
-            return (
-              <View className={rowGapClass}>
-                <CommentCard
-                  entry={item.entry}
-                  replies={item.replies}
-                  issueId={issue.id}
-                  issueIdentifier={issue.identifier}
-                  highlightedCommentId={matchedHighlight}
-                />
               </View>
             );
           }
@@ -1008,13 +1102,15 @@ export function TimelineList({
       }
     },
     [
-      issue.id,
-      issue.identifier,
+      issue,
+      entries,
+      deliverableSource,
+      subIssues,
+      timelineLoading,
       wsSlug,
       wsId,
       childProgress,
       sectionSelectionMode,
-      metaSections,
       highlightedId,
     ],
   );
@@ -1025,7 +1121,10 @@ export function TimelineList({
       issueIdentifier={issue.identifier}
       issueAttachments={issueAttachments}
     >
-    <ImageSequenceProvider blocks={imageBlocks}>
+    <ImageSequenceProvider
+      getBlocks={getImageBlocks}
+      blocksVersion={imageBlocksVersion}
+    >
     <View className="flex-1">
       {/* Android native selection owns body touches. Do not enable an
           ancestor tap responder that clears the mode on selection touches. */}
@@ -1051,7 +1150,7 @@ export function TimelineList({
       <FlashList
         key={flashListKey}
         ref={listRef}
-        data={listItems}
+        data={renderedListItems}
         keyExtractor={extractListItemKey}
         ListHeaderComponent={ListHeader}
         keyboardDismissMode="on-drag"
@@ -1059,8 +1158,8 @@ export function TimelineList({
         maintainVisibleContentPosition={
           highlightCommentId ? MVCP_DEEP_LINK : MVCP_NORMAL
         }
-        drawDistance={450}
-        maxItemsInRecyclePool={16}
+        drawDistance={280}
+        maxItemsInRecyclePool={8}
         renderItem={renderItem}
         getItemType={getListItemType}
         onScroll={handleScroll}
@@ -1094,6 +1193,124 @@ export function TimelineList({
     </TimelineSharedProvider>
   );
 }
+
+const TimelineListHeader = memo(function TimelineListHeader({
+  issue,
+  onUnmarkDuplicate,
+  unmarkingDuplicate,
+  findHeaderFlash,
+  onDescriptionLayout,
+  onSegmentLayout,
+  descriptionFlashRect,
+  wsSlug,
+}: {
+  issue: Issue;
+  onUnmarkDuplicate?: () => void;
+  unmarkingDuplicate?: boolean;
+  findHeaderFlash: string | null;
+  onDescriptionLayout: (e: LayoutChangeEvent) => void;
+  onSegmentLayout: (report: MarkdownSegmentLayout) => void;
+  descriptionFlashRect: { top: number; left: number; right: number; height: number };
+  wsSlug?: string;
+}) {
+  return (
+    <View>
+      {onUnmarkDuplicate ? (
+        <IssueDuplicateBanner
+          issue={issue}
+          onUnmark={onUnmarkDuplicate}
+          unmarking={unmarkingDuplicate}
+        />
+      ) : null}
+      <IssueSourceContextBanner issue={issue} />
+      <IssueHeaderCard
+        issue={issue}
+        titleHighlighted={findHeaderFlash === FIND_TARGET_TITLE}
+      />
+      <View onLayout={onDescriptionLayout}>
+        <IssueDescription
+          issueId={issue.id}
+          description={issue.description}
+          onSegmentLayout={onSegmentLayout}
+        />
+        <HighlightOverlay
+          active={findHeaderFlash !== null && isDescriptionFindTarget(findHeaderFlash)}
+          className="absolute rounded-lg border-2 border-brand/50 bg-brand/5"
+          style={descriptionFlashRect}
+        />
+      </View>
+      <IssueReactionRow issue={issue} />
+      <IssueParentSection issue={issue} wsSlug={wsSlug} />
+    </View>
+  );
+});
+
+const TimelineMetaSections = memo(function TimelineMetaSections({
+  issue,
+  entries,
+  deliverableSource,
+  subIssueCount,
+  timelineLoading,
+}: {
+  issue: Issue;
+  entries: TimelineEntry[] | undefined;
+  deliverableSource: DownloadSource;
+  subIssueCount: number | null;
+  timelineLoading: boolean;
+}) {
+  const { t } = useTranslation();
+  // Computed lazily ONLY when the meta-sections FlashList item actually mounts
+  // (below sub-issues) and WeakMap-cached by `entries` reference.
+  const deliverableFiles = useMemo(
+    () =>
+      getCachedDeliverableFiles(entries, () =>
+        collectDeliverableFiles(entries ?? []),
+      ),
+    [entries],
+  );
+  return (
+    <View className="mb-1">
+      <IssueRelationsSection issue={issue} />
+      <IssueDuplicatesSection issueId={issue.id} />
+      <PullRequestList issueId={issue.id} />
+      <IssueEnvironmentsSection issueId={issue.id} />
+      <DeliverablesSection
+        files={deliverableFiles}
+        identifier={issue.identifier}
+        entries={entries}
+        source={deliverableSource}
+      />
+      <QuickActionsSection issueId={issue.id} />
+      <WakeupsSection
+        issueId={issue.id}
+        closed={isClosedIssue(issue)}
+        defaultAgentId={
+          issue.assignee_type === "agent"
+            ? (issue.assignee_id ?? undefined)
+            : undefined
+        }
+      />
+      <IssueDetailsSection issue={issue} />
+      <IssueMetadataSection metadata={issue.metadata} />
+      <View className="px-4 pt-4 pb-2 border-t border-border">
+        <View className="flex-row items-center justify-between gap-2">
+          <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
+            {t("timeline.activity")}
+          </Text>
+          <SubscriptionControl
+            issueId={issue.id}
+            childCount={subIssueCount}
+          />
+        </View>
+      </View>
+      {timelineLoading && (!entries || entries.length === 0) ? (
+        <View className="py-6 items-center">
+          <ActivityIndicator />
+        </View>
+      ) : null}
+    </View>
+  );
+});
 
 const SubIssueStageHeader = memo(function SubIssueStageHeader({
   stage,

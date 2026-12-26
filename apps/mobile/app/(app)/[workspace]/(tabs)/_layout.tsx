@@ -22,6 +22,7 @@
  */
 import { useRef, type ComponentProps } from "react";
 import { Tabs } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
 import { Platform, View } from "react-native";
 import type { TriggerRef } from "@rn-primitives/dropdown-menu";
@@ -68,8 +69,9 @@ export default function TabsLayout() {
   const { t: translate } = useTranslation();
 
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const inboxUnread = useInboxUnreadCount(wsId);
-  const chatUnread = useChatUnreadMessageCount(wsId);
+  const isFocused = useIsFocused();
+  const inboxUnread = useInboxUnreadCount(wsId, isFocused);
+  const chatUnread = useChatUnreadMessageCount(wsId, isFocused);
 
   // Truncation aligned with web's sidebar badges: 99+ for both. `undefined`
   // makes React Navigation hide the badge, so zero-count is a free no-op.

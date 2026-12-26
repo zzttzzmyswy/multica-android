@@ -89,3 +89,50 @@ describe("issue detail performance guards (iter 313)", () => {
     }
   });
 });
+
+describe("issue detail performance guards (iter 314)", () => {
+  it("virtualizes multi-reply threads into individual FlashList parts", () => {
+    const timeline = code("components/issue/timeline-list.tsx");
+    expect(timeline).toContain("flattenCommentThread(");
+    expect(timeline).toContain("VirtualizedCommentPart");
+    expect(timeline).toContain("VirtualizedResolvedThreadBar");
+    expect(timeline).toContain("VirtualizedCommentsFoldBar");
+    // Must not regress to rendering whole reply trees inside a single CommentCard cell.
+    expect(timeline).not.toContain("<CommentCard");
+  });
+
+  it("defers deliverables calculation and lazy image blocks off issue open", () => {
+    const timeline = code("components/issue/timeline-list.tsx");
+    expect(timeline).toContain("getDerivedTimelineRows(entries)");
+    expect(timeline).toContain("getCachedDeliverableFiles(entries,");
+    expect(timeline).toContain("getBlocks={getImageBlocks}");
+    expect(timeline).toContain("TimelineMetaSections");
+  });
+
+  it("short-circuits BatchActionBar when not in selection mode", () => {
+    const bar = code("components/issue/batch-action-bar.tsx");
+    expect(bar).toMatch(/if\s*\(!selectionMode && !keepAliveForToast\)\s*return null;/);
+  });
+
+  it("uses fast timeline validator and persistent SWR disk cache", () => {
+    expect(code("data/api.ts")).toContain("parseTimelineEntriesFast(raw)");
+    const screen = code("app/(app)/[workspace]/issue/[id].tsx");
+    expect(screen).toContain("readIssueSnapshotSync(");
+    expect(screen).toContain("scheduleWriteIssueSnapshot(");
+    expect(code("data/auth-store.ts")).toContain("readSessionSnapshotSync(");
+    expect(code("app/_layout.tsx")).toContain("clearDiskCache()");
+  });
+
+  it("prevents unfocused tabs from starving deep-linked issue opens and fixes WS double-dial", () => {
+    expect(code("app/(app)/[workspace]/(tabs)/inbox.tsx")).toContain("useIsFocused()");
+    expect(code("app/(app)/[workspace]/(tabs)/_layout.tsx")).toContain("useIsFocused()");
+    const rt = code("data/realtime/realtime-provider.tsx");
+    expect(rt).toContain("wasBackgrounded");
+    expect(rt).not.toMatch(/ws\?\.resume\(\);\s*ws\?\.forceReconnect\(\);/);
+  });
+
+  it("memoizes heavy rich-content blocks", () => {
+    expect(code("components/rich-content/html-block.tsx")).toMatch(/=\s*memo\(/);
+    expect(code("components/rich-content/mermaid-block.tsx")).toMatch(/=\s*memo\(/);
+  });
+});
