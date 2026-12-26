@@ -16,6 +16,7 @@ import {
   View,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Haptics from "expo-haptics";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AgentQuestion,
@@ -29,6 +30,8 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { Markdown } from "@/lib/markdown";
 import type { DownloadSource } from "@/lib/download-store";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import { scaledByChoice } from "@/lib/type-appearance";
+import { useFontScale } from "@/data/stores/type-appearance-store";
 import { useTranslation } from "@/lib/i18n/react";
 import { useActorLookup } from "@/data/use-actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -185,6 +188,14 @@ const OpenAgentQuestionCard = memo(function OpenAgentQuestionCard({
   const shared = useTimelineShared();
   const fallbackPalette = useThemePalette();
   const palette = shared?.palette ?? fallbackPalette;
+  const fontScale = useFontScale();
+  const inputFontStyle = useMemo(
+    () => ({
+      fontSize: scaledByChoice(14, fontScale),
+      includeFontPadding: false,
+    }),
+    [fontScale],
+  );
   const agentName = useResolvedActorName(
     entry.actor_type,
     entry.actor_id,
@@ -237,6 +248,7 @@ const OpenAgentQuestionCard = memo(function OpenAgentQuestionCard({
     (nextStep: number) => {
       const clamped = Math.min(Math.max(0, nextStep), questions.length - 1);
       if (clamped === step) return;
+      void Haptics.selectionAsync().catch(() => {});
       updateCard((prev) => ({ ...prev, step: clamped }));
     },
     [questions.length, step, updateCard],
@@ -245,6 +257,7 @@ const OpenAgentQuestionCard = memo(function OpenAgentQuestionCard({
   const handleToggleOption = useCallback(
     (optionId: string) => {
       if (busy) return;
+      void Haptics.selectionAsync().catch(() => {});
       let selectingOther = false;
       updateCard((prev) => {
         const nextDraft = toggleQuestionOption(
@@ -510,7 +523,8 @@ const OpenAgentQuestionCard = memo(function OpenAgentQuestionCard({
                   placeholder={t("comment.question.otherPlaceholder")}
                   placeholderTextColor={palette.mutedForeground}
                   accessibilityLabel={t("comment.question.otherPlaceholder")}
-                  className="mt-2 min-h-[38px] rounded-lg border border-border bg-background px-2.5 py-1.5 text-body text-foreground"
+                  style={inputFontStyle}
+                  className="mt-2 min-h-[38px] rounded-lg border border-border bg-background px-2.5 py-1.5 text-foreground"
                 />
               ) : null}
             </QuestionOptionRow>
@@ -529,7 +543,8 @@ const OpenAgentQuestionCard = memo(function OpenAgentQuestionCard({
           placeholderTextColor={palette.mutedForeground}
           accessibilityLabel={t("comment.question.noteLabel")}
           textAlignVertical="top"
-          className="max-h-28 min-h-[36px] text-body text-foreground"
+          style={inputFontStyle}
+          className="max-h-28 min-h-[36px] text-foreground"
         />
       </View>
 
