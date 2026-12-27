@@ -20,6 +20,41 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { Project } from "@multica/core/types";
 import { projectKeys } from "@/data/queries/projects";
 
+/**
+ * Each member has their own Lead Agent, chat session, and check-in schedule
+ * in a project (MUL-12129). A shared `project:updated` broadcast reaches every
+ * viewer, so it must never overwrite this member's cached private fields.
+ */
+export const PERSONAL_FIELDS = [
+  "lead_agent_id",
+  "chat_session_id",
+  "chat_session_owner_id",
+  "checkin_quiet_hours",
+  "checkin_enabled",
+  "checkin_interval_seconds",
+  "checkin_daily_time",
+  "checkin_paused_reason",
+  "checkin_last_checked_at",
+  "checkin_last_outcome",
+  "checkin_last_note",
+  "checkin_next_at",
+] as const satisfies readonly (keyof Project)[];
+
+function withOwnChat<T extends Partial<Project>>(event: T, cached?: Project): T {
+  const next: Partial<Project> = { ...event };
+  for (const key of PERSONAL_FIELDS) {
+    delete next[key];
+  }
+  if (cached) {
+    for (const key of PERSONAL_FIELDS) {
+      if (key in cached) {
+        (next as Record<string, unknown>)[key] = cached[key];
+      }
+    }
+  }
+  return next as T;
+}
+
 export function patchProjectsList(
   qc: QueryClient,
   wsId: string,
@@ -27,7 +62,9 @@ export function patchProjectsList(
 ) {
   qc.setQueryData<Project[]>(projectKeys.list(wsId), (old) =>
     old
-      ? old.map((p) => (p.id === partial.id ? { ...p, ...partial } : p))
+      ? old.map((p) =>
+          p.id === partial.id ? { ...p, ...withOwnChat(partial, p) } : p,
+        )
       : old,
   );
 }
@@ -41,11 +78,12 @@ export function upsertIntoProjectsList(
   project: Project,
 ) {
   qc.setQueryData<Project[]>(projectKeys.list(wsId), (old) => {
-    if (!old) return [project];
+    // A single event cannot seed the full list before its first fetch.
+    if (!old) return old;
     const idx = old.findIndex((p) => p.id === project.id);
-    if (idx === -1) return [project, ...old];
+    if (idx === -1) return [withOwnChat(project), ...old];
     const copy = old.slice();
-    copy[idx] = project;
+    copy[idx] = withOwnChat(project, old[idx]);
     return copy;
   });
 }
@@ -65,10 +103,11 @@ export function patchProjectDetail(
   wsId: string,
   project: Project,
 ) {
-  // Full replace — payload carries the authoritative Project. We don't merge
-  // because server can clear nullable fields (description / lead) which a
-  // partial spread would erase silently if the payload omitted the key.
-  qc.setQueryData<Project>(projectKeys.detail(wsId, project.id), project);
+  // Replace every shared field while preserving this member's private
+  // Lead Agent, chat session, and check-in fields from cache.
+  qc.setQueryData<Project>(projectKeys.detail(wsId, project.id), (old) =>
+    old ? withOwnChat(project, old) : old,
+  );
 }
 
 export function clearProjectDetail(

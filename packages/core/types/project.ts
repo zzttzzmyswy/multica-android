@@ -1,3 +1,5 @@
+import type { ChatMessage } from "./chat";
+
 export type ProjectStatus = "planned" | "in_progress" | "paused" | "completed" | "cancelled";
 
 export type ProjectPriority = "urgent" | "high" | "medium" | "low" | "none";
@@ -103,6 +105,71 @@ export interface ProjectActivityPage {
   next_cursor: string | null;
 }
 
+/** Quiet-hours window for proactive project check-ins (MUL-11612). */
+export interface CheckinQuietHours {
+  enabled: boolean;
+  /** HH:MM, 24-hour. */
+  start: string;
+  /** HH:MM, 24-hour. */
+  end: string;
+  timezone: string;
+}
+
+/** Local wall-clock time of a Daily check-in. */
+export interface CheckinDailyTime {
+  /** HH:MM, 24-hour. */
+  time: string;
+  timezone: string;
+}
+
+export type ProjectCheckinRunStatus =
+  | "idle"
+  | "running"
+  | "silent"
+  | "reported"
+  | "failed"
+  | "timeout"
+  | "offline"
+  | "cancelled"
+  | "unknown";
+
+/** Owner-only check-in status payload (`GET /api/projects/{id}/checkin` & `POST .../checkin/run`). */
+export interface ProjectCheckinStatus {
+  /** The owner's own check-in instructions; empty while the default applies. */
+  instructions?: string;
+  /** What runs without custom instructions. Absent from servers that cannot change them. */
+  default_instructions?: string;
+  quiet?: boolean;
+  quiet_boundary?: string;
+  status: ProjectCheckinRunStatus;
+  manual: boolean;
+  failure_reason?: string;
+  at?: string;
+  message_id?: string;
+  brief?: string;
+  next_at?: string;
+  overdue: boolean;
+}
+
+/** Response from `POST /api/projects/{id}/chat/compact` (MUL-11913). */
+export interface CompactProjectChatResponse {
+  compacted: boolean;
+  already_compact: boolean;
+  summary_updated: boolean;
+  notice_message?: ChatMessage | null;
+}
+
+/** One row from `GET /api/chat/project-activity` — unread Lead Agent reply state per project. */
+export interface ProjectChatActivity {
+  project_id: string;
+  title: string;
+  session_id: string;
+  message_id: string | null;
+  failed: boolean;
+  unread_failure: boolean;
+  archived: boolean;
+}
+
 export interface Project {
   id: string;
   workspace_id: string;
@@ -159,6 +226,21 @@ export interface Project {
    * project.
    */
   progress?: ProjectProgress;
+  /** Project Workbench V0 (MUL-11612): Lead Agent + canonical 1:1 chat + Overview OCC + proactive check-in. */
+  lead_agent_id?: string | null;
+  chat_session_id?: string | null;
+  chat_session_owner_id?: string | null;
+  description_revision?: number;
+  checkin_quiet_hours?: CheckinQuietHours | null;
+  checkin_enabled?: boolean;
+  checkin_interval_seconds?: number;
+  /** Unset for a Daily check-in that still counts 24 hours from the last one. */
+  checkin_daily_time?: CheckinDailyTime | null;
+  checkin_paused_reason?: string | null;
+  checkin_last_checked_at?: string | null;
+  checkin_last_outcome?: string | null;
+  checkin_last_note?: string | null;
+  checkin_next_at?: string | null;
 }
 
 /**
@@ -210,6 +292,11 @@ export interface CreateProjectRequest {
   // is what the server defaults to.
   visibility?: ProjectVisibility;
   member_ids?: string[];
+  lead_agent_id?: string | null;
+  trigger_lead_kickoff?: boolean;
+  checkin_quiet_hours?: CheckinQuietHours;
+  checkin_enabled?: boolean;
+  checkin_interval_seconds?: number;
 }
 
 export interface UpdateProjectRequest {
@@ -230,6 +317,15 @@ export interface UpdateProjectRequest {
   // `/members` endpoints instead (see data/mutations/project-access.ts).
   visibility?: ProjectVisibility;
   member_ids?: string[];
+  lead_agent_id?: string | null;
+  expected_description_revision?: number;
+  trigger_lead_kickoff?: boolean;
+  checkin_quiet_hours?: CheckinQuietHours | null;
+  checkin_enabled?: boolean;
+  checkin_interval_seconds?: number;
+  checkin_daily_time?: CheckinDailyTime;
+  /** null restores the default instructions. */
+  checkin_instructions?: string | null;
 }
 
 export interface ListProjectsResponse {

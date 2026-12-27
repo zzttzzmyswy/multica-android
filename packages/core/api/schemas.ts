@@ -785,9 +785,19 @@ export const ChatMessageSchema = z.object({
   failure_reason: z.string().nullable().optional(),
   elapsed_ms: z.number().nullable().optional(),
   message_kind: z
-    .enum(["message", "no_response", "onboarding_kickoff", "onboarding_opening"])
+    .enum([
+      "message",
+      "no_response",
+      "onboarding_kickoff",
+      "onboarding_opening",
+      "wakeup",
+      "project_notice",
+      "project_kickoff",
+      "project_checkin",
+    ])
     .catch("message")
     .optional(),
+  wakeup_id: z.string().nullable().optional(),
   // Optional additive data degrades independently: a malformed suggestion
   // must not hide the assistant reply that contains it.
   quick_actions: z.array(ChatQuickActionSchema).catch([]).optional().default([]),
@@ -1927,7 +1937,21 @@ const ChatQueuedTaskSchema = z.object({
   status: z.string().default("queued"),
   created_at: z.string().default(""),
   message_id: z.string().optional(),
+  message_kind: z
+    .enum([
+      "message",
+      "no_response",
+      "onboarding_kickoff",
+      "onboarding_opening",
+      "wakeup",
+      "project_notice",
+      "project_kickoff",
+      "project_checkin",
+    ])
+    .catch("message")
+    .optional(),
   content: z.string().optional(),
+  wakeup_id: z.string().optional(),
 }).loose();
 
 const ChatQueuedTasksSchema = z.array(z.unknown()).transform((tasks) =>

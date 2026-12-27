@@ -18,3 +18,8 @@ export const DASHBOARD_HISTORY_365D_FLAG = "dashboard_history_365d";
  *  Sending the config value verbatim is the point: the server is the one that
  *  knows whether guests exist here, so the clients must not assume. */
 export const WORKSPACE_GUESTS_FLAG = "workspace_guests";
+
+/** Multica 1.0 (MUL-11612): workspace-scoped rollout flag shared across 1.0
+ *  capabilities (Project Chat workbench, proactive check-ins, etc.), evaluated
+ *  on the server and returned on `Workspace.feature_flags`. */
+export const MULTICA_V1_FLAG = "multica_v1";

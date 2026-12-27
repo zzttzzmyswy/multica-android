@@ -22,6 +22,7 @@
  * doesn't drift while we're offline; runtime status and task counts do).
  */
 import { useQueryClient } from "@tanstack/react-query";
+import { workingAgentsKeys } from "@/data/queries/working-agents";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 
 export function usePresenceRealtime() {
@@ -47,6 +48,7 @@ export function usePresenceRealtime() {
         queryClient.invalidateQueries({ queryKey: snapshotKey });
         queryClient.invalidateQueries({ queryKey: agentTasksKey });
         queryClient.invalidateQueries({ queryKey: agentActivityKey });
+        queryClient.invalidateQueries({ queryKey: workingAgentsKeys.all(wsId) });
       };
 
       return [

@@ -24,6 +24,12 @@ interface Props {
   visible: boolean;
   agents: Agent[];
   currentAgentId: string | null;
+  /** Optional override title (e.g. Project Lead Agent activation / swap). */
+  title?: string;
+  /** Optional helper copy shown under the sheet header. */
+  subtitle?: string;
+  /** Allow picking an agent without a bound runtime (Project Lead swap guards it separately). */
+  allowUnbound?: boolean;
   onPick: (agent: Agent) => void;
   onClose: () => void;
 }
@@ -32,6 +38,9 @@ export function AgentPickerSheet({
   visible,
   agents,
   currentAgentId,
+  title,
+  subtitle,
+  allowUnbound = false,
   onPick,
   onClose,
 }: Props) {
@@ -57,21 +66,28 @@ export function AgentPickerSheet({
           accessibilityViewIsModal
           className="max-h-[85%] w-full max-w-sm overflow-hidden rounded-2xl border border-border bg-popover"
         >
-          <View className="flex-row items-center gap-2 border-b border-border py-1 pl-4 pr-2">
-            <Text
-              accessibilityRole="header"
-              className="min-w-0 flex-1 text-title-sm font-semibold text-foreground"
-            >
-              {t("chat.chooseAgent")}
-            </Text>
-            <Pressable
-              onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel={t("common.close")}
-              className="size-12 shrink-0 items-center justify-center rounded-xl active:bg-secondary"
-            >
-              <Ionicons name="close" size={22} color={palette.mutedForeground} />
-            </Pressable>
+          <View className="border-b border-border py-1 pl-4 pr-2">
+            <View className="flex-row items-center gap-2">
+              <Text
+                accessibilityRole="header"
+                className="min-w-0 flex-1 text-title-sm font-semibold text-foreground"
+              >
+                {title ?? t("chat.chooseAgent")}
+              </Text>
+              <Pressable
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel={t("common.close")}
+                className="size-12 shrink-0 items-center justify-center rounded-xl active:bg-secondary"
+              >
+                <Ionicons name="close" size={22} color={palette.mutedForeground} />
+              </Pressable>
+            </View>
+            {subtitle ? (
+              <Text className="pb-2 pr-2 text-caption text-muted-foreground">
+                {subtitle}
+              </Text>
+            ) : null}
           </View>
 
           <ScrollView className="shrink" contentContainerClassName="gap-1 px-2 py-2">
@@ -85,20 +101,21 @@ export function AgentPickerSheet({
               agents.map((agent) => {
                 const selected = agent.id === currentAgentId;
                 const runtimeBound = isAgentRuntimeBound(agent);
+                const rowDisabled = !allowUnbound && !runtimeBound;
                 return (
                   <Pressable
                     key={agent.id}
                     accessible
                     accessibilityRole="button"
-                    accessibilityState={{ selected, disabled: !runtimeBound }}
-                    disabled={!runtimeBound}
+                    accessibilityState={{ selected, disabled: rowDisabled }}
+                    disabled={rowDisabled}
                     onPress={() => {
                       onPick(agent);
                       onClose();
                     }}
                     className={cn(
                       "min-h-12 flex-row items-start gap-3 rounded-xl border border-transparent px-3 py-3",
-                      runtimeBound && "active:bg-secondary",
+                      !rowDisabled && "active:bg-secondary",
                       selected && "border-primary/30 bg-primary/5",
                     )}
                   >

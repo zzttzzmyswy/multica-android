@@ -53,6 +53,9 @@ interface Props {
   /** Opens the access sheet (MUL-8472). Omitted by a caller with no such
    *  route; the row then renders read-only. */
   onPressAccess?: () => void;
+  /** Opens the Project Chat Lead Agent hot-swap sheet when Project Chat is active. */
+  onPressLeadAgent?: () => void;
+  leadAgentDisabled?: boolean;
 }
 
 export function ProjectPropertiesSection({
@@ -64,6 +67,8 @@ export function ProjectPropertiesSection({
   onPressDueDate,
   onPressWorkflow,
   onPressAccess,
+  onPressLeadAgent,
+  leadAgentDisabled = false,
 }: Props) {
   const { t } = useTranslation();
   const intlLocale = useIntlLocale();
@@ -157,6 +162,28 @@ export function ProjectPropertiesSection({
           )
         }
       />
+      {onPressLeadAgent && project.lead_agent_id ? (
+        <>
+          <Separator />
+          <Row
+            label={t("project.chat.leadAgent")}
+            onPress={leadAgentDisabled ? undefined : onPressLeadAgent}
+            left={
+              <ActorAvatar
+                type="agent"
+                id={project.lead_agent_id}
+                size={20}
+                showPresence
+              />
+            }
+            right={
+              <Text className="text-body text-foreground">
+                {getName("agent", project.lead_agent_id)}
+              </Text>
+            }
+          />
+        </>
+      ) : null}
       <Separator />
       <WorkflowRow project={project} onPress={onPressWorkflow} />
       <Separator />
@@ -476,10 +503,30 @@ function Row({
   right,
 }: {
   label: string;
-  onPress: () => void;
+  onPress?: () => void;
   left: React.ReactNode;
   right: React.ReactNode;
 }) {
+  const inner = (
+    <>
+      <Text className="text-label text-muted-foreground w-20">{label}</Text>
+      <View className="min-w-0 flex-row items-center gap-2 flex-1">
+        {left}
+        <View className="min-w-0 flex-1">{right}</View>
+      </View>
+      {onPress ? <Chevron /> : null}
+    </>
+  );
+  if (!onPress) {
+    return (
+      <View
+        accessibilityLabel={label}
+        className="min-h-12 flex-row items-center gap-3 px-4 py-3"
+      >
+        {inner}
+      </View>
+    );
+  }
   return (
     <Pressable
       onPress={onPress}
@@ -487,12 +534,7 @@ function Row({
       accessibilityLabel={label}
       className="min-h-12 flex-row items-center gap-3 px-4 py-3 active:bg-secondary"
     >
-      <Text className="text-label text-muted-foreground w-20">{label}</Text>
-      <View className="min-w-0 flex-row items-center gap-2 flex-1">
-        {left}
-        <View className="min-w-0 flex-1">{right}</View>
-      </View>
-      <Chevron />
+      {inner}
     </Pressable>
   );
 }

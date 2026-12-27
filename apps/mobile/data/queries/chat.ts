@@ -266,3 +266,18 @@ export const pendingChatTasksOptions = (wsId: string | null) =>
     enabled: !!wsId,
     staleTime: Infinity,
   });
+
+/**
+ * Resync cached messages and pending task for a session despite
+ * `staleTime: Infinity` (e.g. re-entering Project Chat after visiting
+ * Overview/Progress/Activity or returning from background).
+ */
+export async function syncChatSessionQueries(
+  qc: QueryClient,
+  sessionId: string,
+): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) }),
+    qc.invalidateQueries({ queryKey: chatKeys.pendingTask(sessionId) }),
+  ]);
+}

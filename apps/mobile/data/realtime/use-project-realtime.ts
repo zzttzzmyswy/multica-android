@@ -64,18 +64,28 @@ export function useProjectRealtime(
         qc.invalidateQueries({ queryKey: issueListKey });
       };
 
+      const leaveProject = (payload: { project_id?: string }) => {
+        if (!payload?.project_id || payload.project_id !== projectId) return;
+        clearProjectDetail(qc, wsId, projectId);
+        removeFromProjectsList(qc, wsId, projectId);
+        onDeleted?.();
+      };
+
       return [
         // Project-level events
         ws.on("project:updated", (payload) => {
-          if (payload.project.id !== projectId) return;
-          patchProjectDetail(qc, wsId, payload.project);
+          // Member-private changes (Lead Agent, chat session, check-in) may
+          // arrive as an id-only event without a `project` body.
+          const project = payload?.project;
+          const targetId = project?.id ?? payload?.project_id;
+          if (targetId && targetId !== projectId) return;
+          if (project) {
+            patchProjectDetail(qc, wsId, project);
+          }
+          qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, projectId) });
         }),
-        ws.on("project:deleted", (payload) => {
-          if (payload.project_id !== projectId) return;
-          clearProjectDetail(qc, wsId, projectId);
-          removeFromProjectsList(qc, wsId, projectId);
-          onDeleted?.();
-        }),
+        ws.on("project:deleted", leaveProject),
+        ws.on("project:access_revoked", leaveProject),
 
         // Issue events for issues IN this project — patch the byProject
         // cache directly so the list stays fresh without a refetch.

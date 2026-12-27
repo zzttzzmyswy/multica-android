@@ -21,7 +21,11 @@ export type ChatMessageKind =
   | "message"
   | "no_response"
   | "onboarding_kickoff"
-  | "onboarding_opening";
+  | "onboarding_opening"
+  | "wakeup"
+  | "project_notice"
+  | "project_kickoff"
+  | "project_checkin";
 
 /**
  * A concise follow-up offered by an assistant reply. `label` is rendered in
@@ -98,6 +102,8 @@ export interface ChatSession {
   /** True when the user has pinned this chat to the top of the list.
    *  Optional so older clients / non-list payloads stay valid. */
   pinned?: boolean;
+  /** True when this session is a Project workbench's canonical 1:1 Lead chat. */
+  is_project_main?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -161,6 +167,8 @@ export interface ChatMessage {
   message_kind?: ChatMessageKind;
   /** Up to three server-validated follow-ups generated with this reply. */
   quick_actions?: ChatQuickAction[];
+  /** Set on a wakeup turn's input (message_kind "wakeup"). */
+  wakeup_id?: string | null;
 }
 
 export interface ChatMessagesCursor {
@@ -269,7 +277,10 @@ export interface ChatQueuedTask {
   status: string;
   created_at: string;
   message_id?: string;
+  message_kind?: ChatMessageKind;
   content?: string;
+  /** Set when a chat wakeup started this turn; `content` is then empty. */
+  wakeup_id?: string;
 }
 
 export interface PrioritizeQueuedChatTaskResponse {
