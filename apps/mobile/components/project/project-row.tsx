@@ -30,6 +30,7 @@ import {
 import { useTimeAgo } from "@/lib/time-ago";
 import { useTranslation } from "@/lib/i18n/react";
 import { projectVisibilityIsPrivate } from "@/lib/project-access";
+import type { ProjectReplyStatus } from "@/lib/project-chat-activity";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
@@ -55,6 +56,8 @@ interface Props {
    *  Omitted by a caller with no write path, and the three chips render as
    *  static text — the same contract `menu` above has. */
   inlineEdit?: ProjectInlineEdit;
+  /** Unread Lead Agent reply dot for Project Chat (`unread` = brand, `failed` = destructive). */
+  replyStatus?: ProjectReplyStatus | null;
 }
 
 export function ProjectRow({
@@ -65,6 +68,7 @@ export function ProjectRow({
   selected = false,
   menu,
   inlineEdit,
+  replyStatus = null,
 }: Props) {
   const palette = useThemePalette();
   const timeAgo = useTimeAgo();
@@ -121,6 +125,21 @@ export function ProjectRow({
                 color={muted}
                 style={{ marginTop: 4 }}
                 accessibilityLabel={t("projects.access.private")}
+              />
+            ) : null}
+            {replyStatus ? (
+              <View
+                accessible
+                accessibilityLabel={t(
+                  replyStatus === "failed"
+                    ? "project.chat.leadFailed"
+                    : "project.chat.leadReply",
+                )}
+                style={{ marginTop: 6 }}
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  replyStatus === "failed" ? "bg-destructive" : "bg-brand",
+                )}
               />
             ) : null}
           </View>

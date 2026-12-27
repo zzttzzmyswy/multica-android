@@ -147,6 +147,7 @@
     "./utils": "./utils.ts",
     "./constants/*": "./constants/*.ts",
     "./feature-flags": "./feature-flags/index.ts",
+    "./feature-flags/keys": "./feature-flags/keys.ts",
     "./platform": "./platform/index.ts",
     "./drafts": "./drafts/index.ts",
     "./drafts/*": "./drafts/*.ts",

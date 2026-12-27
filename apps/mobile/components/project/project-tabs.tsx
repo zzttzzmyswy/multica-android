@@ -15,16 +15,24 @@
  */
 import { Pressable, ScrollView, View } from "react-native";
 import { Text } from "@/components/ui/text";
+import type { ProjectReplyStatus } from "@/lib/project-chat-activity";
 import { cn } from "@/lib/utils";
 
-export type ProjectDetailTab = "overview" | "progress" | "activity";
+export type ProjectDetailTab = "chat" | "overview" | "progress" | "activity";
+
+export interface ProjectTabItem {
+  value: ProjectDetailTab;
+  label: string;
+  badge?: ProjectReplyStatus | null;
+  badgeLabel?: string;
+}
 
 export function ProjectTabs({
   tabs,
   value,
   onChange,
 }: {
-  tabs: { value: ProjectDetailTab; label: string }[];
+  tabs: ProjectTabItem[];
   value: ProjectDetailTab;
   onChange: (tab: ProjectDetailTab) => void;
 }) {
@@ -44,7 +52,7 @@ export function ProjectTabs({
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               className={cn(
-                "min-h-9 items-center justify-center rounded-full px-3",
+                "min-h-9 flex-row items-center justify-center gap-1.5 rounded-full px-3",
                 active ? "bg-secondary" : "bg-transparent",
               )}
             >
@@ -56,6 +64,16 @@ export function ProjectTabs({
               >
                 {tab.label}
               </Text>
+              {tab.badge ? (
+                <View
+                  accessible={Boolean(tab.badgeLabel)}
+                  accessibilityLabel={tab.badgeLabel}
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    tab.badge === "failed" ? "bg-destructive" : "bg-brand",
+                  )}
+                />
+              ) : null}
             </Pressable>
           );
         })}

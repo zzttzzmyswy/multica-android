@@ -16,15 +16,18 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
+  ChatMessage,
   CreateProjectRequest,
   CreateProjectResourceRequest,
   Project,
+  ProjectCheckinStatus,
   ProjectResource,
   ProjectSubscription,
   UpdateProjectRequest,
   UpdateProjectResourceRequest,
 } from "@multica/core/types";
 import { api } from "@/data/api";
+import { chatKeys } from "@/data/queries/chat";
 import { projectKeys } from "@/data/queries/projects";
 import { issueKeys } from "@/data/queries/issue-keys";
 import {
@@ -103,7 +106,7 @@ export function useUpdateProject(
         qc.setQueryData(ctx.listKey, ctx.prevList);
       }
     },
-    onSuccess: (server) => {
+    onSuccess: (server, patch) => {
       // Server response is authoritative — replace the optimistic merge
       // so any server-side normalisation (e.g. trimmed title) wins.
       qc.setQueryData<Project>(projectKeys.detail(wsId, projectId), server);
@@ -112,6 +115,19 @@ export function useUpdateProject(
           ? old.map((p) => (p.id === projectId ? server : p))
           : old,
       );
+      if (
+        server.chat_session_id &&
+        ("checkin_enabled" in patch ||
+          "checkin_interval_seconds" in patch ||
+          "checkin_daily_time" in patch ||
+          "checkin_quiet_hours" in patch ||
+          "checkin_instructions" in patch ||
+          "lead_agent_id" in patch)
+      ) {
+        void qc.invalidateQueries({
+          queryKey: projectKeys.checkin(wsId, projectId, server.chat_session_id),
+        });
+      }
     },
   });
 }
@@ -444,6 +460,99 @@ export function useSetProjectSubscription() {
       // the detail screen is the only consumer.
       void qc.invalidateQueries({
         queryKey: projectKeys.subscription(wsId, projectId),
+      });
+    },
+  });
+}
+
+/**
+ * Trigger an immediate proactive project check-in (`POST /api/projects/{id}/checkin/run`).
+ * Explicit user action: never auto-retried or replayed on reconnect.
+ */
+export function useRunProjectCheckin(projectId: string, sessionId: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const queryKey = projectKeys.checkin(wsId, projectId, sessionId);
+
+  return useMutation({
+    mutationKey: ["runProjectCheckin", projectId, sessionId] as const,
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "project.checkin.errorFailed",
+      [WRITE_FAILURE_HANDLED_KEY]: true,
+    },
+    mutationFn: () => api.runProjectCheckin(projectId),
+    onMutate: () => ({
+      previousRunAt: qc.getQueryData<ProjectCheckinStatus>(queryKey)?.at,
+    }),
+    networkMode: "always",
+    retry: false,
+    onSuccess: async (run) => {
+      await qc.cancelQueries({ queryKey });
+      qc.setQueryData<ProjectCheckinStatus>(queryKey, run);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey });
+    },
+  });
+}
+
+/**
+ * Save custom check-in instructions (`PUT /api/projects/{id}` with
+ * `checkin_instructions`); passing `null` restores the server default.
+ */
+export function useUpdateProjectCheckinInstructions(
+  projectId: string,
+  sessionId: string,
+) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const queryKey = projectKeys.checkin(wsId, projectId, sessionId);
+
+  return useMutation({
+    mutationKey: ["updateProjectCheckinInstructions", projectId] as const,
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "project.checkin.updateFailed",
+      [WRITE_FAILURE_HANDLED_KEY]: true,
+    },
+    mutationFn: (instructions: string | null) =>
+      api.updateProject(projectId, { checkin_instructions: instructions }),
+    onSuccess: async (_project, instructions) => {
+      await qc.cancelQueries({ queryKey });
+      qc.setQueryData<ProjectCheckinStatus>(queryKey, (old) =>
+        old ? { ...old, instructions: instructions ?? "" } : old,
+      );
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey });
+    },
+  });
+}
+
+/**
+ * Manually organize/compact earlier Project Chat context
+ * (`POST /api/projects/{id}/chat/compact`, MUL-11913).
+ * Appends the returned `project_notice` divider into the local messages cache
+ * so the user sees immediate confirmation without waiting for a refetch.
+ */
+export function useCompactProjectChat(projectId: string, sessionId: string) {
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationKey: ["compactProjectChat", projectId, sessionId] as const,
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "project.chat.compactFailed",
+      [WRITE_FAILURE_HANDLED_KEY]: true,
+    },
+    mutationFn: () => api.compactProjectChat(projectId),
+    networkMode: "always",
+    retry: false,
+    onSuccess: (res) => {
+      const notice = res.notice_message;
+      if (!notice || !sessionId) return;
+      qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) => {
+        if (!old) return old;
+        if (old.some((m) => m.id === notice.id)) return old;
+        return [...old, notice];
       });
     },
   });

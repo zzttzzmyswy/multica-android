@@ -40,7 +40,7 @@
  * `startRenderingFromBottom` (initial paint at bottom, no setTimeout
  * hacks). Cell recycling also keeps scroll-up smooth.
  */
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -71,6 +71,11 @@ import { failureReasonLabel } from "@/lib/failure-reason-label";
 import { stripChatQuickActionsProtocol } from "@/lib/chat-quick-actions";
 import { onboardingOpeningMessageId } from "@/lib/chat-onboarding";
 import { formatElapsedMs } from "@/lib/format-elapsed";
+import {
+  filterVisibleChatMessages,
+  isPendingChatTurnVisible,
+  shouldShowChatEmptyState,
+} from "@/lib/project-chat";
 import { cn } from "@/lib/utils";
 import { useChatSelectStore } from "@/data/chat-select-store";
 import { useChatMessageLongPress } from "./message-long-press";
@@ -149,10 +154,19 @@ interface Props {
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
   /** The message id whose suggestions are being regenerated, if any. */
   quickActionsPendingMessageId?: string | null;
+  /** Number of human queued follow-ups rendered below the list so empty state
+   *  does not hide queued items while zero persisted messages exist. */
+  queuedCount?: number;
+  /** Optional custom empty state (e.g. Project Chat origin header & starters). */
+  emptyState?: ReactNode;
+  /** Optional message id to scroll into view (e.g. jumping from a Check-in brief). */
+  scrollToMessageId?: string | null;
+  /** Fired once `scrollToMessageId` has been dispatched to the list. */
+  onScrolledToMessage?: () => void;
 }
 
 export const ChatMessageList = memo(function ChatMessageList({
-  messages,
+  messages: allMessages,
   loading,
   hasSessions,
   agentName,
@@ -171,11 +185,23 @@ export const ChatMessageList = memo(function ChatMessageList({
   onLoadOlder,
   onRegenerateQuickActions,
   quickActionsPendingMessageId = null,
+  queuedCount = 0,
+  emptyState,
+  scrollToMessageId = null,
+  onScrolledToMessage,
 }: Props) {
   // Selection controls the Android Done toolbar and iOS tap-to-dismiss
   // responder. When null, the Pressable stays disabled and every tap
   // passes through to the list cells / bubble long-press wrappers normally.
   const selectingId = useChatSelectStore((s) => s.selectingId);
+
+  // Filter out system-triggered prompt turns (`wakeup`, `project_checkin`,
+  // `project_kickoff`) whose content is withheld so they never render as
+  // empty user bubbles.
+  const messages = useMemo(
+    () => filterVisibleChatMessages(allMessages),
+    [allMessages],
+  );
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.
@@ -246,6 +272,22 @@ export const ChatMessageList = memo(function ChatMessageList({
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, []);
 
+  useEffect(() => {
+    if (!scrollToMessageId) return;
+    const index = messages.findIndex((m) => m.id === scrollToMessageId);
+    if (index < 0) return;
+    try {
+      void listRef.current?.scrollToIndex({
+        index,
+        animated: true,
+        viewPosition: 0.5,
+      });
+    } catch {
+      // Ignore if FlashList has not measured yet.
+    }
+    onScrolledToMessage?.();
+  }, [scrollToMessageId, messages, onScrolledToMessage]);
+
   // The live trace, merged and masked the way web's `buildTimeline` prepares
   // it: the daemon splits one `thinking` block across several flush-timed
   // messages, so the raw stream would count one step per flush and show
@@ -310,7 +352,20 @@ export const ChatMessageList = memo(function ChatMessageList({
     ],
   );
 
-  if (loading && messages.length === 0) {
+  // Show the live trace + status line until the persisted assistant
+  // message lands. Evaluate BEFORE the empty-state guard so a kickoff turn
+  // (whose hidden prompt yields zero visible messages) or queued follow-ups
+  // still render live status instead of hiding behind emptyState.
+  const showLiveSection = isPendingChatTurnVisible(messages, pendingTask);
+  const showLiveTimeline =
+    showLiveSection && (liveTaskMessages?.length ?? 0) > 0;
+  const showEmpty = shouldShowChatEmptyState({
+    visibleMessages: messages,
+    pendingTask,
+    queuedCount,
+  });
+
+  if (loading && showEmpty) {
     return (
       <View className="flex-1 items-center justify-center">
         <ActivityIndicator />
@@ -318,7 +373,10 @@ export const ChatMessageList = memo(function ChatMessageList({
     );
   }
 
-  if (messages.length === 0) {
+  if (showEmpty) {
+    if (emptyState) {
+      return <>{emptyState}</>;
+    }
     // Empty new-chat state. Lives here (rather than the parent screen) so
     // the empty state and the rendered list share spacing/layout rules.
     return (
@@ -331,20 +389,6 @@ export const ChatMessageList = memo(function ChatMessageList({
       />
     );
   }
-
-  // Show the live trace + status line until the persisted assistant
-  // message lands. Once chat:done writes the assistant row, AssistantRow's
-  // own timeline (read from the same cache entry) owns the render — no
-  // double-rendering.
-  const pendingTaskId = pendingTask?.task_id ?? null;
-  const pendingAlreadyPersisted =
-    !!pendingTaskId &&
-    messages.some(
-      (m) => m.role === "assistant" && m.task_id === pendingTaskId,
-    );
-  const showLiveSection = !!pendingTaskId && !pendingAlreadyPersisted;
-  const showLiveTimeline =
-    showLiveSection && (liveTaskMessages?.length ?? 0) > 0;
 
   return (
     // Android native text selection must own body touches, including handle
@@ -381,11 +425,16 @@ export const ChatMessageList = memo(function ChatMessageList({
       data={messages}
       keyExtractor={(m) => m.id}
       renderItem={renderItem}
-      // Mixed cell types (user bubble / assistant bubble / failure bubble)
+      // Mixed cell types (user / assistant / failure / project_notice)
       // — telling FlashList v2 apart means the recycler never reuses a
-      // failure bubble slot for a user bubble (v2 drops v1's
-      // estimatedItemSize requirement; it measures automatically).
-      getItemType={(item) => item.role}
+      // notice or failure slot for a normal bubble.
+      getItemType={(item) =>
+        item.message_kind === "project_notice"
+          ? "project_notice"
+          : item.failure_reason
+            ? "failure"
+            : item.role
+      }
       ItemSeparatorComponent={MessageSeparator}
       onScroll={handleChatScroll}
       // FlashList fires this when the reader reaches the top of the window —
@@ -547,6 +596,16 @@ const MessageRow = memo(function MessageRow({
     (s) => s.selectingId === message.id,
   );
   const longPress = useChatMessageLongPress(message);
+
+  if (message.message_kind === "project_notice") {
+    return (
+      <View className="items-center px-6 py-1.5">
+        <Text className="text-center text-caption text-muted-foreground">
+          {message.content}
+        </Text>
+      </View>
+    );
+  }
 
   if (isFailure) {
     return (

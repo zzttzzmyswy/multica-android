@@ -49,6 +49,8 @@ export const workingAgentsKeys = {
   all: (wsId: string | null) => ["working-agents", wsId] as const,
   subIssues: (wsId: string | null, parentIssueId: string) =>
     [...workingAgentsKeys.all(wsId), "sub-issues", parentIssueId] as const,
+  project: (wsId: string | null, projectId: string) =>
+    [...workingAgentsKeys.all(wsId), "project", projectId] as const,
   headerFacet: (
     wsId: string | null,
     scope: IssueTableScope,
@@ -146,10 +148,39 @@ export function subIssuesWorkingAgentsOptions(
   return queryOptions({
     queryKey: workingAgentsKeys.subIssues(wsId, parentIssueId ?? ""),
     queryFn: ({ signal }) =>
-      api.getWorkspaceWorkingAgents("issue", undefined, parentIssueId!, {
-        signal,
-      }),
+      api.getWorkspaceWorkingAgents(
+        "issue",
+        undefined,
+        parentIssueId!,
+        undefined,
+        { signal },
+      ),
     staleTime: WORKING_AGENTS_STALE_MS,
     enabled: !!wsId && !!parentIssueId,
+  });
+}
+
+/**
+ * Project-scoped working agents (`GET /api/working-agents?type=issue&project=<id>`).
+ * Feeds the Project Chat Running Agents pill; kept live via task lifecycle
+ * invalidations on `workingAgentsKeys.all(wsId)`.
+ */
+export function projectWorkingAgentsOptions(
+  wsId: string | null,
+  projectId: string | null | undefined,
+  opts?: { enabled?: boolean },
+) {
+  return queryOptions({
+    queryKey: workingAgentsKeys.project(wsId, projectId ?? ""),
+    queryFn: ({ signal }) =>
+      api.getWorkspaceWorkingAgents(
+        "issue",
+        undefined,
+        undefined,
+        projectId!,
+        { signal },
+      ),
+    staleTime: WORKING_AGENTS_STALE_MS,
+    enabled: !!wsId && !!projectId && (opts?.enabled ?? true),
   });
 }

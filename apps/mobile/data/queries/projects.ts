@@ -29,9 +29,12 @@ import {
 
 export const projectKeys = {
   all: (wsId: string | null) => ["projects", wsId] as const,
+  replies: (wsId: string | null) => [...projectKeys.all(wsId), "replies"] as const,
   list: (wsId: string | null) => [...projectKeys.all(wsId), "list"] as const,
   detail: (wsId: string | null, id: string) =>
     [...projectKeys.all(wsId), "detail", id] as const,
+  checkin: (wsId: string | null, id: string, sessionId: string) =>
+    [...projectKeys.detail(wsId, id), "checkin", sessionId] as const,
   resources: (wsId: string | null, id: string) =>
     [...projectKeys.all(wsId), "detail", id, "resources"] as const,
   // The project's member rows (MUL-8472), separate from the workspace member
@@ -117,6 +120,57 @@ export const projectDetailOptions = (wsId: string | null, id: string) =>
     queryKey: projectKeys.detail(wsId, id),
     queryFn: ({ signal }) => api.getProject(id, { signal }),
     enabled: !!wsId && !!id,
+  });
+
+/**
+ * Owner-only proactive check-in status (`GET /api/projects/{id}/checkin`).
+ *
+ * Polling is strictly scoped to when the Check-in sheet is open (`opts.enabled`)
+ * so a closed panel incurs zero background requests:
+ *   - running → 1.5s
+ *   - overdue → 15s
+ *   - scheduled → wait until `min(quiet_boundary, next_at) + 100ms` (or 15s if already passed)
+ *   - errored / unscheduled → stop polling (`false`)
+ */
+export const projectCheckinOptions = (
+  wsId: string | null,
+  id: string,
+  sessionId: string,
+  opts?: { enabled?: boolean },
+) =>
+  queryOptions({
+    queryKey: projectKeys.checkin(wsId, id, sessionId),
+    queryFn: ({ signal }) => api.getProjectCheckin(id, { signal }),
+    enabled: !!wsId && !!id && !!sessionId && (opts?.enabled ?? true),
+    staleTime: 0,
+    retry: false,
+    networkMode: "always" as const,
+    refetchOnMount: "always" as const,
+    refetchInterval: ({ state }) => {
+      if (state.error) return false;
+      const run = state.data;
+      if (run?.status === "running") return 1500;
+      if (run?.overdue) return 15_000;
+      if (!run?.next_at) return false;
+      const boundary = Date.parse(run.quiet_boundary ?? "");
+      const due = Date.parse(run.next_at);
+      const ms =
+        (Number.isFinite(boundary) ? Math.min(boundary, due) : due) -
+        Date.now();
+      return Number.isFinite(ms) ? (ms > 0 ? ms + 100 : 15_000) : false;
+    },
+  });
+
+/** Unread Lead Agent replies across the workspace's projects (`GET /api/chat/project-activity`). */
+export const projectChatActivityOptions = (
+  wsId: string | null,
+  opts?: { enabled?: boolean },
+) =>
+  queryOptions({
+    queryKey: projectKeys.replies(wsId),
+    queryFn: ({ signal }) => api.getProjectChatActivity(undefined, { signal }),
+    enabled: !!wsId && (opts?.enabled ?? true),
+    retry: false,
   });
 
 /**

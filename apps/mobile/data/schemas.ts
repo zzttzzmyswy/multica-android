@@ -70,6 +70,11 @@ import type {
   Project,
   ProjectActivityEntry,
   ProjectActivityPage,
+  ProjectChatActivity,
+  ProjectCheckinStatus,
+  CompactProjectChatResponse,
+  CheckinDailyTime,
+  CheckinQuietHours,
   ProjectMember,
   ProjectProgress,
   ProjectProgressAssignee,
@@ -854,6 +859,18 @@ export const EMPTY_PROJECT_ACTIVITY_PAGE: ProjectActivityPage = {
   next_cursor: null,
 };
 
+export const CheckinQuietHoursSchema: z.ZodType<CheckinQuietHours> = z.object({
+  enabled: z.boolean(),
+  start: z.string(),
+  end: z.string(),
+  timezone: z.string(),
+}).loose();
+
+export const CheckinDailyTimeSchema: z.ZodType<CheckinDailyTime> = z.object({
+  time: z.string(),
+  timezone: z.string(),
+}).loose();
+
 export const ProjectSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),
@@ -891,12 +908,86 @@ export const ProjectSchema = z.object({
   // present all-zero object means "this project has no issues". Defaulting
   // would erase that distinction and make every old-server project read 0%.
   progress: ProjectProgressSchema.optional().catch(undefined),
+  // Project Workbench V0 (MUL-11612): Lead Agent + private 1:1 chat + proactive check-in.
+  // All optional + .catch(undefined) so older servers or malformed optional fields never
+  // degrade the project read.
+  lead_agent_id: z.string().nullable().optional().catch(undefined),
+  chat_session_id: z.string().nullable().optional().catch(undefined),
+  chat_session_owner_id: z.string().nullable().optional().catch(undefined),
+  description_revision: z.number().optional().catch(undefined),
+  checkin_quiet_hours: CheckinQuietHoursSchema.nullable().optional().catch(undefined),
+  checkin_enabled: z.boolean().optional().catch(undefined),
+  checkin_interval_seconds: z.number().optional().catch(undefined),
+  checkin_daily_time: CheckinDailyTimeSchema.nullable().optional().catch(undefined),
+  checkin_paused_reason: z.string().nullable().optional().catch(undefined),
+  checkin_last_checked_at: z.string().nullable().optional().catch(undefined),
+  checkin_last_outcome: z.string().nullable().optional().catch(undefined),
+  checkin_last_note: z.string().nullable().optional().catch(undefined),
+  checkin_next_at: z.string().nullable().optional().catch(undefined),
   created_at: z.string(),
   updated_at: z.string(),
   issue_count: z.number().default(0),
   done_count: z.number().default(0),
   resource_count: z.number().default(0),
 }).loose();
+
+export const ProjectCheckinStatusSchema: z.ZodType<ProjectCheckinStatus> = z
+  .object({
+    instructions: z.string().optional().catch(undefined),
+    default_instructions: z.string().optional().catch(undefined),
+    quiet: z.boolean().optional().catch(undefined),
+    quiet_boundary: z.string().optional().catch(undefined),
+    status: z
+      .enum([
+        "idle",
+        "running",
+        "silent",
+        "reported",
+        "failed",
+        "timeout",
+        "offline",
+        "cancelled",
+        "unknown",
+      ])
+      .catch("unknown"),
+    manual: z.boolean().catch(false),
+    failure_reason: z.string().optional().catch(undefined),
+    at: z.string().optional().catch(undefined),
+    message_id: z.string().optional().catch(undefined),
+    brief: z.string().optional().catch(undefined),
+    next_at: z.string().optional().catch(undefined),
+    overdue: z.boolean().catch(false),
+  })
+  .loose();
+
+export const EMPTY_PROJECT_CHECKIN_STATUS: ProjectCheckinStatus = {
+  status: "unknown",
+  manual: false,
+  overdue: false,
+};
+
+const ProjectChatActivityItemSchema = z
+  .object({
+    project_id: z.string().min(1),
+    title: z.string().default(""),
+    session_id: z.string().min(1),
+    message_id: z.string().nullable().default(null),
+    failed: z.boolean().catch(false),
+    unread_failure: z.boolean().catch(false),
+    archived: z.boolean().catch(false),
+  })
+  .loose();
+
+export const ProjectChatActivitySchema: z.ZodType<ProjectChatActivity[]> = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.flatMap((item) => {
+      const parsed = ProjectChatActivityItemSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+
+export const EMPTY_PROJECT_CHAT_ACTIVITY: ProjectChatActivity[] = [];
 
 export const ListProjectsResponseSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
@@ -1047,6 +1138,10 @@ const CHAT_MESSAGE_KINDS = [
   "no_response",
   "onboarding_kickoff",
   "onboarding_opening",
+  "wakeup",
+  "project_notice",
+  "project_kickoff",
+  "project_checkin",
 ] as const satisfies readonly ChatMessageKind[];
 
 /** Preview of a session's most recent message — drives the IM-style row's
@@ -1078,6 +1173,7 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.object({
   // servers omit the flag — default false so the row still sorts by activity;
   // catch protects against malformed values the same way the enum does above.
   pinned: z.boolean().default(false).catch(false),
+  is_project_main: z.boolean().optional().catch(undefined),
   // Latest message preview (IM-style subtitle). Optional so list payloads that
   // predate the field still parse; older servers may also send `null` for an
   // empty conversation.
@@ -1106,6 +1202,7 @@ export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   failure_reason: z.string().nullable().optional(),
   elapsed_ms: z.number().nullable().optional(),
   message_kind: z.enum(CHAT_MESSAGE_KINDS).catch("message").optional(),
+  wakeup_id: z.string().nullable().optional().catch(undefined),
   // One malformed optional suggestion must not erase an otherwise valid
   // conversation. The server validates these too; this is mixed-version and
   // corrupted-cache defense at the mobile boundary.
@@ -1115,6 +1212,22 @@ export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
     primary: z.boolean().optional(),
   }).loose()).catch([]).optional().default([]),
 }).loose();
+
+export const CompactProjectChatResponseSchema: z.ZodType<CompactProjectChatResponse> =
+  z
+    .object({
+      compacted: z.boolean().catch(false),
+      already_compact: z.boolean().catch(false),
+      summary_updated: z.boolean().catch(false),
+      notice_message: ChatMessageSchema.nullable().optional().catch(undefined),
+    })
+    .loose();
+
+export const EMPTY_COMPACT_PROJECT_CHAT_RESPONSE: CompactProjectChatResponse = {
+  compacted: false,
+  already_compact: false,
+  summary_updated: false,
+};
 
 export const ChatMessageListSchema = z.array(ChatMessageSchema).default([]);
 
@@ -1164,7 +1277,9 @@ const ChatQueuedTaskSchema = z.object({
   status: z.string().default("queued"),
   created_at: z.string().default(""),
   message_id: z.string().optional(),
+  message_kind: z.enum(CHAT_MESSAGE_KINDS).catch("message").optional(),
   content: z.string().optional(),
+  wakeup_id: z.string().optional().catch(undefined),
 }).loose();
 
 const ChatQueuedTasksSchema = z.array(z.unknown()).transform((tasks) =>
@@ -1736,6 +1851,7 @@ export const WorkspaceSchema: z.ZodType<Workspace> = z.object({
   repos: z.array(z.object({ url: z.string() }).loose()).default([]),
   issue_prefix: z.string().default(""),
   avatar_url: z.string().nullable().default(null),
+  feature_flags: z.record(z.string(), z.boolean()).optional().catch(undefined),
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
 }).loose();

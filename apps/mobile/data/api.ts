@@ -127,6 +127,9 @@ import type {
   ListProjectResourcesResponse,
   ListProjectsResponse,
   ArchiveProjectResponse,
+  CompactProjectChatResponse,
+  ProjectChatActivity,
+  ProjectCheckinStatus,
   ProjectSubscription,
   ListPropertiesResponse,
   ListIssueStatusesResponse,
@@ -461,6 +464,12 @@ import {
   PendingChatTasksSchema,
   ProjectSchema,
   ArchiveProjectResponseSchema,
+  ProjectCheckinStatusSchema,
+  EMPTY_PROJECT_CHECKIN_STATUS,
+  CompactProjectChatResponseSchema,
+  EMPTY_COMPACT_PROJECT_CHAT_RESPONSE,
+  ProjectChatActivitySchema,
+  EMPTY_PROJECT_CHAT_ACTIVITY,
   ProjectSubscriptionSchema,
   EMPTY_PROJECT_SUBSCRIPTION,
   ProjectProgressDetailSchema,
@@ -799,6 +808,15 @@ export class ApiError extends Error {
     this.status = status;
     this.body = body;
   }
+}
+
+/** Extract the server's structured `code` field from an `ApiError`, if present. */
+export function apiErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const body = error.body;
+  if (!body || typeof body !== "object") return undefined;
+  const code = (body as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }
 
 /** Thrown by getAttachmentTextContent when the server refuses to inline a
@@ -3386,12 +3404,14 @@ class ApiClient {
   //     against the deployment: `?type=issue&parent=<uuid>` answers a list,
   //     and a non-uuid parent answers 400, so the parameter is genuinely
   //     parsed rather than ignored.
-  // Scope and parent are mutually exclusive server-side (both ⇒ 400), so the
-  // caller passes one or the other — same rule as web's client.
+  // Scope, parent, and project are mutually exclusive server-side (passing
+  // more than one ⇒ 400), so the caller passes at most one — same rule as
+  // web's client (`packages/core/api/client.ts:4351`).
   async getWorkspaceWorkingAgents(
     type?: WorkspaceWorkingAgentType,
     mineRelation?: WorkspaceWorkingAgentMineRelation,
     parentIssueId?: string,
+    projectId?: string,
     opts?: { signal?: AbortSignal },
   ): Promise<WorkspaceWorkingAgent[]> {
     const search = new URLSearchParams();
@@ -3401,6 +3421,8 @@ class ApiClient {
       search.set("relation", mineRelation);
     } else if (parentIssueId) {
       search.set("parent", parentIssueId);
+    } else if (projectId) {
+      search.set("project", projectId);
     }
     const query = search.toString();
     const raw = await this.fetch<unknown>(
@@ -5769,6 +5791,47 @@ class ApiClient {
     });
   }
 
+  // --- Project Workbench: proactive check-in & context compact (MUL-11612 / MUL-11913) ---
+
+  async getProjectCheckin(
+    id: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProjectCheckinStatus> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/checkin`, {
+      signal: opts?.signal,
+    });
+    return parseWithFallback(
+      raw,
+      ProjectCheckinStatusSchema,
+      EMPTY_PROJECT_CHECKIN_STATUS,
+      { endpoint: "GET /api/projects/:id/checkin" },
+    );
+  }
+
+  async runProjectCheckin(id: string): Promise<ProjectCheckinStatus> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/checkin/run`, {
+      method: "POST",
+    });
+    return parseWithFallback(
+      raw,
+      ProjectCheckinStatusSchema,
+      EMPTY_PROJECT_CHECKIN_STATUS,
+      { endpoint: "POST /api/projects/:id/checkin/run" },
+    );
+  }
+
+  async compactProjectChat(id: string): Promise<CompactProjectChatResponse> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/chat/compact`, {
+      method: "POST",
+    });
+    return parseWithFallback(
+      raw,
+      CompactProjectChatResponseSchema,
+      EMPTY_COMPACT_PROJECT_CHAT_RESPONSE,
+      { endpoint: "POST /api/projects/:id/chat/compact" },
+    );
+  }
+
   // --- Project subscription (iteration 303) ---
   //
   // "Watch every issue in this project." Three endpoints, one shape; all three
@@ -6196,6 +6259,34 @@ class ApiClient {
   async markChatSessionRead(sessionId: string): Promise<void> {
     await this.fetch<void>(
       `/api/chat/sessions/${sessionId}/read`,
+      { method: "POST" },
+    );
+  }
+
+  /** Unread Lead Agent reply state across the workspace's projects (`GET /api/chat/project-activity`). */
+  async getProjectChatActivity(
+    sessionId?: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ProjectChatActivity[]> {
+    const query = sessionId
+      ? `?session=${encodeURIComponent(sessionId)}`
+      : "";
+    const raw = await this.fetch<unknown>(
+      `/api/chat/project-activity${query}`,
+      { signal: opts?.signal },
+    );
+    return parseWithFallback(
+      raw,
+      ProjectChatActivitySchema,
+      EMPTY_PROJECT_CHAT_ACTIVITY,
+      { endpoint: "GET /api/chat/project-activity" },
+    );
+  }
+
+  /** Advance a project main chat's read cursor through a persisted assistant message. */
+  async readProjectReply(sessionId: string, messageId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/read?through=${encodeURIComponent(messageId)}`,
       { method: "POST" },
     );
   }

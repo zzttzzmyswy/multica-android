@@ -74,6 +74,7 @@ export type WSEventType =
   | "project:created"
   | "project:updated"
   | "project:deleted"
+  | "project:access_revoked"
   | "squad:created"
   | "squad:updated"
   | "squad:deleted"
@@ -524,10 +525,17 @@ export interface ProjectCreatedPayload {
 }
 
 export interface ProjectUpdatedPayload {
-  project: Project;
+  /** Full project on shared updates; omitted on member-private chat/check-in updates. */
+  project?: Project;
+  /** Set on id-only personal updates when `project` is omitted. */
+  project_id?: string;
 }
 
 export interface ProjectDeletedPayload {
+  project_id: string;
+}
+
+export interface ProjectAccessRevokedPayload {
   project_id: string;
 }
 
@@ -624,6 +632,7 @@ export interface WSEventPayloadMap {
   "project:created": ProjectCreatedPayload;
   "project:updated": ProjectUpdatedPayload;
   "project:deleted": ProjectDeletedPayload;
+  "project:access_revoked": ProjectAccessRevokedPayload;
   "invitation:created": InvitationCreatedPayload;
   "invitation:accepted": InvitationAcceptedPayload;
   "invitation:declined": InvitationDeclinedPayload;

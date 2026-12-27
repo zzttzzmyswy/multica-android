@@ -61,6 +61,7 @@ import {
 } from "@/data/mutations/project-batch";
 import { useTranslation } from "@/lib/i18n/react";
 import { useProjectArchiveActions } from "@/lib/use-project-archive";
+import { useProjectChatReplies } from "@/lib/use-project-chat-replies";
 import { ActionSheet } from "@/lib/action-sheet";
 import { catalogRead } from "@/lib/catalog-read";
 import {
@@ -166,6 +167,7 @@ export function ProjectsScreen({
     projectListOptions(wsId),
   );
   const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const { statusByProject: replyStatusByProject } = useProjectChatReplies();
   const pinsRead = catalogRead(
     useQuery({
       ...pinListOptions(wsId, currentUserId),
@@ -608,6 +610,7 @@ export function ProjectsScreen({
             project={item}
             menu={rowMenu}
             inlineEdit={inlineEdit}
+            replyStatus={replyStatusByProject.get(item.id) ?? null}
             selectionMode={selectionMode}
             selected={selectedIds.has(item.id)}
             onLongPress={() => {

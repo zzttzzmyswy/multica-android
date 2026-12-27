@@ -31,22 +31,50 @@ export function useProjectsRealtime() {
 
   useWSSubscriptions(
     (ws, wsId) => {
-      const invalidateList = () =>
-        qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
+      const invalidateOnReconnect = () => {
+        void qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
+        void qc.invalidateQueries({ queryKey: projectKeys.replies(wsId) });
+      };
+
+      const dropProject = (payload: { project_id?: string }) => {
+        if (!payload?.project_id) return;
+        removeFromProjectsList(qc, wsId, payload.project_id);
+        clearProjectDetail(qc, wsId, payload.project_id);
+        void qc.invalidateQueries({ queryKey: projectKeys.replies(wsId) });
+      };
 
       return [
         ws.on("project:created", (payload) => {
-          upsertIntoProjectsList(qc, wsId, payload.project);
+          if (payload?.project) {
+            upsertIntoProjectsList(qc, wsId, payload.project);
+          }
         }),
         ws.on("project:updated", (payload) => {
-          patchProjectsList(qc, wsId, payload.project);
-          patchProjectDetail(qc, wsId, payload.project);
+          if (payload?.project) {
+            patchProjectsList(qc, wsId, payload.project);
+            patchProjectDetail(qc, wsId, payload.project);
+            return;
+          }
+          // Member-private change (id-only update): refresh list and targeted detail.
+          void qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
+          if (payload?.project_id) {
+            void qc.invalidateQueries({
+              queryKey: projectKeys.detail(wsId, payload.project_id),
+            });
+          }
         }),
-        ws.on("project:deleted", (payload) => {
-          removeFromProjectsList(qc, wsId, payload.project_id);
-          clearProjectDetail(qc, wsId, payload.project_id);
+        ws.on("project:deleted", dropProject),
+        ws.on("project:access_revoked", dropProject),
+        ws.on("chat:project_activity", (payload) => {
+          const targetWsId = payload?.workspace_id || wsId;
+          if (!targetWsId) return;
+          void qc.invalidateQueries({ queryKey: projectKeys.replies(targetWsId) });
         }),
-        ws.onReconnect(invalidateList),
+        ws.on("chat:session_read", () => {
+          if (!wsId) return;
+          void qc.invalidateQueries({ queryKey: projectKeys.replies(wsId) });
+        }),
+        ws.onReconnect(invalidateOnReconnect),
       ];
     },
     [qc],
