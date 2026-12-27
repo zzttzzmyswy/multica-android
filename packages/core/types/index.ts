@@ -98,6 +98,8 @@ export type {
   InboxItemType,
   InboxWorkspaceUnread,
   SnoozedInboxIssue,
+  SnoozeInboxIssueResponse,
+  UnsnoozeInboxIssueResponse,
 } from "./inbox";
 export type { NotificationGroupKey, NotificationGroupValue, NotificationPreferences, NotificationPreferenceResponse } from "./notification-preference";
 export type {
@@ -158,6 +160,8 @@ export type { IssueSubscriber } from "./subscriber";
 export type {
   IssueWakeup,
   IssueWakeupInput,
+  IssueWaitingSource,
+  IssueWaitingSummaryRow,
   WakeupPausedReason,
   WakeupCondition,
   WakeupRun,

@@ -5,6 +5,7 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   deriveIssueSurfaceActivity,
   deriveRunningIssueIds,
+  type IssueActivityState,
 } from "@/lib/running-issues";
 
 // Workspace agent task snapshot — every active task plus each agent's most
@@ -64,6 +65,24 @@ export function useIssueActivityIssueIds(): ReadonlySet<string> | undefined {
       data === undefined
         ? undefined
         : new Set(deriveIssueSurfaceActivity(data).activityByIssueId.keys()),
+    [data],
+  );
+}
+
+const EMPTY_ACTIVITY_MAP: ReadonlyMap<string, IssueActivityState> = new Map();
+
+/**
+ * Full per-issue activity map (running + queued tasks) for Multica 1.0 Inbox
+ * placement and the Working section, derived from the shared snapshot query.
+ */
+export function useIssueActivityMap(): ReadonlyMap<string, IssueActivityState> {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const { data } = useQuery(agentTaskSnapshotOptions(wsId));
+  return useMemo(
+    () =>
+      data === undefined
+        ? EMPTY_ACTIVITY_MAP
+        : deriveIssueSurfaceActivity(data).activityByIssueId,
     [data],
   );
 }

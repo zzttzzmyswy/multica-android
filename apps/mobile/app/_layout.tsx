@@ -34,6 +34,11 @@ import {
 import { markBootComplete, markBootStep } from "@/lib/boot-diagnostics";
 import { FatalErrorBoundary } from "@/components/fatal-error-boundary";
 
+// Expo Router root-level ErrorBoundary: renders a safe recovery screen when
+// any route throws while rendering, alongside FatalErrorBoundary's global
+// uncaught fatal JS capture.
+export { RootErrorBoundary as ErrorBoundary } from "@/components/root-error-boundary";
+
 // Boot breadcrumb: if the app dies during module evaluation, the next cold
 // start can say WHERE (see lib/boot-diagnostics.ts). Written before anything
 // else can throw, so a failure below is attributable rather than a silent

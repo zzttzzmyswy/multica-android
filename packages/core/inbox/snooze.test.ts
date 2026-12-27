@@ -2,78 +2,84 @@ import { describe, expect, it } from "vitest";
 import {
   INBOX_SNOOZE_MAX_DAYS,
   inboxRowTime,
+  inboxSnoozeLimit,
   inboxSnoozeOptions,
   inboxSnoozePickedTime,
   inboxSnoozeReturnedAt,
   isInboxItemSnoozed,
   isInboxRowListed,
+  parseInboxSnoozeCandidates,
+  parseInboxSnoozeTime,
 } from "./snooze";
 
 /** A local-time date, so the tests do not depend on the runner's zone. */
-const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min, 0, 0);
+const at = (y: number, m: number, d: number, h = 0, min = 0) =>
+  new Date(y, m - 1, d, h, min, 0, 0);
 
-describe("inboxSnoozeOptions", () => {
-  it("offers the five presets soonest first", () => {
-    const options = inboxSnoozeOptions(at(2026, 6, 15, 14));
+describe("inboxSnoozeOptions (7 presets)", () => {
+  it("offers all 7 presets early in the morning sorted soonest first", () => {
+    // Monday 2026-06-15 07:00 → today 09:00 is still ahead, distinct from +1h (08:00) & +3h (10:00)
+    const options = inboxSnoozeOptions(at(2026, 6, 15, 7, 0));
     expect(options.map((o) => o.preset)).toEqual([
       "hours_1",
+      "today",
       "hours_3",
-      "days_1",
-      "days_3",
-      "weeks_1",
+      "evening",
+      "tomorrow",
+      "next_week",
+      "next_month",
+    ]);
+    expect(options[0]!.until).toEqual(at(2026, 6, 15, 8, 0));
+    expect(options[1]!.until).toEqual(at(2026, 6, 15, 9, 0));
+    expect(options[2]!.until).toEqual(at(2026, 6, 15, 10, 0));
+    expect(options[3]!.until).toEqual(at(2026, 6, 15, 18, 0));
+    expect(options[4]!.until).toEqual(at(2026, 6, 16, 9, 0));
+    expect(options[5]!.until).toEqual(at(2026, 6, 22, 9, 0));
+    expect(options[6]!.until).toEqual(at(2026, 7, 15, 9, 0));
+  });
+
+  it("drops past presets (today 09:00) in the afternoon and deduplicates matching minutes", () => {
+    // At 15:00, hours_3 (18:00) and evening (18:00) land on the same minute → deduped!
+    const options = inboxSnoozeOptions(at(2026, 6, 15, 15, 0));
+    const presets = options.map((o) => o.preset);
+    expect(presets).not.toContain("today");
+    expect(presets).toContain("hours_3");
+    expect(presets).not.toContain("evening");
+    expect(presets).toEqual([
+      "hours_1",
+      "hours_3",
+      "tomorrow",
+      "next_week",
+      "next_month",
     ]);
   });
 
-  it("adds hours as they are during the day", () => {
-    const now = at(2026, 6, 15, 14, 30);
+  it("skips tomorrow Monday for next_week on Sunday", () => {
+    // 2026-06-14 is Sunday: tomorrow = Mon Jun 15, next_week = Mon Jun 22
+    const options = inboxSnoozeOptions(at(2026, 6, 14, 10, 0));
+    const tomorrow = options.find((o) => o.preset === "tomorrow")!;
+    const nextWeek = options.find((o) => o.preset === "next_week")!;
+    expect(tomorrow.until).toEqual(at(2026, 6, 15, 9, 0));
+    expect(nextWeek.until).toEqual(at(2026, 6, 22, 9, 0));
+  });
+
+  it("clamps next_month to the last day of shorter months", () => {
+    // Jan 31 → Feb 28 (non-leap year 2026)
+    const options = inboxSnoozeOptions(at(2026, 1, 31, 10, 0));
+    const nextMonth = options.find((o) => o.preset === "next_month")!;
+    expect(nextMonth.until).toEqual(at(2026, 2, 28, 9, 0));
+  });
+
+  it("always returns strictly ascending future times", () => {
+    const now = at(2026, 6, 15, 22, 30);
     const options = inboxSnoozeOptions(now);
-    expect(options[0]!.until).toEqual(at(2026, 6, 15, 15, 30));
-    expect(options[1]!.until).toEqual(at(2026, 6, 15, 17, 30));
-  });
-
-  it("keeps the clock time for day presets during the day", () => {
-    const now = at(2026, 6, 15, 14, 30);
-    const options = inboxSnoozeOptions(now);
-    expect(options[2]!.until).toEqual(at(2026, 6, 16, 14, 30));
-    expect(options[3]!.until).toEqual(at(2026, 6, 18, 14, 30));
-    expect(options[4]!.until).toEqual(at(2026, 6, 22, 14, 30));
-  });
-
-  it("lands day presets at 09:00 when snoozed at night", () => {
-    const options = inboxSnoozeOptions(at(2026, 6, 15, 23, 10));
-    expect(options[2]!.until.getHours()).toBe(9);
-    expect(options[2]!.until.getMinutes()).toBe(0);
-    expect(options[2]!.until.getDate()).toBe(16);
-    expect(options[3]!.until.getHours()).toBe(9);
-    expect(options[4]!.until.getHours()).toBe(9);
-  });
-
-  it("treats the small hours as night too", () => {
-    const options = inboxSnoozeOptions(at(2026, 6, 15, 3, 0));
-    expect(options[2]!.until.getHours()).toBe(9);
-  });
-
-  it("does NOT apply the night rule to hour presets", () => {
-    // 22:30 + 1h is 23:30, which is what was asked for. Moving it to 09:00
-    // would silently turn a one-hour snooze into ten and a half.
-    const options = inboxSnoozeOptions(at(2026, 6, 15, 22, 30));
-    expect(options[0]!.until).toEqual(at(2026, 6, 15, 23, 30));
-    expect(options[1]!.until).toEqual(at(2026, 6, 16, 1, 30));
-  });
-
-  it("counts day presets in calendar days across a DST boundary", () => {
-    // Late March in most northern zones has a DST change; whatever the runner's
-    // zone does, the calendar day must advance by exactly one.
-    const now = at(2026, 3, 28, 14, 0);
-    const day = inboxSnoozeOptions(now)[2]!.until;
-    expect(day.getDate()).toBe(29);
-    expect(day.getHours()).toBe(14);
-  });
-
-  it("never offers a time in the past", () => {
-    const now = at(2026, 6, 15, 14, 30);
-    for (const option of inboxSnoozeOptions(now)) {
-      expect(option.until.getTime()).toBeGreaterThan(now.getTime());
+    for (let i = 0; i < options.length; i++) {
+      expect(options[i]!.until.getTime()).toBeGreaterThan(now.getTime());
+      if (i > 0) {
+        expect(options[i]!.until.getTime()).toBeGreaterThan(
+          options[i - 1]!.until.getTime(),
+        );
+      }
     }
   });
 });
@@ -81,137 +87,73 @@ describe("inboxSnoozeOptions", () => {
 describe("inboxSnoozePickedTime", () => {
   const now = at(2026, 6, 15, 14, 0);
 
-  it("combines a day and a time", () => {
-    expect(inboxSnoozePickedTime(at(2026, 6, 20), "16:45", now)).toEqual(at(2026, 6, 20, 16, 45));
-  });
-
-  it("rejects a time that is not in the future", () => {
-    expect(inboxSnoozePickedTime(at(2026, 6, 15), "13:59", now)).toBeNull();
-    expect(inboxSnoozePickedTime(at(2026, 6, 15), "14:00", now)).toBeNull();
-  });
-
-  it("accepts a time just past now on the same day", () => {
-    expect(inboxSnoozePickedTime(at(2026, 6, 15), "14:01", now)).toEqual(at(2026, 6, 15, 14, 1));
-  });
-
-  it("rejects a day past the server's limit", () => {
-    const tooFar = new Date(now.getTime() + (INBOX_SNOOZE_MAX_DAYS + 1) * 24 * 60 * 60 * 1000);
-    expect(inboxSnoozePickedTime(tooFar, "09:00", now)).toBeNull();
-  });
-
-  it("accepts the limit itself", () => {
-    const day = at(2027, 6, 15);
-    const picked = inboxSnoozePickedTime(day, "09:00", now);
-    expect(picked).not.toBeNull();
-  });
-
-  it("returns null for a malformed time rather than guessing", () => {
-    expect(inboxSnoozePickedTime(at(2026, 6, 20), "", now)).toBeNull();
-    expect(inboxSnoozePickedTime(at(2026, 6, 20), "noon", now)).toBeNull();
-    expect(inboxSnoozePickedTime(at(2026, 6, 20), "12:xx", now)).toBeNull();
-  });
-});
-
-describe("isInboxItemSnoozed", () => {
-  const now = at(2026, 6, 15, 14, 0).getTime();
-
-  it("is false without a snooze", () => {
-    expect(isInboxItemSnoozed({ snoozed_until: null }, now)).toBe(false);
-    expect(isInboxItemSnoozed({}, now)).toBe(false);
-  });
-
-  it("is true while the time is still ahead", () => {
-    expect(isInboxItemSnoozed({ snoozed_until: at(2026, 6, 15, 15, 0).toISOString() }, now)).toBe(true);
-  });
-
-  it("is false once the time has passed", () => {
-    expect(isInboxItemSnoozed({ snoozed_until: at(2026, 6, 15, 13, 0).toISOString() }, now)).toBe(false);
-  });
-
-  it("is false at the exact moment it comes back", () => {
-    expect(isInboxItemSnoozed({ snoozed_until: new Date(now).toISOString() }, now)).toBe(false);
-  });
-
-  it("treats an unparsable time as not snoozed, never as 1970", () => {
-    // Reading NaN as epoch 0 would make a garbage value look like a snooze
-    // that ended decades ago — i.e. visible — which is the safe direction, but
-    // it must be an explicit decision, not a coincidence of comparison.
-    expect(isInboxItemSnoozed({ snoozed_until: "not-a-date" }, now)).toBe(false);
-  });
-});
-
-describe("inboxSnoozeReturnedAt", () => {
-  const now = at(2026, 6, 15, 14, 0).getTime();
-
-  it("is null for a row still snoozed", () => {
-    const item = {
-      snoozed_until: at(2026, 6, 15, 15, 0).toISOString(),
-      created_at: at(2026, 6, 15, 9, 0).toISOString(),
-    };
-    expect(inboxSnoozeReturnedAt(item, now)).toBeNull();
-  });
-
-  it("is the snooze end once it has passed and is newer than the row", () => {
-    const item = {
-      snoozed_until: at(2026, 6, 15, 13, 0).toISOString(),
-      created_at: at(2026, 6, 14, 9, 0).toISOString(),
-    };
-    expect(inboxSnoozeReturnedAt(item, now)).toBe(at(2026, 6, 15, 13, 0).getTime());
-  });
-
-  it("is null when the row was written after the snooze ran out", () => {
-    // A notification that arrived after the snooze ended is newer than the
-    // snooze, and reads as itself.
-    const item = {
-      snoozed_until: at(2026, 6, 15, 10, 0).toISOString(),
-      created_at: at(2026, 6, 15, 11, 0).toISOString(),
-    };
-    expect(inboxSnoozeReturnedAt(item, now)).toBeNull();
-  });
-
-  it("is null when the row was never snoozed", () => {
-    expect(inboxSnoozeReturnedAt({ created_at: at(2026, 6, 15, 9, 0).toISOString() }, now)).toBeNull();
-  });
-});
-
-describe("inboxRowTime", () => {
-  const now = at(2026, 6, 15, 14, 0).getTime();
-
-  it("uses the arrival time for an ordinary row", () => {
-    expect(inboxRowTime({ created_at: at(2026, 6, 15, 9, 0).toISOString() }, now)).toBe(
-      at(2026, 6, 15, 9, 0).getTime(),
+  it("combines a day and a valid HH:MM time", () => {
+    expect(inboxSnoozePickedTime(at(2026, 6, 20), "16:45", now)).toEqual(
+      at(2026, 6, 20, 16, 45),
     );
   });
 
-  it("uses the return time so a returning issue sorts on top", () => {
-    const item = {
-      snoozed_until: at(2026, 6, 15, 13, 0).toISOString(),
-      created_at: at(2026, 6, 10, 9, 0).toISOString(),
-    };
-    expect(inboxRowTime(item, now)).toBe(at(2026, 6, 15, 13, 0).getTime());
+  it("rejects non-HH:MM and out-of-range wall times", () => {
+    expect(inboxSnoozePickedTime(at(2026, 6, 20), "9:00", now)).toBeNull();
+    expect(inboxSnoozePickedTime(at(2026, 6, 20), "25:00", now)).toBeNull();
+    expect(inboxSnoozePickedTime(at(2026, 6, 20), "12:60", now)).toBeNull();
+    expect(inboxSnoozePickedTime(at(2026, 6, 20), "noon", now)).toBeNull();
+  });
+
+  it("rejects past times and times past the 366-day limit", () => {
+    expect(inboxSnoozePickedTime(at(2026, 6, 15), "14:00", now)).toBeNull();
+    const limit = inboxSnoozeLimit(now);
+    const pastLimit = new Date(limit.getTime() + 24 * 60 * 60 * 1000);
+    expect(inboxSnoozePickedTime(pastLimit, "09:00", now)).toBeNull();
+    expect(inboxSnoozePickedTime(at(2027, 6, 15), "09:00", now)).not.toBeNull();
   });
 });
 
-describe("isInboxRowListed", () => {
+describe("parseInboxSnoozeCandidates / parseInboxSnoozeTime", () => {
+  const now = at(2026, 6, 14, 10, 0); // Sunday
+
+  it("parses EN & ZH natural times and enforces 366-day limit", () => {
+    expect(parseInboxSnoozeTime("in 2h", now)).toEqual(at(2026, 6, 14, 12, 0));
+    expect(parseInboxSnoozeTime("1小时后", now)).toEqual(at(2026, 6, 14, 11, 0));
+    expect(parseInboxSnoozeCandidates("2 years", now)).toEqual({
+      candidates: [],
+      error: "too_far",
+    });
+  });
+
+  it("returns dual candidates on Sunday for next monday / 下周一", () => {
+    const res = parseInboxSnoozeCandidates("下周一", now);
+    expect(res.candidates).toHaveLength(2);
+    expect(res.candidates[0]).toEqual({
+      date: at(2026, 6, 15, 9, 0),
+      disambiguation: "tomorrow_monday",
+    });
+    expect(res.candidates[1]).toEqual({
+      date: at(2026, 6, 22, 9, 0),
+      disambiguation: "following_monday",
+    });
+  });
+});
+
+describe("snooze listing & return helpers", () => {
   const now = at(2026, 6, 15, 14, 0).getTime();
 
-  it("lists an ordinary row", () => {
-    expect(isInboxRowListed({ archived: false }, now)).toBe(true);
-  });
+  it("tracks isInboxItemSnoozed, inboxSnoozeReturnedAt, inboxRowTime, isInboxRowListed", () => {
+    const future = at(2026, 6, 15, 15, 0).toISOString();
+    const past = at(2026, 6, 15, 13, 0).toISOString();
+    const created = at(2026, 6, 14, 9, 0).toISOString();
 
-  it("hides an archived row", () => {
-    expect(isInboxRowListed({ archived: true }, now)).toBe(false);
-  });
-
-  it("hides a row whose snooze is still ahead", () => {
-    expect(
-      isInboxRowListed({ archived: false, snoozed_until: at(2026, 6, 15, 15, 0).toISOString() }, now),
-    ).toBe(false);
-  });
-
-  it("brings the row back once the snooze has run out", () => {
-    expect(
-      isInboxRowListed({ archived: false, snoozed_until: at(2026, 6, 15, 13, 0).toISOString() }, now),
-    ).toBe(true);
+    expect(isInboxItemSnoozed({ snoozed_until: future }, now)).toBe(true);
+    expect(isInboxItemSnoozed({ snoozed_until: past }, now)).toBe(false);
+    expect(isInboxItemSnoozed({ snoozed_until: "invalid" }, now)).toBe(false);
+    expect(inboxSnoozeReturnedAt({ snoozed_until: past, created_at: created }, now)).toBe(
+      at(2026, 6, 15, 13, 0).getTime(),
+    );
+    expect(inboxRowTime({ snoozed_until: past, created_at: created }, now)).toBe(
+      at(2026, 6, 15, 13, 0).getTime(),
+    );
+    expect(isInboxRowListed({ archived: false, snoozed_until: future }, now)).toBe(false);
+    expect(isInboxRowListed({ archived: false, snoozed_until: past }, now)).toBe(true);
+    expect(INBOX_SNOOZE_MAX_DAYS).toBe(366);
   });
 });

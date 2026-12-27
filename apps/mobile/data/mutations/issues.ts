@@ -35,6 +35,10 @@ import { api } from "@/data/api";
 import { serverConfigOptions } from "@/data/queries/config";
 import { issueKeys } from "@/data/queries/issues";
 import {
+  refreshSubscribedIssues,
+  subscribedIssueKeys,
+} from "@/data/queries/subscribed-issues";
+import {
   applyCommentDeletion,
   commentDeleteKeepsReplies,
   removeCommentSubtree,
@@ -1279,17 +1283,42 @@ export function useToggleIssueSubscribe(issueId: string) {
       qc.setQueryData<IssueSubscriber[]>(key, (old) =>
         patchSubscribersList(old, issueId, userId, subscribed, userType),
       );
-      return { prev, key };
+      const viewerId = useAuthStore.getState().user?.id;
+      const isViewer =
+        userType === "member" && !!viewerId && userId === viewerId;
+      const subKey = subscribedIssueKeys.all(wsId);
+      const prevSubscribedIds = isViewer
+        ? qc.getQueryData<string[]>(subKey)
+        : undefined;
+      if (isViewer && prevSubscribedIds !== undefined) {
+        qc.setQueryData<string[]>(subKey, (old) => {
+          if (!old) return old;
+          if (subscribed) return old.filter((id) => id !== issueId);
+          return old.includes(issueId) ? old : [...old, issueId];
+        });
+      }
+      return { prev, key, isViewer, prevSubscribedIds, subKey };
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev !== undefined && ctx.key) {
         qc.setQueryData(ctx.key, ctx.prev);
       }
+      if (ctx?.isViewer && ctx.prevSubscribedIds !== undefined) {
+        qc.setQueryData(ctx.subKey, ctx.prevSubscribedIds);
+      }
     },
-    onSettled: () => {
+    onSettled: (_data, _err, vars) => {
       qc.invalidateQueries({
         queryKey: issueKeys.subscribers(wsId, issueId),
       });
+      const viewerId = useAuthStore.getState().user?.id;
+      if (
+        vars.userType === "member" &&
+        viewerId &&
+        vars.userId === viewerId
+      ) {
+        void refreshSubscribedIssues(qc, wsId);
+      }
     },
   });
 }
@@ -1329,6 +1358,7 @@ export function useUnsubscribeIssueSubtree(issueId: string) {
       qc.invalidateQueries({
         queryKey: issueKeys.subscribersAll(wsId),
       });
+      void refreshSubscribedIssues(qc, wsId);
     },
   });
 }

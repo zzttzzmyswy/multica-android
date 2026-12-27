@@ -22,6 +22,7 @@
  * doesn't drift while we're offline; runtime status and task counts do).
  */
 import { useQueryClient } from "@tanstack/react-query";
+import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
 import { workingAgentsKeys } from "@/data/queries/working-agents";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 
@@ -36,19 +37,22 @@ export function usePresenceRealtime() {
       const agentTasksKey = ["agent-tasks", wsId];
       const agentActivityKey = ["agent-activity", wsId];
 
-      const invalidateRuntimes = () =>
+      const waitingKey = workspaceWaitingSummariesKey(wsId);
+
+      const invalidateRuntimes = () => {
         queryClient.invalidateQueries({ queryKey: runtimesKey });
+        queryClient.invalidateQueries({ queryKey: waitingKey });
+      };
       const invalidateAgents = () =>
         queryClient.invalidateQueries({ queryKey: agentsKey });
-      const invalidateSnapshot = () =>
-        queryClient.invalidateQueries({ queryKey: snapshotKey });
-      // Task lifecycle transitions change both recent-work lists and the
-      // daily activity buckets, so refresh the whole workspace-scoped keys.
+      // Task lifecycle transitions change both recent-work lists, daily
+      // activity buckets, and child_done / blockers_done waiting summaries.
       const invalidateTaskCaches = () => {
         queryClient.invalidateQueries({ queryKey: snapshotKey });
         queryClient.invalidateQueries({ queryKey: agentTasksKey });
         queryClient.invalidateQueries({ queryKey: agentActivityKey });
         queryClient.invalidateQueries({ queryKey: workingAgentsKeys.all(wsId) });
+        queryClient.invalidateQueries({ queryKey: waitingKey });
       };
 
       return [

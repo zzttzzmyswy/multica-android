@@ -41,14 +41,14 @@ function hhmm(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-export function InboxSnoozeTimeSheet({
-  visible,
-  onClose,
+export function InboxSnoozeTimeBody({
+  active,
   onPick,
+  onBack,
 }: {
-  visible: boolean;
-  onClose: () => void;
+  active: boolean;
   onPick: (until: Date) => void;
+  onBack?: () => void;
 }) {
   const { t, locale } = useTranslation();
   // Re-read on every open so a sheet left mounted across midnight starts from
@@ -58,12 +58,12 @@ export function InboxSnoozeTimeSheet({
   const [time, setTime] = useState<string>(INBOX_SNOOZE_MORNING);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!active) return;
     const fresh = new Date();
     setNow(fresh);
     setDay(defaultPickedDay(fresh));
     setTime(INBOX_SNOOZE_MORNING);
-  }, [visible]);
+  }, [active]);
 
   // The core decides whether this pair can be snoozed to. A null here is the
   // whole reason the submit button is allowed to be disabled.
@@ -100,56 +100,91 @@ export function InboxSnoozeTimeSheet({
   };
 
   return (
+    <View className="px-4 pb-3 pt-1">
+      {onBack ? (
+        <Pressable
+          onPress={onBack}
+          hitSlop={8}
+          className="mb-1 flex-row items-center gap-1 self-start py-1 active:opacity-70"
+          accessibilityRole="button"
+          accessibilityLabel={t("common.back")}
+        >
+          <Ionicons
+            name="chevron-back"
+            size={16}
+            className="text-muted-foreground"
+          />
+          <Text className="text-caption font-medium text-muted-foreground">
+            {t("common.back")}
+          </Text>
+        </Pressable>
+      ) : null}
+      <Row
+        icon="calendar-outline"
+        label={formatSnoozeTime(day, now, locale, t("inbox.snooze.tomorrow"))}
+        onPress={openDayPicker}
+      />
+      <Row
+        icon="time-outline"
+        label={t("inbox.snooze.pickerTime") + " · " + time}
+        onPress={openTimePicker}
+      />
+      {Platform.OS === "ios" && (
+        <DateTimePicker
+          value={day}
+          mode="datetime"
+          display="inline"
+          onChange={(_event, picked) => {
+            if (!picked) return;
+            setDay(picked);
+            setTime(hhmm(picked));
+          }}
+        />
+      )}
+      <Text className="mt-2 text-caption text-muted-foreground">
+        {t("inbox.snooze.hint")}
+      </Text>
+      {until === null && (
+        <Text className="mt-1 text-caption text-destructive">
+          {t("inbox.snooze.customInvalid")}
+        </Text>
+      )}
+      <Button
+        className="mt-3"
+        disabled={until === null}
+        onPress={() => {
+          if (until) onPick(until);
+        }}
+      >
+        <Text>
+          {t("inbox.snooze.pickerSubmit", {
+            time: until
+              ? formatSnoozeTime(until, now, locale, t("inbox.snooze.tomorrow"))
+              : time,
+          })}
+        </Text>
+      </Button>
+    </View>
+  );
+}
+
+export function InboxSnoozeTimeSheet({
+  visible,
+  onClose,
+  onPick,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  onPick: (until: Date) => void;
+}) {
+  const { t } = useTranslation();
+  return (
     <PickerSheet
       title={t("inbox.snooze.pickerTitle")}
       visible={visible}
       onClose={onClose}
     >
-      <View className="px-4 pb-2">
-        <Row
-          icon="calendar-outline"
-          label={formatSnoozeTime(day, now, locale, t("inbox.snooze.tomorrow"))}
-          onPress={openDayPicker}
-        />
-        <Row
-          icon="time-outline"
-          label={t("inbox.snooze.pickerTime") + " · " + time}
-          onPress={openTimePicker}
-        />
-        {Platform.OS === "ios" && (
-          <DateTimePicker
-            value={day}
-            mode="datetime"
-            display="inline"
-            onChange={(_event, picked) => {
-              if (!picked) return;
-              setDay(picked);
-              setTime(hhmm(picked));
-            }}
-          />
-        )}
-        <Text className="mt-2 text-caption text-muted-foreground">
-          {t("inbox.snooze.hint")}
-        </Text>
-        {until === null && (
-          <Text className="mt-1 text-caption text-destructive">
-            {t("inbox.snooze.customInvalid")}
-          </Text>
-        )}
-        <Button
-          className="mt-3"
-          disabled={until === null}
-          onPress={() => {
-            if (until) onPick(until);
-          }}
-        >
-          <Text>
-            {t("inbox.snooze.pickerSubmit", {
-              time: until ? formatSnoozeTime(until, now, locale, t("inbox.snooze.tomorrow")) : time,
-            })}
-          </Text>
-        </Button>
-      </View>
+      <InboxSnoozeTimeBody active={visible} onPick={onPick} />
     </PickerSheet>
   );
 }

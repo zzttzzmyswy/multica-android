@@ -10,6 +10,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api } from "@/data/api";
 import { issueKeys } from "./issue-keys";
+import { shouldRetryInboxQuery } from "./inbox";
 
 /**
  * How long a read stays fresh.
@@ -61,4 +62,21 @@ export const issueWakeupRunsOptions = (
     queryFn: ({ signal }) => api.listIssueWakeupRuns(id, wakeupId, { signal }),
     enabled: !!wsId && !!id && !!wakeupId,
     staleTime: WAKEUP_STALE_MS,
+  });
+
+/**
+ * Workspace-wide active one-shot continuation waiting summaries
+ * (`GET /api/issue-waiting-summaries`), feeding Multica 1.0 Inbox's Waiting
+ * tab and section placement. Kept at top-level `["issue-waiting-summaries", wsId]`
+ * matching web's `packages/core/issues/wakeups.ts`.
+ */
+export const workspaceWaitingSummariesKey = (wsId: string | null) =>
+  ["issue-waiting-summaries", wsId] as const;
+
+export const workspaceWaitingSummariesOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: workspaceWaitingSummariesKey(wsId),
+    queryFn: ({ signal }) => api.listIssueWaitingSummaries({ signal }),
+    enabled: !!wsId,
+    retry: shouldRetryInboxQuery,
   });

@@ -15,8 +15,14 @@
 import { describe, expect, it } from "vitest";
 import {
   InboxListSchema,
+  IssueWaitingSummaryListSchema,
+  IssueWaitingSummaryRowSchema,
   SnoozedInboxListSchema,
+  SnoozeInboxIssueSchema,
   SnoozeInboxResponseSchema,
+  SubscribedIssueIdsSchema,
+  UnsnoozeInboxIssueSchema,
+  UnsnoozeInboxResponseSchema,
 } from "@/data/schemas";
 import { isInboxItemSnoozed, isInboxRowListed } from "@multica/core/inbox/snooze";
 
@@ -140,5 +146,121 @@ describe("SnoozeInboxResponseSchema", () => {
   it("allows an unsnooze-shaped body with no time", () => {
     const parsed = SnoozeInboxResponseSchema.parse({ issue_id: "i-1" });
     expect(parsed.snoozed_until).toBeNull();
+  });
+});
+
+describe("SnoozedInboxIssueSchema standalone & issue-level snooze schemas (MUL-11141)", () => {
+  it("defaults standalone to false when omitted or malformed, and keeps true", () => {
+    const omitted = SnoozedInboxListSchema.parse(LIVE_SNOOZED);
+    expect(omitted[0]?.standalone).toBe(false);
+
+    const standalone = SnoozedInboxListSchema.parse([
+      { ...LIVE_SNOOZED[0], standalone: true },
+    ]);
+    expect(standalone[0]?.standalone).toBe(true);
+
+    const malformed = SnoozedInboxListSchema.parse([
+      { ...LIVE_SNOOZED[0], standalone: "yes" },
+    ]);
+    expect(malformed[0]?.standalone).toBe(false);
+  });
+
+  it("parses SnoozeInboxIssueSchema strictly on created flag", () => {
+    const ok = SnoozeInboxIssueSchema.parse({
+      issue_id: "iss-1",
+      item_id: "item-1",
+      snoozed_until: "2027-01-05T09:00:00Z",
+      count: 1,
+      created: true,
+    });
+    expect(ok).toMatchObject({ issue_id: "iss-1", item_id: "item-1", created: true });
+
+    // Missing or non-boolean `created` must fail so API layer falls back to created: false
+    expect(
+      SnoozeInboxIssueSchema.safeParse({
+        issue_id: "iss-1",
+        item_id: "item-1",
+        snoozed_until: "2027-01-05T09:00:00Z",
+        count: 1,
+        created: "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("parses UnsnoozeInboxIssueSchema and optional counts on UnsnoozeInboxResponseSchema", () => {
+    expect(
+      UnsnoozeInboxIssueSchema.parse({
+        issue_id: "iss-1",
+        count: 0,
+        discarded: 1,
+      }),
+    ).toEqual({ issue_id: "iss-1", count: 0, discarded: 1 });
+
+    expect(UnsnoozeInboxResponseSchema.parse({ issue_id: "iss-1" })).toEqual({
+      issue_id: "iss-1",
+    });
+    expect(
+      UnsnoozeInboxResponseSchema.parse({
+        issue_id: "iss-1",
+        count: 1,
+        discarded: 0,
+      }),
+    ).toEqual({ issue_id: "iss-1", count: 1, discarded: 0 });
+  });
+
+  it("parses SubscribedIssueIdsSchema leniently from object or array", () => {
+    expect(
+      SubscribedIssueIdsSchema.parse({
+        issue_ids: ["iss-1", "", 42, null, "iss-2"],
+      }),
+    ).toEqual(["iss-1", "iss-2"]);
+    expect(SubscribedIssueIdsSchema.parse(["iss-3", null])).toEqual(["iss-3"]);
+  });
+
+  it("parses IssueWaitingSummaryRowSchema and drops broken rows per-element", () => {
+    const selfRow = IssueWaitingSummaryRowSchema.parse({
+      id: "w-1",
+      issue_id: "iss-1",
+      agent_id: null,
+      agent_name: null,
+      kind: "event",
+      mode: "once",
+      waiting_source: "blockers_done",
+      waiting_until: null,
+      issue_title: "Blocked task",
+      issue_identifier: "MYS-100",
+      issue_status: "in_progress",
+    });
+    expect(selfRow.agent_id).toBe("");
+    expect(selfRow.waiting_source).toBe("blockers_done");
+    expect(selfRow.waiting_until).toBeNull();
+
+    const unknownSource = IssueWaitingSummaryRowSchema.parse({
+      id: "w-2",
+      issue_id: "iss-2",
+      kind: "at",
+      mode: "once",
+      next_fire_at: "2027-01-05T09:00:00Z",
+      waiting_source: "future_source",
+    });
+    expect(unknownSource.waiting_source).toBe("self");
+
+    const list = IssueWaitingSummaryListSchema.parse([
+      {
+        id: "w-1",
+        issue_id: "iss-1",
+        kind: "event",
+        mode: "once",
+        waiting_source: "child_done",
+      },
+      { broken: true },
+    ]);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.issue_id).toBe("iss-1");
+
+    // Non-array must fail so the Waiting tab surfaces retry instead of fake empty
+    expect(IssueWaitingSummaryListSchema.safeParse({ items: [] }).success).toBe(
+      false,
+    );
   });
 });
