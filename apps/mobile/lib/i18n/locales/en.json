@@ -1434,6 +1434,7 @@
   "common.fileTooLarge": "File too large",
   "common.fileTooLargeMessage": "Files must be smaller than 100 MB.",
   "common.ok": "OK",
+  "common.refreshFailedBanner": "Couldn't refresh right now — showing cached content.",
   "common.reset": "Reset",
   "common.retry": "Retry",
   "common.save": "Save",

@@ -25,6 +25,11 @@ import type { Attachment, Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { RefreshErrorBanner } from "@/components/ui/refresh-error-banner";
+import {
+  findCachedIssueInQueries,
+  isTerminalResourceError,
+} from "@/lib/network-resilience";
 import { HeaderSearchButton } from "@/components/ui/header-search-button";
 import { TimelineList } from "@/components/issue/timeline-list";
 import { BatchActionBar } from "@/components/issue/batch-action-bar";
@@ -210,10 +215,20 @@ export default function IssueDetail() {
     }
   }, [qc, wsId, id, diskSnapshot]);
 
+  const cachedListIssue = useMemo(() => {
+    if (!wsId || !id || diskSnapshot?.issue) return undefined;
+    if (qc.getQueryData(issueKeys.detail(wsId, id)) !== undefined) {
+      return undefined;
+    }
+    return findCachedIssueInQueries(qc, wsId, id);
+  }, [qc, wsId, id, diskSnapshot]);
+
+  const initialIssue = diskSnapshot?.issue ?? cachedListIssue;
+
   const detail = useQuery({
     ...issueDetailOptions(wsId, id),
-    ...(diskSnapshot?.issue
-      ? { initialData: diskSnapshot.issue, initialDataUpdatedAt: 0 }
+    ...(initialIssue
+      ? { initialData: initialIssue, initialDataUpdatedAt: 0 }
       : {}),
   });
   const timeline = useQuery({
@@ -918,11 +933,11 @@ export default function IssueDetail() {
             : undefined,
         }}
       />
-      {detail.isLoading ? (
+      {detail.isLoading && !issue ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
         </View>
-      ) : detail.error || !issue ? (
+      ) : !issue || isTerminalResourceError(detail.error) ? (
         <View className="flex-1 items-center justify-center px-6 gap-3">
           <Text className="text-body text-destructive text-center">
             {t("issues.loadError")}
@@ -930,12 +945,29 @@ export default function IssueDetail() {
               ? detail.error.message
               : t("issue.notFound")}
           </Text>
-          <Button variant="outline" onPress={() => detail.refetch()}>
+          <Button
+            variant="outline"
+            onPress={() => {
+              void detail.refetch();
+              void timeline.refetch();
+              void children.refetch();
+            }}
+          >
             <Text>{t("issue.retry")}</Text>
           </Button>
         </View>
       ) : (
         <View className="flex-1">
+          {detail.error || timeline.error ? (
+            <RefreshErrorBanner
+              retrying={detail.isRefetching || timeline.isRefetching}
+              onRetry={() => {
+                void detail.refetch();
+                void timeline.refetch();
+                void children.refetch();
+              }}
+            />
+          ) : null}
           <TimelineList
             issue={issue}
             entries={timeline.data}
