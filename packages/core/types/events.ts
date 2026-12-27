@@ -64,6 +64,8 @@ export type WSEventType =
   | "environment:changed"
   | "chat:message"
   | "chat:done"
+  | "chat:reply_notification"
+  | "chat:project_activity"
   | "chat:quick_actions"
   | "chat:cancel_finalized"
   | "chat:session_read"
@@ -413,9 +415,24 @@ export interface ChatMessageEventPayload {
   created_at: string;
 }
 
+export interface ChatReplyNotificationPayload {
+  workspace_id: string;
+  chat_session_id: string;
+  message_id: string;
+  title: string;
+  body: string;
+}
+
+export type ChatProjectActivityPayload = Pick<
+  ChatReplyNotificationPayload,
+  "workspace_id" | "chat_session_id" | "message_id"
+>;
+
 export interface ChatDonePayload {
   chat_session_id: string;
   task_id: string;
+  /** Optional OS-alert context for completed direct-chat replies. */
+  notification?: { workspace_id: string; title: string };
   /**
    * Server populates these from the freshly-persisted assistant ChatMessage
    * row so the WS handler can write it into the messages cache inline. Older
@@ -597,6 +614,8 @@ export interface WSEventPayloadMap {
   "activity:created": ActivityCreatedPayload;
   "chat:message": ChatMessageEventPayload;
   "chat:done": ChatDonePayload;
+  "chat:reply_notification": ChatReplyNotificationPayload;
+  "chat:project_activity": ChatProjectActivityPayload;
   "chat:quick_actions": ChatQuickActionsPayload;
   "chat:cancel_finalized": ChatCancelFinalizedPayload;
   "chat:session_read": ChatSessionReadPayload;

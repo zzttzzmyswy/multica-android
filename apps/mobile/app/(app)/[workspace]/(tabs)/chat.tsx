@@ -149,7 +149,10 @@ export default function ChatTab() {
   // equivalent is `${paths.chat()}?agent=<id>` (`agent-detail-page.tsx:313`);
   // this tab had no param reader, so that link landed on a blank conversation
   // with whichever agent happened to sort first.
-  const { agent: agentParam } = useLocalSearchParams<{ agent?: string }>();
+  const { agent: agentParam, session: sessionParam } = useLocalSearchParams<{
+    agent?: string;
+    session?: string;
+  }>();
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   // Rename / pin / archive / delete menu — shares its action sheet + rename
   // dialog with the session-switch sheet (components/chat/session-actions).
@@ -780,6 +783,20 @@ export default function ChatTab() {
     setSelectedAgentId(agent.id);
     setActiveSessionId(null);
   }, []);
+
+  // Apply an `?session=<id>` deep link (e.g. tapping a chat reply notification)
+  // once per distinct id so the notification lands straight on that conversation.
+  const appliedSessionParamRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionParam) {
+      appliedSessionParamRef.current = null;
+      return;
+    }
+    if (appliedSessionParamRef.current === sessionParam) return;
+    appliedSessionParamRef.current = sessionParam;
+    setSelectedAgentId(null);
+    setActiveSessionId(sessionParam);
+  }, [sessionParam]);
 
   // Apply an `?agent=<id>` deep link exactly once per distinct id, through the
   // SAME path `handlePickAgent` uses (select the agent, drop to a blank

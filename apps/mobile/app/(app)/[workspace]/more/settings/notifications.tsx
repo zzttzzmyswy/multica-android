@@ -1,13 +1,26 @@
 /**
- * Notification preferences subscreen. 6 inbox groups + system_notifications
- * toggle, each backed by an optimistic PATCH /api/notification-preferences.
+ * Notification preferences subscreen.
  *
- * Copy mirrors packages/views/settings/components/notifications-tab.tsx but
- * hardcoded English (mobile has no i18n infra yet). The group labels MUST
- * stay in sync with web — they describe the same server-side semantics,
- * and divergent labels would violate behavioral parity (apps/mobile/CLAUDE.md).
+ * Combines:
+ *   1. Android native device notification & background delivery controls
+ *      (permission status, foreground/background toggles, remoteMessaging FGS
+ *      keepalive, 15-min JobScheduler fallback, battery optimization shortcut,
+ *      system channel settings, and 1-tap test notification).
+ *   2. Workspace-scoped server notification groups (7 groups including
+ *      `chat_replies` + `system_notifications`), each backed by an optimistic
+ *      PATCH /api/notification-preferences.
  */
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  AppState,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import type {
   NotificationGroupKey,
@@ -16,10 +29,24 @@ import type {
 import { Text } from "@/components/ui/text";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
+import { Button } from "@/components/ui/button";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { notificationPreferenceOptions } from "@/data/queries/notification-preferences";
 import { useUpdateNotificationPreferences } from "@/data/mutations/notification-preferences";
+import { useDeviceNotificationStore } from "@/data/stores/device-notification-store";
 import { useTranslation } from "@/lib/i18n/react";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import { buildNotificationDeepLink } from "@/lib/mobile-notifications";
+import {
+  getNotificationPermissionStatus,
+  isIgnoringBatteryOptimizations,
+  isNativeNotificationsAvailable,
+  openBatteryOptimizationSettings,
+  openSystemNotificationSettings,
+  requestNotificationPermission,
+  sendNativeTestNotification,
+  type NotificationPermissionStatus,
+} from "@/lib/native-notifications";
 
 const INBOX_GROUPS: Array<{
   key: Exclude<NotificationGroupKey, "system_notifications">;
@@ -27,14 +54,19 @@ const INBOX_GROUPS: Array<{
   descriptionKey: string;
 }> = [
   {
+    key: "chat_replies",
+    labelKey: "notif.groupChatReplies",
+    descriptionKey: "notif.groupChatRepliesDesc",
+  },
+  {
+    key: "mentions",
+    labelKey: "notif.groupMentions",
+    descriptionKey: "notif.groupMentionsDesc",
+  },
+  {
     key: "assignments",
     labelKey: "notif.groupAssignments",
     descriptionKey: "notif.groupAssignmentsDesc",
-  },
-  {
-    key: "status_changes",
-    labelKey: "notif.groupStatusChanges",
-    descriptionKey: "notif.groupStatusChangesDesc",
   },
   {
     key: "comments",
@@ -42,9 +74,9 @@ const INBOX_GROUPS: Array<{
     descriptionKey: "notif.groupCommentsDesc",
   },
   {
-    key: "mentions",
-    labelKey: "notif.groupMentions",
-    descriptionKey: "notif.groupMentionsDesc",
+    key: "status_changes",
+    labelKey: "notif.groupStatusChanges",
+    descriptionKey: "notif.groupStatusChangesDesc",
   },
   {
     key: "updates",
@@ -60,11 +92,94 @@ const INBOX_GROUPS: Array<{
 
 export default function NotificationsSettingsScreen() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const palette = useThemePalette();
   const { t } = useTranslation();
+
   const { data, isLoading, error } = useQuery(
     notificationPreferenceOptions(wsId),
   );
   const mutation = useUpdateNotificationPreferences();
+
+  const deviceAlertsEnabled = useDeviceNotificationStore(
+    (s) => s.deviceAlertsEnabled,
+  );
+  const foregroundAlertsEnabled = useDeviceNotificationStore(
+    (s) => s.foregroundAlertsEnabled,
+  );
+  const backgroundRealtimeEnabled = useDeviceNotificationStore(
+    (s) => s.backgroundRealtimeEnabled,
+  );
+  const periodicSyncEnabled = useDeviceNotificationStore(
+    (s) => s.periodicSyncEnabled,
+  );
+  const updateDevicePrefs = useDeviceNotificationStore((s) => s.update);
+
+  const nativeAvailable =
+    Platform.OS === "android" && isNativeNotificationsAvailable();
+  const [permStatus, setPermStatus] =
+    useState<NotificationPermissionStatus>("unsupported");
+  const [batteryIgnored, setBatteryIgnored] = useState(false);
+  const [testing, setTesting] = useState(false);
+
+  const refreshAndroidStatus = useCallback(async () => {
+    if (!nativeAvailable) return;
+    const [perm, ignored] = await Promise.all([
+      getNotificationPermissionStatus(),
+      isIgnoringBatteryOptimizations(),
+    ]);
+    setPermStatus(perm);
+    setBatteryIgnored(ignored);
+  }, [nativeAvailable]);
+
+  useEffect(() => {
+    void useDeviceNotificationStore.getState().hydrate();
+    void refreshAndroidStatus();
+    if (!nativeAvailable) return;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active") void refreshAndroidStatus();
+    });
+    return () => sub.remove();
+  }, [nativeAvailable, refreshAndroidStatus]);
+
+  const handleEnablePermission = useCallback(async () => {
+    if (permStatus === "blocked") {
+      await openSystemNotificationSettings();
+      return;
+    }
+    const next = await requestNotificationPermission();
+    setPermStatus(next);
+    updateDevicePrefs({ permissionPrompted: true });
+    if (next === "blocked") {
+      await openSystemNotificationSettings();
+    }
+  }, [permStatus, updateDevicePrefs]);
+
+  const handleSendTest = useCallback(async () => {
+    if (testing) return;
+    setTesting(true);
+    try {
+      if (permStatus !== "granted") {
+        const next = await requestNotificationPermission();
+        setPermStatus(next);
+        if (next !== "granted") {
+          Alert.alert(t("notif.androidTestButton"), t("notif.androidTestFailed"));
+          return;
+        }
+      }
+      const shown = await sendNativeTestNotification({
+        title: t("notif.androidTestTitle"),
+        body: t("notif.androidTestDesc"),
+        deepLink: buildNotificationDeepLink({ workspaceSlug: wsSlug ?? "" }),
+      });
+      Alert.alert(
+        t("notif.androidTestButton"),
+        shown ? t("notif.androidTestSent") : t("notif.androidTestFailed"),
+      );
+    } finally {
+      setTesting(false);
+    }
+  }, [testing, permStatus, t, wsSlug]);
 
   const preferences: NotificationPreferences = data?.preferences ?? {};
 
@@ -102,8 +217,194 @@ export default function NotificationsSettingsScreen() {
   return (
     <ScrollView
       className="flex-1 bg-background"
-      contentContainerClassName="px-4 py-4 gap-6"
+      contentContainerClassName="px-4 py-4 gap-6 pb-10"
     >
+      {nativeAvailable ? (
+        <Section
+          title={t("notif.androidSectionTitle")}
+          description={t("notif.androidSectionDesc")}
+        >
+          {/* System permission status */}
+          <View className="flex-row items-center px-4 py-3 gap-3">
+            <View
+              className="h-9 w-9 rounded-full items-center justify-center"
+              style={{
+                backgroundColor:
+                  permStatus === "granted"
+                    ? `${palette.success}20`
+                    : `${palette.destructive}1A`,
+              }}
+            >
+              <Ionicons
+                name={
+                  permStatus === "granted"
+                    ? "notifications"
+                    : "notifications-off-outline"
+                }
+                size={18}
+                color={
+                  permStatus === "granted"
+                    ? palette.success
+                    : palette.destructive
+                }
+              />
+            </View>
+            <View className="flex-1">
+              <Text className="text-title-sm font-medium text-foreground">
+                {permStatus === "granted"
+                  ? t("notif.androidPermGranted")
+                  : t("notif.androidPermDenied")}
+              </Text>
+              <Text className="text-caption text-muted-foreground mt-0.5">
+                {permStatus === "granted"
+                  ? t("notif.androidPermGrantedDesc")
+                  : t("notif.androidPermDeniedDesc")}
+              </Text>
+            </View>
+            {permStatus !== "granted" ? (
+              <Button size="sm" onPress={handleEnablePermission}>
+                <Text>
+                  {permStatus === "blocked"
+                    ? t("notif.androidPermSettings")
+                    : t("notif.androidPermEnable")}
+                </Text>
+              </Button>
+            ) : null}
+          </View>
+          <Separator />
+
+          {/* Master device toggle */}
+          <ToggleRow
+            title={t("notif.androidDeviceAlerts")}
+            description={t("notif.androidDeviceAlertsDesc")}
+            checked={deviceAlertsEnabled}
+            onCheckedChange={(checked) =>
+              updateDevicePrefs({ deviceAlertsEnabled: checked })
+            }
+          />
+          <Separator />
+
+          {/* Foreground cross-screen toggle */}
+          <ToggleRow
+            title={t("notif.androidForegroundAlerts")}
+            description={t("notif.androidForegroundAlertsDesc")}
+            checked={deviceAlertsEnabled && foregroundAlertsEnabled}
+            disabled={!deviceAlertsEnabled}
+            onCheckedChange={(checked) =>
+              updateDevicePrefs({ foregroundAlertsEnabled: checked })
+            }
+          />
+          <Separator />
+
+          {/* Background realtime push FGS toggle */}
+          <ToggleRow
+            title={t("notif.androidRealtimePush")}
+            description={t("notif.androidRealtimePushDesc")}
+            checked={deviceAlertsEnabled && backgroundRealtimeEnabled}
+            disabled={!deviceAlertsEnabled}
+            onCheckedChange={(checked) =>
+              updateDevicePrefs({ backgroundRealtimeEnabled: checked })
+            }
+          />
+          <Separator />
+
+          {/* Periodic JobScheduler safety-net toggle */}
+          <ToggleRow
+            title={t("notif.androidPeriodicSync")}
+            description={t("notif.androidPeriodicSyncDesc")}
+            checked={deviceAlertsEnabled && periodicSyncEnabled}
+            disabled={!deviceAlertsEnabled}
+            onCheckedChange={(checked) =>
+              updateDevicePrefs({ periodicSyncEnabled: checked })
+            }
+          />
+          <Separator />
+
+          {/* Battery optimization whitelist */}
+          <Pressable
+            onPress={() => void openBatteryOptimizationSettings()}
+            accessibilityRole="button"
+            className="flex-row items-center px-4 py-3 gap-3 active:bg-secondary"
+          >
+            <View className="flex-1">
+              <Text className="text-title-sm font-medium text-foreground">
+                {t("notif.androidBatteryAllow")}
+              </Text>
+              <Text className="text-caption text-muted-foreground mt-0.5">
+                {t("notif.androidBatteryDesc")}
+              </Text>
+            </View>
+            <View className="flex-row items-center gap-1">
+              <Text
+                className={
+                  batteryIgnored
+                    ? "text-caption font-medium text-success"
+                    : "text-caption font-medium text-primary"
+                }
+              >
+                {batteryIgnored
+                  ? t("notif.androidBatteryIgnored")
+                  : t("notif.androidBatteryRestricted")}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={15}
+                color={palette.mutedForeground}
+              />
+            </View>
+          </Pressable>
+          <Separator />
+
+          {/* System channels shortcut */}
+          <Pressable
+            onPress={() => void openSystemNotificationSettings()}
+            accessibilityRole="button"
+            className="flex-row items-center px-4 py-3 gap-3 active:bg-secondary"
+          >
+            <View className="flex-1">
+              <Text className="text-title-sm font-medium text-foreground">
+                {t("notif.androidOpenChannels")}
+              </Text>
+              <Text className="text-caption text-muted-foreground mt-0.5">
+                {t("notif.androidOpenChannelsDesc")}
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={15}
+              color={palette.mutedForeground}
+            />
+          </Pressable>
+          <Separator />
+
+          {/* 1-tap test notification */}
+          <Pressable
+            onPress={() => void handleSendTest()}
+            disabled={testing}
+            accessibilityRole="button"
+            className="flex-row items-center px-4 py-3 gap-3 active:bg-secondary"
+          >
+            <View className="flex-1">
+              <Text className="text-title-sm font-medium text-primary">
+                {t("notif.androidTestButton")}
+              </Text>
+              <Text className="text-caption text-muted-foreground mt-0.5">
+                {t("notif.androidTestDesc")}
+              </Text>
+            </View>
+            {testing ? (
+              <ActivityIndicator size="small" color={palette.primary} />
+            ) : (
+              <Ionicons
+                name="paper-plane-outline"
+                size={18}
+                color={palette.primary}
+              />
+            )}
+          </Pressable>
+        </Section>
+      ) : null}
+
       <Section
         title={t("notif.inboxTitle")}
         description={t("notif.inboxDescription")}
@@ -113,20 +414,12 @@ export default function NotificationsSettingsScreen() {
           const isLast = idx === INBOX_GROUPS.length - 1;
           return (
             <View key={group.key}>
-              <View className="flex-row items-center px-4 py-3 gap-3">
-                <View className="flex-1">
-                  <Text className="text-title-sm font-medium text-foreground">
-                    {t(group.labelKey)}
-                  </Text>
-                  <Text className="text-caption text-muted-foreground mt-0.5">
-                    {t(group.descriptionKey)}
-                  </Text>
-                </View>
-                <Switch
-                  checked={enabled}
-                  onCheckedChange={(checked) => onToggle(group.key, checked)}
-                />
-              </View>
+              <ToggleRow
+                title={t(group.labelKey)}
+                description={t(group.descriptionKey)}
+                checked={enabled}
+                onCheckedChange={(checked) => onToggle(group.key, checked)}
+              />
               {!isLast ? <Separator /> : null}
             </View>
           );
@@ -137,24 +430,54 @@ export default function NotificationsSettingsScreen() {
         title={t("notif.systemTitle")}
         description={t("notif.systemDescription")}
       >
-        <View className="flex-row items-center px-4 py-3 gap-3">
-          <View className="flex-1">
-            <Text className="text-title-sm font-medium text-foreground">
-              {t("notif.systemRow")}
-            </Text>
-            <Text className="text-caption text-muted-foreground mt-0.5">
-              {t("notif.systemRowDescription")}
-            </Text>
-          </View>
-          <Switch
-            checked={systemEnabled}
-            onCheckedChange={(checked) =>
-              onToggle("system_notifications", checked)
-            }
-          />
-        </View>
+        <ToggleRow
+          title={t("notif.systemRow")}
+          description={t("notif.systemRowDescription")}
+          checked={systemEnabled}
+          onCheckedChange={(checked) =>
+            onToggle("system_notifications", checked)
+          }
+        />
       </Section>
     </ScrollView>
+  );
+}
+
+function ToggleRow({
+  title,
+  description,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  title: string;
+  description: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <View
+      className={
+        disabled
+          ? "flex-row items-center px-4 py-3 gap-3 opacity-50"
+          : "flex-row items-center px-4 py-3 gap-3"
+      }
+    >
+      <View className="flex-1">
+        <Text className="text-title-sm font-medium text-foreground">
+          {title}
+        </Text>
+        <Text className="text-caption text-muted-foreground mt-0.5">
+          {description}
+        </Text>
+      </View>
+      <Switch
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+      />
+    </View>
   );
 }
 

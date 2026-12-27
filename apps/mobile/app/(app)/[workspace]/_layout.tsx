@@ -15,6 +15,7 @@ import { useProjectsRealtime } from "@/data/realtime/use-projects-realtime";
 import { usePinsRealtime } from "@/data/realtime/use-pins-realtime";
 import { useDocsRealtime } from "@/data/realtime/use-docs-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
+import { useMobileNotifications } from "@/data/realtime/use-mobile-notifications";
 import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefetch";
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { HeaderSearchButton } from "@/components/ui/header-search-button";
@@ -94,6 +95,7 @@ function RealtimeSubscriptions() {
   // the deliberately-skipped high-frequency events.
   useWorkspacePresencePrefetch();
   usePresenceRealtime();
+  useMobileNotifications();
   return null;
 }
 

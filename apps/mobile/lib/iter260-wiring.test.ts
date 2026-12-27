@@ -191,7 +191,7 @@ describe("iteration 260 wiring", () => {
     });
 
     it("has the chat tab honour the ?agent= param", () => {
-      expect(chat).toMatch(/useLocalSearchParams<\{ agent\?: string \}>/);
+      expect(chat).toMatch(/useLocalSearchParams<\{[\s\S]*?\bagent\?: string/);
       expect(chat).toMatch(/availableAgents\.some\(\(a\) => a\.id === agentParam\)/);
     });
   });
