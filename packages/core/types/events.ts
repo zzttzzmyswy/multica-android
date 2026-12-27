@@ -38,6 +38,8 @@ export type WSEventType =
   | "inbox:unread"
   | "inbox:archived"
   | "inbox:unarchived"
+  | "inbox:snoozed"
+  | "inbox:unsnoozed"
   | "inbox:batch-read"
   | "inbox:batch-archived"
   | "workspace:updated"
@@ -104,7 +106,8 @@ export type WSEventType =
   | "doc_folder:created"
   | "doc_folder:updated"
   | "doc_folder:deleted"
-  | "doc_comment:changed";
+  | "doc_comment:changed"
+  | "wakeup:changed";
 
 export interface WSMessage<T = unknown> {
   type: WSEventType;
@@ -131,6 +134,9 @@ export interface IssueUpdatedPayload {
   assignee_changed?: boolean;
   status_changed?: boolean;
   project_changed?: boolean;
+  parent_changed?: boolean;
+  blockers_changed?: boolean;
+  title_changed?: boolean;
   // Both ends of a duplicate-mark change (MUL-7349). The mark is not on Issue,
   // so these tell the realtime layer whose duplicate relations to refresh: the
   // issue itself, the original it now points at, and the original it pointed at
@@ -610,6 +616,8 @@ export interface WSEventPayloadMap {
   "inbox:unread": InboxUnreadPayload;
   "inbox:archived": InboxArchivedPayload;
   "inbox:unarchived": InboxUnarchivedPayload;
+  "inbox:snoozed": { item_id?: string; issue_id?: string | null; recipient_id?: string; snoozed_until?: string };
+  "inbox:unsnoozed": { item_id?: string; issue_id?: string | null; recipient_id?: string };
   "inbox:batch-read": InboxBatchReadPayload;
   "inbox:batch-archived": InboxBatchArchivedPayload;
   "workspace:updated": WorkspaceUpdatedPayload;
@@ -665,6 +673,7 @@ export interface WSEventPayloadMap {
   "doc_folder:updated": { visibility_changed?: boolean };
   "doc_folder:deleted": unknown;
   "doc_comment:changed": { doc_id?: string };
+  "wakeup:changed": { issue_id?: string };
 }
 
 /**

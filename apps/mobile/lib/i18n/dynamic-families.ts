@@ -211,6 +211,17 @@ export const INBOX_TYPE_KEYS: Record<InboxItemType, string> = {
   children_done: "children_done",
   agent_question: "agent_question",
   question_follow_up: "question_follow_up",
+  issue_snoozed: "issue_snoozed",
+  issue_created: "issue_created",
+  doc_comment: "doc_comment",
+  doc_mentioned: "doc_mentioned",
+  blockers_done: "blockers_done",
+  project_owner_joined: "project_owner_joined",
+  app_action_requested: "app_action_requested",
+  app_action_reminder: "app_action_reminder",
+  app_connect_requested: "app_connect_requested",
+  app_action_result: "app_action_result",
+  app_tool_calls_quota_exceeded: "app_tool_calls_quota_exceeded",
 };
 
 /** `runtimes.health.*` — the derived four-way health. */

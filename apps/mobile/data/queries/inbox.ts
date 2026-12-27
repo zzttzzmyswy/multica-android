@@ -5,7 +5,11 @@ import {
   type QueryClient,
   type UseQueryOptions,
 } from "@tanstack/react-query";
-import type { ArchivedInboxPage, InboxItem } from "@multica/core/types";
+import type {
+  ArchivedInboxPage,
+  InboxItem,
+  SnoozedInboxIssue,
+} from "@multica/core/types";
 import { api, ApiError } from "@/data/api";
 import { isAnyInboxReadFresh, isInboxReadFresh } from "./inbox-freshness";
 import { isIssueUuid } from "@multica/core/issues";
@@ -146,6 +150,23 @@ export const snoozedInboxOptions = (wsId: string | null) =>
     retry: shouldRetryInboxQuery,
     retryDelay: inboxRetryDelay,
   });
+
+/**
+ * Find the currently-active snooze entry for `issueId`, ignoring entries whose
+ * snooze time has already elapsed (mirrors web's `findSnoozedInboxIssue`).
+ */
+export function findSnoozedInboxIssue(
+  rows: readonly SnoozedInboxIssue[] | undefined,
+  issueId: string | null | undefined,
+  now = Date.now(),
+): SnoozedInboxIssue | undefined {
+  if (!rows || !issueId) return undefined;
+  return rows.find((entry) => {
+    if (entry.issue_id !== issueId) return false;
+    const at = Date.parse(entry.snoozed_until);
+    return Number.isFinite(at) && at > now;
+  });
+}
 
 /**
  * Cross-workspace unread inbox summary. One cache entry shared across all

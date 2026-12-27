@@ -61,6 +61,8 @@ import type {
   GitHubRepository,
   InboxItem,
   SnoozedInboxIssue,
+  SnoozeInboxIssueResponse,
+  UnsnoozeInboxIssueResponse,
   InboxWorkspaceUnread,
   Invitation,
   ShareLink,
@@ -81,6 +83,7 @@ import type {
   IssueTriggerPreview,
   IssueTriggerPreviewParams,
   IssueWakeup,
+  IssueWaitingSummaryRow,
   WorkspaceWakeupFilters,
   WorkspaceWakeupPage,
   WorkspaceSystemWakeup,
@@ -442,6 +445,10 @@ import {
   SnoozedInboxListSchema,
   SnoozeInboxResponseSchema,
   UnsnoozeInboxResponseSchema,
+  SnoozeInboxIssueSchema,
+  UnsnoozeInboxIssueSchema,
+  SubscribedIssueIdsSchema,
+  EMPTY_SUBSCRIBED_ISSUE_IDS,
   InvitationSchema,
   InvitationListSchema,
   ShareLinkListSchema,
@@ -504,6 +511,7 @@ import {
   EMPTY_ISSUE_SUBSCRIBER_LIST,
   IssueWakeupListSchema,
   EMPTY_ISSUE_WAKEUP_LIST,
+  IssueWaitingSummaryListSchema,
   SystemWakeupListSchema,
   EMPTY_SYSTEM_WAKEUP_LIST,
   WorkspaceWakeupPageSchema,
@@ -1409,15 +1417,126 @@ class ApiClient {
    */
   async unsnoozeInbox(
     id: string,
-    options: { read?: boolean } = {},
-  ): Promise<{ issue_id: string }> {
+    options: { read?: boolean; discard?: boolean } = {},
+  ): Promise<{ issue_id: string; count?: number; discarded?: number }> {
+    const body: { read: boolean; discard?: boolean } = {
+      read: options.read ?? false,
+    };
+    if (options.discard) body.discard = true;
     const raw = await this.fetch<unknown>(`/api/inbox/${id}/unsnooze`, {
       method: "POST",
-      body: JSON.stringify({ read: options.read ?? false }),
+      body: JSON.stringify(body),
     });
-    return parseWithFallback(raw, UnsnoozeInboxResponseSchema, { issue_id: "" }, {
-      endpoint: "unsnoozeInbox",
+    return parseWithFallback(
+      raw,
+      UnsnoozeInboxResponseSchema,
+      { issue_id: "", count: 0, discarded: 0 },
+      { endpoint: "unsnoozeInbox" },
+    );
+  }
+
+  /**
+   * Snooze any visible issue until `until` (RFC 3339), creating a standalone
+   * `issue_snoozed` reminder if the caller has no active inbox rows on it
+   * (MUL-11141). Fallback forces `created: false` so parse drift never causes
+   * Undo to discard real notifications.
+   */
+  async snoozeInboxIssue(
+    issueId: string,
+    until: string,
+  ): Promise<SnoozeInboxIssueResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/inbox/issues/${encodeURIComponent(issueId)}/snooze`,
+      {
+        method: "POST",
+        body: JSON.stringify({ until }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      SnoozeInboxIssueSchema,
+      {
+        issue_id: issueId,
+        item_id: "",
+        snoozed_until: until,
+        count: 0,
+        created: false,
+      },
+      { endpoint: "POST /api/inbox/issues/{issueId}/snooze" },
+    );
+  }
+
+  /**
+   * End or discard the caller's snooze on an issue by issue ID (MUL-11141).
+   */
+  async unsnoozeInboxIssue(
+    issueId: string,
+    options: { read?: boolean; readItemId?: string; discard?: boolean } = {},
+  ): Promise<UnsnoozeInboxIssueResponse> {
+    const body: { read?: boolean; read_item_id?: string; discard?: boolean } =
+      {};
+    if (options.read) body.read = true;
+    if (options.readItemId) body.read_item_id = options.readItemId;
+    if (options.discard) body.discard = true;
+    const raw = await this.fetch<unknown>(
+      `/api/inbox/issues/${encodeURIComponent(issueId)}/unsnooze`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      UnsnoozeInboxIssueSchema,
+      { issue_id: issueId, count: 0, discarded: 0 },
+      { endpoint: "POST /api/inbox/issues/{issueId}/unsnooze" },
+    );
+  }
+
+  /**
+   * Active one-shot continuation waiting summaries across the workspace
+   * (`GET /api/issue-waiting-summaries`). Returns `null` on 404 for rolling
+   * deploy compatibility with older servers.
+   */
+  async listIssueWaitingSummaries(opts?: {
+    signal?: AbortSignal;
+  }): Promise<IssueWaitingSummaryRow[] | null> {
+    try {
+      const raw = await this.fetch<unknown>("/api/issue-waiting-summaries", {
+        signal: opts?.signal,
+      });
+      const parsed = parseWithFallback<IssueWaitingSummaryRow[] | null>(
+        raw,
+        IssueWaitingSummaryListSchema,
+        null,
+        { endpoint: "GET /api/issue-waiting-summaries" },
+      );
+      if (!parsed) {
+        throw new Error("Could not load waiting summaries");
+      }
+      return parsed;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Issue IDs the current member is subscribed to in this workspace
+   * (`GET /api/issues/subscribed`).
+   */
+  async listSubscribedIssueIds(opts?: {
+    signal?: AbortSignal;
+  }): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/issues/subscribed", {
+      signal: opts?.signal,
     });
+    return parseWithFallback(
+      raw,
+      SubscribedIssueIdsSchema,
+      EMPTY_SUBSCRIBED_ISSUE_IDS,
+      { endpoint: "GET /api/issues/subscribed" },
+    );
   }
 
   // Cross-workspace unread summary — account-level, not workspace-scoped:

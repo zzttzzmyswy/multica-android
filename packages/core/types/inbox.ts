@@ -5,6 +5,10 @@ export type InboxSeverity = "action_required" | "attention" | "info";
 export type InboxItemType =
   | "issue_assigned"
   | "issue_subscribed"
+  // Personal snooze reminder created from outside the inbox (MUL-11141).
+  | "issue_snoozed"
+  // A new issue in a project the recipient subscribes to.
+  | "issue_created"
   | "unassigned"
   | "assignee_changed"
   | "status_changed"
@@ -13,6 +17,10 @@ export type InboxItemType =
   | "due_date_changed"
   | "new_comment"
   | "mentioned"
+  // A new comment in a doc discussion the recipient wrote in, or one that
+  // mentions them. Details carry doc_id, thread_id and the quoted text.
+  | "doc_comment"
+  | "doc_mentioned"
   | "review_requested"
   | "task_completed"
   | "task_failed"
@@ -34,13 +42,26 @@ export type InboxItemType =
   // ("inbox.type.autopilot_paused") on screen.
   | "autopilot_paused"
   | "autopilot_quota_exceeded"
+  // The workspace used its monthly app tool calls; sent to owners and admins.
+  | "app_tool_calls_quota_exceeded"
   // Sub-issues of an issue assigned to the recipient closed (the child_done
   // system rule notifies a member assignee instead of waking an agent).
   | "children_done"
+  | "blockers_done"
+  // A workspace owner added themselves to a private project the recipient is
+  // a member of. Issue-less: details carry project_id, project_title and
+  // joined_by (the owner's name).
+  | "project_owner_joined"
+  // Connected Apps (MUL-8516): an agent waits on the recipient to confirm an
+  // app call, or to connect their account.
+  | "app_action_requested"
   // Structured agent question card waiting for a member's answer (MUL-7067).
   | "agent_question"
   // Dismissed agent question converted to a personal follow-up reminder (MUL-11760).
-  | "question_follow_up";
+  | "question_follow_up"
+  | "app_action_reminder"
+  | "app_connect_requested"
+  | "app_action_result";
 
 /**
  * One workspace's unread inbox count in the cross-workspace summary
@@ -63,6 +84,8 @@ export interface InboxItem {
   type: InboxItemType;
   severity: InboxSeverity;
   issue_id: string | null;
+  /** The linked issue's identifier (e.g. MYS-123). Absent on older servers. */
+  issue_identifier?: string | null;
   title: string;
   body: string | null;
   issue_status: IssueStatus | null;
@@ -74,6 +97,12 @@ export interface InboxItem {
    * issue does not have.
    */
   issue_priority?: IssuePriority | null;
+  /**
+   * Current title of the linked issue. `title` is a snapshot taken when the
+   * notification was written and goes stale once the issue is renamed.
+   * Optional for older backends.
+   */
+  issue_title?: string | null;
   read: boolean;
   archived: boolean;
   created_at: string;
@@ -92,6 +121,16 @@ export interface InboxItem {
   snoozed_until?: string | null;
   /** When that snooze began. */
   snoozed_at?: string | null;
+  /**
+   * When the viewer put an agent to work on the issue after this row arrived,
+   * which settles what it asked of them. Absent on older servers.
+   */
+  settled_at?: string | null;
+  /**
+   * When a handoff the viewer followed live became its request's result: it is
+   * news since then, not since `created_at`. Absent on older servers.
+   */
+  result_at?: string | null;
 }
 
 /**
@@ -113,6 +152,22 @@ export interface SnoozedInboxIssue {
   snoozed_at: string;
   /** Notifications that arrived on the issue while it was snoozed. */
   updates: number;
+  /** True when the snooze is a standalone reminder with no real inbox notifications (MUL-11141). */
+  standalone?: boolean;
+}
+
+export interface SnoozeInboxIssueResponse {
+  issue_id: string;
+  item_id: string;
+  snoozed_until: string;
+  count: number;
+  created: boolean;
+}
+
+export interface UnsnoozeInboxIssueResponse {
+  issue_id: string;
+  count: number;
+  discarded: number;
 }
 
 /**

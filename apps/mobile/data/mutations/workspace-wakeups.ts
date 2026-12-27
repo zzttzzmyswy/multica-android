@@ -40,6 +40,7 @@ import type {
 } from "@multica/core/types";
 import { api } from "@/data/api";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
 import { workspaceWakeupInvalidationKeys } from "@/lib/workspace-wakeups";
 import {
   WRITE_FAILURE_CONFLICT_KEY,
@@ -132,6 +133,9 @@ export function useDisableWorkspaceWakeups() {
       void queryClient.invalidateQueries({
         queryKey: issueKeys.workspaceSystemWakeups(wsId),
       });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceWaitingSummariesKey(wsId),
+      });
     },
   });
 }
@@ -173,6 +177,9 @@ export function useUpdateWorkspaceSystemWakeup() {
       queryClient.setQueryData(issueKeys.workspaceSystemWakeups(wsId), rules);
       // Every issue that follows this default now shows a different rule.
       void queryClient.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceWaitingSummariesKey(wsId),
+      });
     },
   });
 }

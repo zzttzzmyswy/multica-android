@@ -27,6 +27,10 @@ import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-s
 import { useCommentCollapseStore } from "@/data/stores/comment-collapse-store";
 import { useTranslation } from "@/lib/i18n/react";
 
+// Expo Router workspace-level ErrorBoundary: offers Retry and Back to Inbox
+// while root providers remain mounted.
+export { WorkspaceErrorBoundary as ErrorBoundary } from "@/components/workspace-error-boundary";
+
 /**
  * Shared Stack.Screen options for every iOS formSheet-presented sheet route.
  *

@@ -15,17 +15,21 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
+  Pressable,
   useWindowDimensions,
   View,
 } from "react-native";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Clipboard from "expo-clipboard";
-import type { Attachment, Issue } from "@multica/core/types";
+import type { Attachment, InboxItem, Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { RefreshErrorBanner } from "@/components/ui/refresh-error-banner";
+import { ActionToast, type ActionToastState } from "@/components/ui/action-toast";
+import { InboxSnoozeSheet } from "@/components/inbox/inbox-snooze-sheet";
 import {
   findCachedIssueInQueries,
   isTerminalResourceError,
@@ -59,7 +63,21 @@ import {
   issueChildrenOptions,
 } from "@/data/queries/issues";
 import { useDeleteIssue, useUpdateIssueRelations, useUnmarkDuplicate } from "@/data/mutations/issues";
-import { useArchiveInbox, useUnarchiveInbox } from "@/data/mutations/inbox";
+import {
+  cachedIssueSnoozedUntil,
+  useArchiveInbox,
+  useSnoozeInboxIssue,
+  useUnarchiveInbox,
+  useUnsnoozeInboxIssue,
+} from "@/data/mutations/inbox";
+import {
+  findSnoozedInboxIssue,
+  inboxKeys,
+  snoozedInboxOptions,
+} from "@/data/queries/inbox";
+import { memberListOptions } from "@/data/queries/members";
+import { formatSnoozeTime } from "@/lib/snooze-time";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
 import { useAuthStore } from "@/data/auth-store";
@@ -591,6 +609,34 @@ export default function IssueDetail() {
   );
   const archive = useArchiveInbox();
   const unarchive = useUnarchiveInbox();
+  const snoozeIssueMutation = useSnoozeInboxIssue();
+  const unsnoozeIssueMutation = useUnsnoozeInboxIssue();
+  const palette = useThemePalette();
+  const [snoozeSheetOpen, setSnoozeSheetOpen] = useState(false);
+  const [toast, setToast] = useState<ActionToastState | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((next: Omit<ActionToastState, "key">) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ ...next, key: Date.now() });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
+
   // Inbox-originated detail (deep link from an inbox row): the header shows an
   // Archive (main view) / Unarchive (archived view) toggle that mirrors web's
   // inbox detail panel. Only rendered when the row actually carried an id.
@@ -599,6 +645,137 @@ export default function IssueDetail() {
     ? getInboxArchiveMode(inboxView === "archived" ? "archived" : "inbox")
     : null;
   const userId = useAuthStore((s) => s.user?.id ?? null);
+  const { data: workspaceMembers = [] } = useQuery(memberListOptions(wsId));
+  const isGuest = useMemo(
+    () => workspaceMembers.find((m) => m.user_id === userId)?.role === "guest",
+    [workspaceMembers, userId],
+  );
+  const { data: snoozedRows } = useQuery({
+    ...snoozedInboxOptions(wsId),
+    enabled: !!wsId && !isGuest,
+  });
+  const activeSnooze = useMemo(
+    () => findSnoozedInboxIssue(snoozedRows, issue?.id),
+    [snoozedRows, issue?.id],
+  );
+  const activeSnoozeLabel = useMemo(() => {
+    if (!activeSnooze) return null;
+    const until = new Date(activeSnooze.snoozed_until);
+    if (Number.isNaN(until.getTime())) return null;
+    return formatSnoozeTime(
+      until,
+      new Date(),
+      intlLocale,
+      t("inbox.snooze.tomorrow"),
+    );
+  }, [activeSnooze, intlLocale, t]);
+
+  const handleSnoozeIssue = useCallback(
+    (until: Date) => {
+      if (!issue) return;
+      const previous = cachedIssueSnoozedUntil(qc, wsId, issue.id);
+      const activeItem = qc
+        .getQueryData<InboxItem[]>(inboxKeys.list(wsId))
+        ?.find((item) => item.issue_id === issue.id && !item.archived);
+      const wasRead = activeItem?.read === true;
+      const readItemId = wasRead ? activeItem?.id : undefined;
+      void snoozeIssueMutation
+        .mutateAsync({
+          issueId: issue.id,
+          until,
+          issueIdentifier: issue.identifier,
+          issueTitle: issue.title,
+          issueStatus: issue.status,
+        })
+        .then(
+          (res) => {
+            const label = formatSnoozeTime(
+              until,
+              new Date(),
+              intlLocale,
+              t("inbox.snooze.tomorrow"),
+            );
+            showToast({
+              message: t("inbox.snooze.toastSnoozed", { time: label }),
+              actionLabel: t("inbox.snooze.undo"),
+              onAction: () => {
+                if (res.created) {
+                  void unsnoozeIssueMutation
+                    .mutateAsync({ issueId: issue.id, discard: true })
+                    .then(() =>
+                      showToast({ message: t("inbox.snooze.toastCancelled") }),
+                    )
+                    .catch(() => undefined);
+                } else if (previous && previous.getTime() > Date.now()) {
+                  void snoozeIssueMutation
+                    .mutateAsync({
+                      issueId: issue.id,
+                      until: previous,
+                      issueIdentifier: issue.identifier,
+                      issueTitle: issue.title,
+                      issueStatus: issue.status,
+                    })
+                    .catch(() => undefined);
+                } else {
+                  void unsnoozeIssueMutation
+                    .mutateAsync({
+                      issueId: issue.id,
+                      read: wasRead,
+                      readItemId,
+                    })
+                    .then(() =>
+                      showToast({ message: t("inbox.snooze.toastUnsnoozed") }),
+                    )
+                    .catch(() => undefined);
+                }
+              },
+            });
+          },
+          () => {
+            showToast({
+              message: t("inbox.snooze.failed"),
+              tone: "error",
+            });
+          },
+        );
+    },
+    [
+      issue,
+      qc,
+      wsId,
+      snoozeIssueMutation,
+      unsnoozeIssueMutation,
+      intlLocale,
+      t,
+      showToast,
+    ],
+  );
+
+  const handleUnsnoozeIssue = useCallback(
+    (discard = false) => {
+      if (!issue) return;
+      void unsnoozeIssueMutation
+        .mutateAsync(discard ? { issueId: issue.id, discard: true } : { issueId: issue.id })
+        .then(
+          (res) => {
+            if (res.count === 0 && res.discarded === 0) return;
+            showToast({
+              message:
+                discard && res.discarded > 0 && res.count === 0
+                  ? t("inbox.snooze.toastCancelled")
+                  : t("inbox.snooze.toastUnsnoozed"),
+            });
+          },
+          () => {
+            showToast({
+              message: t("inbox.snooze.unsnoozeFailed"),
+              tone: "error",
+            });
+          },
+        );
+    },
+    [issue, unsnoozeIssueMutation, t, showToast],
+  );
 
   const onToggleInboxArchive = useCallback(() => {
     if (!inboxItemId || !archiveMode) return;
@@ -686,6 +863,16 @@ export default function IssueDetail() {
     const actions: ActionEntry[] = [
       { kind: "cancel", label: t("issue.cancel") },
       { kind: isPinned ? "unpin" : "pin", label: isPinned ? t("issue.unpin") : t("issue.pin") },
+      ...(!isGuest
+        ? [
+            {
+              kind: "snooze",
+              label: activeSnoozeLabel
+                ? `${t("inbox.snooze.action")} · ${activeSnoozeLabel}`
+                : t("inbox.snooze.action"),
+            },
+          ]
+        : []),
       { kind: "edit", label: t("issue.editDetails") },
       // Issue-tree relations (MYS-493) — web's "Relations" submenu flattened
       // into the mobile ActionSheet (one entry per action). Create sub-issue
@@ -776,6 +963,8 @@ export default function IssueDetail() {
           createPin.mutate({ item_type: "issue", item_id: issue.id });
         } else if (kind === "unpin") {
           deletePin.mutate({ itemType: "issue", itemId: issue.id });
+        } else if (kind === "snooze") {
+          setTimeout(() => setSnoozeSheetOpen(true), 0);
         } else if (kind === "edit") {
           if (wsSlug) router.push(`/${wsSlug}/issue/${issue.id}/edit`);
         } else if (kind === "createChild") {
@@ -823,6 +1012,8 @@ export default function IssueDetail() {
     wsSlug,
     deleteIssue,
     isPinned,
+    isGuest,
+    activeSnoozeLabel,
     createPin,
     deletePin,
     updateRelations,
@@ -968,6 +1159,54 @@ export default function IssueDetail() {
               }}
             />
           ) : null}
+          {activeSnooze && activeSnoozeLabel ? (
+            <View className="mx-4 mt-2 mb-1 flex-row items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2">
+              <Pressable
+                onPress={() => setSnoozeSheetOpen(true)}
+                className="flex-row items-center gap-2 flex-1 min-w-0 active:opacity-70"
+                accessibilityRole="button"
+                accessibilityLabel={t("inbox.snooze.changeTime")}
+              >
+                <Ionicons
+                  name="alarm-outline"
+                  size={15}
+                  color={palette.primary}
+                />
+                <Text
+                  className="flex-1 text-caption font-medium text-foreground"
+                  numberOfLines={1}
+                >
+                  {t("inbox.snooze.snoozedUntilBanner", {
+                    time: activeSnoozeLabel,
+                  })}
+                </Text>
+              </Pressable>
+              <View className="flex-row items-center gap-1.5 shrink-0">
+                {activeSnooze.standalone ? (
+                  <Pressable
+                    onPress={() => handleUnsnoozeIssue(true)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    className="rounded-md border border-border bg-background px-2 py-1 active:opacity-70"
+                  >
+                    <Text className="text-caption font-medium text-destructive">
+                      {t("inbox.snooze.cancel")}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => handleUnsnoozeIssue(false)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  className="rounded-md border border-border bg-background px-2 py-1 active:opacity-70"
+                >
+                  <Text className="text-caption font-medium text-foreground">
+                    {t("inbox.snooze.unsnooze")}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
           <TimelineList
             issue={issue}
             entries={timeline.data}
@@ -1046,6 +1285,21 @@ export default function IssueDetail() {
         timelineState={timelineState}
         onRetry={timeline.refetch}
         onJump={onJumpToThread}
+      />
+      <InboxSnoozeSheet
+        visible={snoozeSheetOpen}
+        snoozed={Boolean(activeSnooze)}
+        onClose={() => setSnoozeSheetOpen(false)}
+        onSnooze={handleSnoozeIssue}
+        onUnsnooze={activeSnooze ? () => handleUnsnoozeIssue(false) : undefined}
+        onCancel={
+          activeSnooze?.standalone ? () => handleUnsnoozeIssue(true) : undefined
+        }
+      />
+      <ActionToast
+        toast={toast}
+        onDismiss={dismissToast}
+        bottomOffset={76}
       />
     </View>
   );

@@ -37,6 +37,7 @@ import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-q
 import type { IssueWakeupInput, SystemWakeup } from "@multica/core/types";
 import { api } from "@/data/api";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { wakeupWriteNeedsRefresh } from "@/lib/wakeup-controls";
 import {
@@ -87,6 +88,9 @@ export function invalidateIssueWakeups(
     queryClient.invalidateQueries({ queryKey: issueKeys.wakeups(wsId, issueId) }),
     queryClient.invalidateQueries({
       queryKey: issueKeys.systemWakeups(wsId, issueId),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: workspaceWaitingSummariesKey(wsId),
     }),
     queryClient.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) }),
   ]).then(() => undefined);
@@ -270,9 +274,12 @@ export function useUpdateIssueSystemWakeup(issueId: string) {
       if (!wsId) return;
       queryClient.setQueryData(issueKeys.systemWakeups(wsId, issueId), rules);
       // Turning the platform rule off withdraws runs that have not started, so
-      // the issue's task list can have changed underneath the rows.
+      // the issue's task list and workspace waiting summaries can have changed.
       void queryClient.invalidateQueries({
         queryKey: issueKeys.tasks(wsId, issueId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceWaitingSummariesKey(wsId),
       });
     },
     onError: (error) => {

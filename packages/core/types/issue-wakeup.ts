@@ -52,6 +52,7 @@ export interface IssueWakeup {
   timed_out_at?: string | null;
   /** True when an agent run created the rule on behalf of created_by_name. */
   created_by_agent?: boolean;
+  created_at?: string | null;
   created_by_name?: string | null;
   source_agent_id?: string | null;
   source_agent_name?: string | null;
@@ -78,7 +79,7 @@ export type WakeupCondition =
   | { type: "issue_field"; field: "property"; property_id: string; value: unknown }
   | { type: "children_done"; stage?: number | null }
   | { type: "pull_request"; event: "checks_finished" | "merged" | "conflicts" }
-  | { type: "other_issue"; issue_id: string; state: "done" | "ended" | "in_review"; identifier?: string };
+  | { type: "other_issue"; issue_id: string; state: "done" | "ended" | "in_review" | "blocked"; identifier?: string };
 
 /** One run a rule started, for its trigger history. */
 export interface WakeupRun {  id: string;
@@ -147,8 +148,27 @@ export type WakeupPreview = Pick<
   | "cron_expression"
   | "timezone"
   | "next_fire_at"
+  | "expires_at"
   | "condition"
 >;
+
+export type IssueWaitingSource = "self" | "child_done" | "blockers_done";
+
+export interface IssueWaitingSummaryRow extends WakeupPreview {
+  waiting_source: IssueWaitingSource;
+  created_by_agent?: boolean;
+  created_at?: string | null;
+  /**
+   * Latest known end time across ALL active continuations on this issue.
+   * `null` means at least one active wait is unbounded; `undefined` means
+   * omitted by an older server.
+   */
+  waiting_until?: string | null;
+  /** Optional hydrated issue metadata (absent on older servers). */
+  issue_title?: string | null;
+  issue_identifier?: string | null;
+  issue_status?: import("./issue").IssueStatus | null;
+}
 
 /**
  * A platform-defined wakeup on one issue. `child_done` wakes the parent's

@@ -41,6 +41,8 @@ import type {
   DashboardUsageDaily,
   InboxItem,
   SnoozedInboxIssue,
+  SnoozeInboxIssueResponse,
+  UnsnoozeInboxIssueResponse,
   Invitation,
   ShareLink,
   ShareLinkInfo,
@@ -130,6 +132,7 @@ import type {
   PluginCatalogResponse,
   PluginReleaseRequest,
   IssueWakeup,
+  IssueWaitingSummaryRow,
   SystemWakeup,
   WakeupRun,
   WakeupCondition,
@@ -1450,6 +1453,7 @@ export const TaskAttributionSchema: z.ZodType<TaskAttribution> = z.object({
   delegated_from_task_id: z.string().optional(),
   retry_of_task_id: z.string().optional(),
   rerun_of_task_id: z.string().optional(),
+  requested_at: z.string().optional().catch(undefined),
 }).loose();
 
 // Optional string-id list that degrades to "absent" when the server sends
@@ -1506,6 +1510,8 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   agent_id: z.string().default(""),
   runtime_id: z.string().default(""),
   issue_id: z.string().default(""),
+  issue_identifier: z.string().optional().catch(undefined),
+  issue_title: z.string().optional().catch(undefined),
   status: z
     .enum([
       "queued",
@@ -1955,6 +1961,7 @@ const InboxItemSchema: z.ZodType<InboxItem> = z.object({
     .enum(["action_required", "attention", "info"])
     .catch("info"),
   issue_id: z.string().nullable().default(null),
+  issue_identifier: z.string().nullish().catch(null).optional(),
   title: z.string().default(""),
   body: z.string().nullable().default(null),
   issue_status: z.string().nullable().default(null) as unknown as z.ZodType<
@@ -1973,6 +1980,7 @@ const InboxItemSchema: z.ZodType<InboxItem> = z.object({
     .nullable()
     .catch(null)
     .optional() as unknown as z.ZodType<InboxItem["issue_priority"]>,
+  issue_title: z.string().nullish().catch(null).optional(),
   read: z.boolean().default(false),
   archived: z.boolean().default(false),
   created_at: z.string().default(""),
@@ -1995,6 +2003,8 @@ const InboxItemSchema: z.ZodType<InboxItem> = z.object({
     .nullish()
     .catch(null)
     .optional() as unknown as z.ZodType<InboxItem["snoozed_at"]>,
+  settled_at: z.string().nullish().catch(null).optional(),
+  result_at: z.string().nullish().catch(null).optional(),
 }).loose();
 
 export const InboxListSchema = z.array(InboxItemSchema).default([]);
@@ -2030,6 +2040,7 @@ export const SnoozedInboxIssueSchema: z.ZodType<SnoozedInboxIssue> = z.object({
   snoozed_until: z.string(),
   snoozed_at: z.string(),
   updates: z.coerce.number().int().nonnegative().catch(0).default(0),
+  standalone: z.boolean().catch(false).default(false),
 }).loose();
 
 /**
@@ -2068,7 +2079,56 @@ export const SnoozeInboxResponseSchema = z.object({
 
 export const UnsnoozeInboxResponseSchema = z.object({
   issue_id: z.string(),
+  count: z.number().int().nonnegative().optional(),
+  discarded: z.number().int().nonnegative().optional(),
 }).loose();
+
+/**
+ * `POST /api/inbox/issues/{issueId}/snooze` (MUL-11141).
+ * Strict on `created`: validation failure falls back to `created: false` at
+ * the API layer so Undo never discards real inbox notifications by mistake.
+ */
+export const SnoozeInboxIssueSchema: z.ZodType<SnoozeInboxIssueResponse> = z
+  .object({
+    issue_id: z.string().min(1),
+    item_id: z.string().min(1),
+    snoozed_until: z.string().min(1),
+    count: z.number().int().nonnegative(),
+    created: z.boolean(),
+  })
+  .loose();
+
+/** `POST /api/inbox/issues/{issueId}/unsnooze` (MUL-11141). */
+export const UnsnoozeInboxIssueSchema: z.ZodType<UnsnoozeInboxIssueResponse> = z
+  .object({
+    issue_id: z.string().min(1),
+    count: z.number().int().nonnegative(),
+    discarded: z.number().int().nonnegative(),
+  })
+  .loose();
+
+/**
+ * `GET /api/issues/subscribed` — current member's subscribed issue IDs.
+ * Canonical server payload is `{ issue_ids: string[] }`; degrades non-string
+ * elements out and tolerates a bare array defensively.
+ */
+export const SubscribedIssueIdsSchema = z
+  .union([
+    z
+      .object({
+        issue_ids: z.array(z.unknown()),
+      })
+      .loose()
+      .transform((obj) =>
+        obj.issue_ids.filter((id): id is string => typeof id === "string" && id.length > 0),
+      ),
+    z
+      .array(z.unknown())
+      .transform((ids) =>
+        ids.filter((id): id is string => typeof id === "string" && id.length > 0),
+      ),
+  ]);
+export const EMPTY_SUBSCRIBED_ISSUE_IDS: string[] = [];
 
 /**
  * One page of `GET /api/inbox/archived/page`. Mirrors web's
@@ -4064,6 +4124,7 @@ const IssueWakeupObject = z.object({
   on_timeout: z.enum(["wake", "end"]).nullable().catch(null),
   timed_out_at: z.string().nullable().default(null),
   created_by_agent: z.boolean().optional(),
+  created_at: z.string().nullable().default(null).optional(),
   created_by_name: z.string().nullable().default(null),
   source_agent_id: z.string().nullable().default(null),
   source_agent_name: z.string().nullable().default(null),
@@ -4077,6 +4138,78 @@ export const IssueWakeupSchema: z.ZodType<IssueWakeup> = IssueWakeupObject;
 
 export const IssueWakeupListSchema = z.array(IssueWakeupSchema).default([]);
 export const EMPTY_ISSUE_WAKEUP_LIST: IssueWakeup[] = [];
+
+/**
+ * `GET /api/issue-waiting-summaries` — workspace-wide active one-shot
+ * continuation waits (`self` | `child_done` | `blockers_done`).
+ * Mirrors `packages/core/api/schemas.ts` `IssueWaitingSummaryRowSchema`.
+ */
+export const IssueWaitingSummaryRowSchema: z.ZodType<IssueWaitingSummaryRow> =
+  IssueWakeupObject.pick({
+    id: true,
+    issue_id: true,
+    agent_id: true,
+    agent_name: true,
+    kind: true,
+    mode: true,
+    event_types: true,
+    filter_task_id: true,
+    filter_agent_name: true,
+    interval_seconds: true,
+    filter_actor_type: true,
+    filter_actor_id: true,
+    filter_actor_name: true,
+    cron_expression: true,
+    timezone: true,
+    next_fire_at: true,
+    expires_at: true,
+    condition: true,
+    created_by_agent: true,
+    created_at: true,
+  })
+    .extend({
+      // System rules (`child_done`, `blockers_done`) omit or null `agent_id`.
+      agent_id: z
+        .string()
+        .nullish()
+        .catch(null)
+        .transform((v) => v ?? ""),
+      agent_name: z
+        .string()
+        .nullish()
+        .catch(null)
+        .transform((v) => v ?? ""),
+      waiting_source: z
+        .enum(["self", "child_done", "blockers_done"])
+        .catch("self"),
+      waiting_until: z.string().nullable().optional().catch(undefined),
+      issue_title: z.string().nullable().optional().catch(null),
+      issue_identifier: z.string().nullable().optional().catch(null),
+      issue_status: z
+        .string()
+        .nullable()
+        .optional()
+        .catch(null) as unknown as z.ZodType<
+        IssueWaitingSummaryRow["issue_status"]
+      >,
+    })
+    .loose();
+
+/**
+ * Per-element tolerant list parser for `GET /api/issue-waiting-summaries`:
+ * a single broken row is dropped instead of blanking the whole Waiting tab,
+ * while a non-array body fails so callers can surface a retryable load error.
+ */
+export const IssueWaitingSummaryListSchema = z
+  .array(z.unknown())
+  .transform((raw) => {
+    const rows: IssueWaitingSummaryRow[] = [];
+    for (const entry of raw) {
+      const parsed = IssueWaitingSummaryRowSchema.safeParse(entry);
+      if (parsed.success) rows.push(parsed.data);
+    }
+    return rows;
+  });
 
 /** GET /api/issues/:id/system-wakeups — the platform's own rules. */
 export const SystemWakeupSchema: z.ZodType<SystemWakeup> = z.object({

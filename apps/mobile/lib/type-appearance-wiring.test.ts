@@ -277,9 +277,14 @@ describe("inputs scale with the setting too", () => {
     for (const file of roots.flatMap((r) => walk(r))) {
       if (!file.endsWith(".tsx") || file.endsWith(".test.tsx")) continue;
       const rel = path.relative(APP_ROOT, file).split(path.sep).join("/");
-      // The crash/error boundary renders before any provider exists and must
-      // not depend on a store read; its styles are a fixed emergency palette.
-      if (rel === "components/fatal-error-boundary.tsx") continue;
+      // The crash/error boundaries render before any provider exists and must
+      // not depend on a store read; their styles are a fixed emergency palette.
+      if (
+        rel === "components/fatal-error-boundary.tsx" ||
+        rel === "components/root-error-boundary.tsx"
+      ) {
+        continue;
+      }
       // The OTP slot glyph is sized to a fixed grid cell, not to prose; see
       // the note at that call site.
       if (rel === "components/ui/otp-input.tsx") continue;

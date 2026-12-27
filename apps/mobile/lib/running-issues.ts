@@ -19,4 +19,7 @@ export { deriveRunningIssueIds } from "@multica/core/issues/surface/issue-activi
  * queued included, so sharing the running-only projection above would make a
  * just-dispatched issue read as idle on the phone.
  */
-export { deriveIssueSurfaceActivity } from "@multica/core/issues/surface/issue-activity";
+export {
+  deriveIssueSurfaceActivity,
+  type IssueActivityState,
+} from "@multica/core/issues/surface/issue-activity";

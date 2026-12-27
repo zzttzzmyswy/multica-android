@@ -15,18 +15,9 @@ import { ActionSheet } from "@/lib/action-sheet";
 import {
   inboxSnoozeOptions,
   type InboxSnoozeOption,
-  type InboxSnoozePreset,
 } from "@multica/core/inbox/snooze";
+import { SNOOZE_PRESET_LABEL_KEYS } from "@/lib/snooze-choices";
 import { formatSnoozeTime } from "@/lib/snooze-time";
-
-/** The preset keys the sheet needs, in the order the core hands them back. */
-const PRESET_LABEL_KEYS: Record<InboxSnoozePreset, string> = {
-  hours_1: "inbox.snooze.hours1",
-  hours_3: "inbox.snooze.hours3",
-  days_1: "inbox.snooze.days1",
-  days_3: "inbox.snooze.days3",
-  weeks_1: "inbox.snooze.weeks1",
-};
 
 export interface SnoozeMenuHandlers {
   onSnooze: (until: Date) => void;
@@ -106,6 +97,6 @@ function presetLabel(
   locale: string,
   t: (id: string, params?: Record<string, string | number>) => string,
 ): string {
-  const base = t(PRESET_LABEL_KEYS[option.preset]);
+  const base = t(SNOOZE_PRESET_LABEL_KEYS[option.preset]);
   return `${base} · ${formatSnoozeTime(option.until, now, locale, t("inbox.snooze.tomorrow"))}`;
 }

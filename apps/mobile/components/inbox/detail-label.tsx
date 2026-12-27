@@ -177,6 +177,7 @@ function InboxDetailLabelView({
           ? t("inbox.setDueDate", { date: shortDate(details.to, intlLocale) })
           : t("inbox.removedDueDate");
       case "new_comment":
+      case "doc_comment":
         return singleLine(item.body) || typeLabel(t, item.type);
       case "reaction_added":
         return details.emoji
@@ -197,8 +198,22 @@ function InboxDetailLabelView({
         const detail = singleLine(details.error) || singleLine(item.body);
         return detail || typeLabel(t, item.type);
       }
+      case "children_done":
+        return details.stage
+          ? t("inbox.childrenDoneStage", { stage: details.stage })
+          : typeLabel(t, item.type);
       case "agent_question":
       case "question_follow_up":
+      case "issue_snoozed":
+      case "issue_created":
+      case "doc_mentioned":
+      case "blockers_done":
+      case "project_owner_joined":
+      case "app_action_requested":
+      case "app_action_reminder":
+      case "app_connect_requested":
+      case "app_action_result":
+      case "app_tool_calls_quota_exceeded":
         return typeLabel(t, item.type);
       default:
         return typeLabel(t, item.type) || item.type;

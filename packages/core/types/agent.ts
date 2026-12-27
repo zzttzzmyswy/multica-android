@@ -275,6 +275,8 @@ export interface TaskAttribution {
   delegated_from_task_id?: string;
   retry_of_task_id?: string;
   rerun_of_task_id?: string;
+  /** When the human originator asked for the chain this run belongs to. */
+  requested_at?: string;
 }
 
 export interface TaskCancellationActor {
@@ -292,6 +294,9 @@ export interface AgentTask {
   // autopilot-spawned. Check chat_session_id / autopilot_run_id to tell
   // which source produced it.
   issue_id: string;
+  /** Optional hydrated issue metadata supplied by workspace snapshot / subtree reads. */
+  issue_identifier?: string;
+  issue_title?: string;
   // `waiting_local_directory` is the daemon-emitted hold state for the
   // local_directory flow: a task that has been dispatched but is parked
   // because another task currently owns the same on-disk path lock.

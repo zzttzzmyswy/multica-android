@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Pressable,
   RefreshControl,
+  ScrollView,
   View,
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
@@ -18,12 +19,31 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Header } from "@/components/ui/header";
 import { IconButton } from "@/components/ui/icon-button";
 import { HeaderActions } from "@/components/ui/app-header-actions";
+import { ActionToast, type ActionToastState } from "@/components/ui/action-toast";
 import { SwipeableInboxRow } from "@/components/inbox/swipeable-inbox-row";
-import { showSnoozeMenu } from "@/components/inbox/inbox-snooze-menu";
-import { InboxSnoozeTimeSheet } from "@/components/inbox/inbox-snooze-time-sheet";
+import { InboxSnoozeSheet } from "@/components/inbox/inbox-snooze-sheet";
 import { InboxSnoozedList } from "@/components/inbox/inbox-snoozed-list";
+import { InboxWaitingList } from "@/components/inbox/inbox-waiting-list";
+import { V1WorkingSettingsSheet } from "@/components/inbox/v1-working-settings-sheet";
+import {
+  V1NeedsMeCaughtUpCard,
+  V1SectionHeader,
+  V1WorkingRow,
+  V1WorkingSubgroupHeader,
+} from "@/components/inbox/v1-inbox-rows";
 import { isInboxRowListed } from "@multica/core/inbox/snooze";
 import { useInboxSnoozeWake } from "@/lib/use-inbox-snooze-wake";
+import { useV1WaitingIssues } from "@/lib/use-v1-waiting-issues";
+import {
+  buildV1InboxListRows,
+  buildV1InboxPlacement,
+  buildV1WaitingEntries,
+  buildV1WorkingEntries,
+  countV1InboxUnread,
+  isV1InboxEnabled,
+  partitionV1InboxItems,
+  type V1InboxListRow,
+} from "@/lib/v1-inbox-sections";
 import { InboxArchiveFilterSheet } from "@/components/inbox/inbox-archive-filter-sheet";
 import { InboxArchiveListFooter } from "@/components/inbox/inbox-archive-list-footer";
 import {
@@ -34,12 +54,18 @@ import {
   inboxListOptions,
   snoozedInboxOptions,
 } from "@/data/queries/inbox";
+import { subscribedIssueIdsOptions } from "@/data/queries/subscribed-issues";
+import { memberListOptions } from "@/data/queries/members";
+import { workspaceListOptions } from "@/data/queries/workspaces";
+import { useAuthStore } from "@/data/auth-store";
+import { useInboxV1Prefs } from "@/data/stores/inbox-v1-prefs-store";
 import { getDisplayBaseUrl } from "@/data/server-config";
 import {
   readInboxSnapshotSync,
   scheduleWriteInboxSnapshot,
 } from "@/data/disk-cache";
 import {
+  cachedInboxSnoozedUntil,
   useArchiveAllInbox,
   useArchiveAllReadInbox,
   useArchiveCompletedInbox,
@@ -51,10 +77,14 @@ import {
   useUnsnoozeInbox,
   useUnarchiveInbox,
 } from "@/data/mutations/inbox";
-import { useIssueActivityIssueIds as useActivityIssueIds } from "@/data/queries/agent-task-snapshot";
+import {
+  useIssueActivityIssueIds as useActivityIssueIds,
+  useIssueActivityMap,
+} from "@/data/queries/agent-task-snapshot";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { ActionSheet } from "@/lib/action-sheet";
-import { useTranslation } from "@/lib/i18n/react";
+import { useIntlLocale, useTranslation } from "@/lib/i18n/react";
+import { formatSnoozeTime } from "@/lib/snooze-time";
 import {
   deduplicateArchivedInboxItems,
   deduplicateInboxItems,
@@ -90,6 +120,18 @@ function extractInboxItemKey(item: InboxItem): string {
   return item.id;
 }
 
+function extractV1RowKey(row: V1InboxListRow): string {
+  return row.key;
+}
+
+function getV1RowType(row: V1InboxListRow): string {
+  return row.kind === "working_entry"
+    ? row.compact
+      ? "working_compact"
+      : "working_standard"
+    : row.kind;
+}
+
 const INBOX_CONTENT_STYLE = { paddingBottom: 24 } as const;
 
 // Both inbox lists (main + archived) share one row-separator shape: a hairline
@@ -105,9 +147,25 @@ export default function Inbox() {
   const palette = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const userId = useAuthStore((s) => s.user?.id ?? null);
   const qc = useQueryClient();
-  const { t, locale } = useTranslation();
+  const { t } = useTranslation();
+  const intlLocale = useIntlLocale();
   const isFocused = useIsFocused();
+
+  const { data: workspaces = [] } = useQuery(workspaceListOptions());
+  const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const currentWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === wsId),
+    [workspaces, wsId],
+  );
+  const isGuest = useMemo(
+    () => members.find((m) => m.user_id === userId)?.role === "guest",
+    [members, userId],
+  );
+  const v1Enabled = isV1InboxEnabled(currentWorkspace, isGuest);
+  const v1Prefs = useInboxV1Prefs(wsId);
+  const activityByIssueId = useIssueActivityMap();
 
   // Synchronous SWR disk hydration: cold-opening Inbox renders the last
   // persisted list immediately while revalidating in the background, and a
@@ -269,14 +327,168 @@ export default function Inbox() {
   //
   // `snoozed` is web's third tab (`inbox-view.ts`'s `InboxTab`). Mobile had
   // only two, so a notification's only exits were "read" and "archive".
-  const [view, setView] = useState<"inbox" | "snoozed" | "archived">("inbox");
+  const [view, setView] = useState<"inbox" | "waiting" | "snoozed" | "archived">("inbox");
   const [filtersOpen, setFiltersOpen] = useState(false);
-  // The notification a custom-time snooze belongs to (MUL-9333). Just the id:
-  // the Snoozed view has no read-state to restore (an entry there is by
-  // definition out of the list), and the main view's undo path does not go
-  // through this sheet.
-  const [snoozeTarget, setSnoozeTarget] = useState<string | null>(null);
-  const [snoozeTimeOpen, setSnoozeTimeOpen] = useState(false);
+  const [workingSettingsOpen, setWorkingSettingsOpen] = useState(false);
+  const [snoozeSheetTarget, setSnoozeSheetTarget] = useState<{
+    itemId: string;
+    read?: boolean;
+    snoozed: boolean;
+    standalone?: boolean;
+  } | null>(null);
+  const [toast, setToast] = useState<ActionToastState | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback(
+    (next: Omit<ActionToastState, "key">) => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setToast({ ...next, key: Date.now() });
+      toastTimerRef.current = setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 4500);
+    },
+    [],
+  );
+  const dismissToast = useCallback(
+    () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      setToast(null);
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
+
+  // If workspace switches to one without Multica 1.0, never strand on Waiting tab.
+  useEffect(
+    () => {
+      if (!v1Enabled && view === "waiting") setView("inbox");
+    },
+    [v1Enabled, view],
+  );
+
+  // Multica 1.0 Waiting summaries & subscribed issue IDs — strictly gated on
+  // `v1Enabled && isFocused` so older workspaces pay zero extra network cost.
+  const waiting = useV1WaitingIssues(wsId, v1Enabled && isFocused);
+  const { data: subscribedIssueIdList } = useQuery({
+    ...subscribedIssueIdsOptions(wsId),
+    enabled: !!wsId && v1Enabled && isFocused,
+  });
+  const subscribedIssueIds = useMemo<ReadonlySet<string>>(
+    () => new Set(subscribedIssueIdList ?? []),
+    [subscribedIssueIdList],
+  );
+  const snoozedIssueIds = useMemo<ReadonlySet<string>>(
+    () => new Set((snoozedRows ?? []).map((row) => row.issue_id)),
+    [snoozedRows],
+  );
+  const listedMainItems = useMemo(
+    () => data.filter((item) => isInboxRowListed(item)),
+    [data],
+  );
+  const v1Placement = useMemo(
+    () =>
+      v1Enabled
+        ? buildV1InboxPlacement({
+            items: rawMainItems,
+            activityByIssueId,
+            waitingIssueIds: waiting.waitingIssueIds,
+          })
+        : null,
+    [v1Enabled, rawMainItems, activityByIssueId, waiting.waitingIssueIds],
+  );
+  const v1Partition = useMemo(
+    () =>
+      v1Enabled && v1Placement
+        ? partitionV1InboxItems(visibleData, v1Placement)
+        : null,
+    [v1Enabled, v1Placement, visibleData],
+  );
+  const v1WorkingEntries = useMemo(() => {
+    if (!v1Enabled || !v1Partition) return [];
+    const excludedIssueIds = new Set<string>();
+    for (const item of v1Partition.needsMe) {
+      if (item.issue_id) excludedIssueIds.add(item.issue_id);
+    }
+    for (const item of v1Partition.updates) {
+      if (item.issue_id) excludedIssueIds.add(item.issue_id);
+    }
+    return buildV1WorkingEntries({
+      workingInboxItems: v1Partition.working,
+      activityByIssueId,
+      subscribedIssueIds,
+      snoozedIssueIds,
+      excludedIssueIds,
+      includeSubscribedActive: mainActiveFilterCount === 0,
+      scope: isGuest ? "mine" : v1Prefs.workingScope,
+    });
+  }, [
+    v1Enabled,
+    v1Partition,
+    activityByIssueId,
+    subscribedIssueIds,
+    snoozedIssueIds,
+    mainActiveFilterCount,
+    isGuest,
+    v1Prefs.workingScope,
+  ],
+  );
+  const v1WaitingEntries = useMemo(() => {
+    if (!v1Enabled || !v1Placement) return [];
+    return buildV1WaitingEntries({
+      waitingByIssueId: waiting.waitingByIssueId,
+      inboxItems: listedMainItems,
+      placement: v1Placement,
+      subscribedIssueIds,
+      snoozedIssueIds,
+    });
+  }, [
+    v1Enabled,
+    v1Placement,
+    waiting.waitingByIssueId,
+    listedMainItems,
+    subscribedIssueIds,
+    snoozedIssueIds,
+  ],
+  );
+  const v1Unread = useMemo(
+    () =>
+      v1Enabled && v1Placement
+        ? countV1InboxUnread(listedMainItems, v1Placement)
+        : { needsMe: 0, updates: 0 },
+    [v1Enabled, v1Placement, listedMainItems],
+  );
+  const v1Rows = useMemo(
+    () =>
+      v1Enabled && v1Partition
+        ? buildV1InboxListRows({
+            needsMeItems: v1Partition.needsMe,
+            updateItems: v1Partition.updates,
+            workingEntries: v1WorkingEntries,
+            workingCollapsed: v1Prefs.workingCollapsed,
+            workingOthersCollapsed: v1Prefs.workingOthersCollapsed,
+            workingCompact: v1Prefs.workingCompact,
+            workingScope: isGuest ? "mine" : v1Prefs.workingScope,
+          })
+        : [],
+    [
+      v1Enabled,
+      v1Partition,
+      v1WorkingEntries,
+      v1Prefs.workingCollapsed,
+      v1Prefs.workingOthersCollapsed,
+      v1Prefs.workingCompact,
+      v1Prefs.workingScope,
+      isGuest,
+    ],
+  );
 
   // Gated on the view, matching web (`enabled: isArchivedView`): these are the
   // archive's rows, and fetching a page of them while the user reads the main
@@ -490,6 +702,25 @@ export default function Inbox() {
           inboxItemId: item.id,
         },
       });
+    } else if (item.details?.doc_id) {
+      router.push({
+        pathname: "/[workspace]/docs/[id]",
+        params: {
+          workspace: wsSlug,
+          id: item.details.doc_id,
+        },
+      });
+    } else if (
+      item.type === "project_owner_joined" &&
+      item.details?.project_id
+    ) {
+      router.push({
+        pathname: "/[workspace]/project/[id]",
+        params: {
+          workspace: wsSlug,
+          id: item.details.project_id,
+        },
+      });
     } else {
       // Plain notification (failed / unconfirmed quick-create, email …) with
       // no issue behind it — its own detail screen with the archive toggle
@@ -499,7 +730,7 @@ export default function Inbox() {
         params: {
           workspace: wsSlug,
           id: item.id,
-          view,
+          view: view === "archived" ? "archived" : "inbox",
         },
       });
     }
@@ -547,59 +778,120 @@ export default function Inbox() {
           if (item.read) markUnread.mutate(item.id);
           else markRead.mutate(item.id);
         } else if (i === 2) {
-          // The remembered `read` is captured HERE, before the snooze runs:
-          // undoing it later restores the state the row had when it went
-          // quiet, and reading it afterwards would see the snoozed copy.
-          showSnoozeMenu({
-            snoozed: false,
-            t,
-            locale,
-            handlers: {
-              onSnooze: (until) => {
-                snooze.mutate({ id: item.id, until });
-              },
-              onUnsnooze: () => undefined,
-              onPickTime: () => {
-                setSnoozeTarget(item.id);
-                setSnoozeTimeOpen(true);
-              },
-            },
-          });
+          // Open two-stage natural-language + 7-preset snooze sheet.
+          setTimeout(() => {
+            setSnoozeSheetTarget({
+              itemId: item.id,
+              read: item.read === true,
+              snoozed: false,
+            });
+          }, 0);
         } else if (i === 3) {
           archive.mutate(item.id);
         }
       },
     );
-  }, [view, t, unarchive, markUnread, markRead, locale, snooze, archive]);
+  }, [view, t, unarchive, markUnread, markRead, archive]);
 
-  // A row in the Snoozed view: tapping opens the issue, long-pressing offers
-  // the two ways back (MUL-9333). Both act on `item_id` — the issue's newest
-  // notification — because that is the id both endpoints take; `issue_id` is
-  // only the cache and list key.
-  const onPressSnoozedRow = (row: SnoozedInboxIssue) => {
-    router.push({
-      pathname: "/[workspace]/issue/[id]",
-      params: { workspace: wsSlug, id: row.issue_id },
-    });
-  };
-
-  const onLongPressSnoozedRow = (row: SnoozedInboxIssue) => {
-    showSnoozeMenu({
-      snoozed: true,
-      t,
-      locale,
-      handlers: {
-        onSnooze: () => undefined,
-        onUnsnooze: () => unsnooze.mutate({ id: row.item_id }),
-        onPickTime: () => {
-          // Moving the time is a snooze to a new one; the issue stays out of
-          // the list either way, so no read state is involved.
-          setSnoozeTarget(row.item_id);
-          setSnoozeTimeOpen(true);
+  const handleCommitSnoozeSheet = useCallback(
+    (until: Date) => {
+      if (!snoozeSheetTarget) return;
+      const { itemId, read: wasRead } = snoozeSheetTarget;
+      const previous = cachedInboxSnoozedUntil(qc, wsId, itemId);
+      void snooze.mutateAsync({ id: itemId, until }).then(
+        () => {
+          const label = formatSnoozeTime(
+            until,
+            new Date(),
+            intlLocale,
+            t("inbox.snooze.tomorrow"),
+          );
+          showToast({
+            message: t("inbox.snooze.toastSnoozed", { time: label }),
+            actionLabel: t("inbox.snooze.undo"),
+            onAction: () => {
+              if (previous && previous.getTime() > Date.now()) {
+                void snooze
+                  .mutateAsync({ id: itemId, until: previous })
+                  .catch(() => undefined);
+              } else {
+                void unsnooze
+                  .mutateAsync({ id: itemId, read: wasRead })
+                  .then(() =>
+                    showToast({ message: t("inbox.snooze.toastUnsnoozed") }),
+                  )
+                  .catch(() => undefined);
+              }
+            },
+          });
         },
-      },
+        () => {
+          showToast({ message: t("inbox.snooze.failed"), tone: "error" });
+        },
+      );
+    },
+    [snoozeSheetTarget, qc, wsId, snooze, unsnooze, intlLocale, t, showToast],
+  );
+
+  const handleUnsnoozeFromSheet = useCallback(
+    (discard = false) => {
+      if (!snoozeSheetTarget) return;
+      const { itemId } = snoozeSheetTarget;
+      void unsnooze
+        .mutateAsync(discard ? { id: itemId, discard: true } : { id: itemId })
+        .then(
+          (res) => {
+            const hasCounts =
+              res != null &&
+              (res.count !== undefined || res.discarded !== undefined);
+            if (hasCounts && (res.count ?? 0) === 0 && (res.discarded ?? 0) === 0) {
+              return;
+            }
+            showToast({
+              message:
+                discard && (res?.discarded ?? 0) > 0 && (res?.count ?? 0) === 0
+                  ? t("inbox.snooze.toastCancelled")
+                  : t("inbox.snooze.toastUnsnoozed"),
+            });
+          },
+          () => {
+            showToast({
+              message: t("inbox.snooze.unsnoozeFailed"),
+              tone: "error",
+            });
+          },
+        );
+    },
+    [snoozeSheetTarget, unsnooze, t, showToast],
+  );
+
+  const onPressIssueId = useCallback(
+    (issueId: string) => {
+      if (!wsSlug) return;
+      router.push({
+        pathname: "/[workspace]/issue/[id]",
+        params: { workspace: wsSlug, id: issueId },
+      });
+    },
+    [wsSlug],
+  );
+
+  // A row in the Snoozed view: tapping opens the issue, long-pressing or
+  // tapping the actions button opens the two-stage snooze sheet.
+  const onPressSnoozedRow = useCallback(
+    (row: SnoozedInboxIssue) => {
+      onPressIssueId(row.issue_id);
+    },
+    [onPressIssueId],
+  );
+
+  const onLongPressSnoozedRow = useCallback((row: SnoozedInboxIssue) => {
+    setSnoozeSheetTarget({
+      itemId: row.item_id,
+      snoozed: true,
+      standalone: row.standalone === true,
     });
-  };
+  }, []);
 
   // Trailing batch menu — mirrors web's dropdown
   // (packages/views/inbox/components/inbox-page.tsx). "Mark all read" is
@@ -713,6 +1005,75 @@ export default function Inbox() {
     ),
     [onPressItem, onArchiveItem, onLongPressItem],
   );
+  const toggleWorkingCollapsed = useCallback(() => {
+    v1Prefs.setWorkingCollapsed(!v1Prefs.workingCollapsed);
+  }, [v1Prefs]);
+  const toggleWorkingOthersCollapsed = useCallback(() => {
+    v1Prefs.setWorkingOthersCollapsed(!v1Prefs.workingOthersCollapsed);
+  }, [v1Prefs]);
+  const openWorkingSettings = useCallback(() => {
+    setWorkingSettingsOpen(true);
+  }, []);
+  const renderV1Row = useCallback(
+    ({ item: row }: { item: V1InboxListRow }) => {
+      switch (row.kind) {
+        case "section_header":
+          return (
+            <V1SectionHeader
+              section={row.section}
+              count={row.count}
+              collapsed={row.collapsed}
+              scope={row.scope}
+              onToggleCollapse={
+                row.section === "working" ? toggleWorkingCollapsed : undefined
+              }
+              onOpenSettings={
+                row.section === "working" ? openWorkingSettings : undefined
+              }
+            />
+          );
+        case "needs_me_caught_up":
+          return <V1NeedsMeCaughtUpCard />;
+        case "inbox_item":
+          return (
+            <SwipeableInboxRow
+              item={row.item}
+              action="archive"
+              onPressItem={onPressItem}
+              onActionItem={onArchiveItem}
+              onLongPressItem={onLongPressItem}
+            />
+          );
+        case "working_subgroup_header":
+          return (
+            <V1WorkingSubgroupHeader
+              count={row.count}
+              collapsed={row.collapsed}
+              onToggle={toggleWorkingOthersCollapsed}
+            />
+          );
+        case "working_entry":
+          return (
+            <V1WorkingRow
+              entry={row.entry}
+              compact={row.compact}
+              onPressIssue={onPressIssueId}
+              onPressInboxItem={onPressItem}
+              onLongPressInboxItem={onLongPressItem}
+            />
+          );
+      }
+    },
+    [
+      toggleWorkingCollapsed,
+      toggleWorkingOthersCollapsed,
+      openWorkingSettings,
+      onPressItem,
+      onArchiveItem,
+      onLongPressItem,
+      onPressIssueId,
+    ],
+  );
   const archivedRefreshControl = useMemo(
     () => (
       <RefreshControl
@@ -726,6 +1087,44 @@ export default function Inbox() {
     () => <RefreshControl refreshing={isRefetching} onRefresh={refetch} />,
     [isRefetching, refetch],
   );
+
+  // Multica 1.0 Waiting sub-view.
+  if (view === "waiting") {
+    return (
+      <View className="flex-1 bg-background">
+        <Header title={t("inbox.title")} right={<HeaderActions />} />
+        <View className="flex-row items-center gap-2 px-4 pt-4 pb-3">
+          <Pressable
+            onPress={() => setView("inbox")}
+            hitSlop={12}
+            className="p-0.5"
+            accessibilityLabel={t("common.back")}
+          >
+            <Ionicons
+              name="chevron-back"
+              size={22}
+              color={palette.foreground}
+            />
+          </Pressable>
+          <Text className="flex-1 text-title-sm font-semibold text-foreground">
+            {t("inbox.waiting.title")}
+          </Text>
+          <Text className="text-body text-muted-foreground tabular-nums">
+            {v1WaitingEntries.length}
+          </Text>
+        </View>
+        <InboxWaitingList
+          entries={v1WaitingEntries}
+          isLoading={waiting.isLoading}
+          isRefetching={waiting.isRefetching}
+          error={waiting.error}
+          failed={waiting.failed}
+          onRetry={waiting.retry}
+          onPressIssue={onPressIssueId}
+        />
+      </View>
+    );
+  }
 
   // Snoozed sub-view: back row, then the entries soonest-back first. Same
   // shape as the archived sub-view.
@@ -743,7 +1142,7 @@ export default function Inbox() {
             <Ionicons
               name="chevron-back"
               size={22}
-              className="text-foreground"
+              color={palette.foreground}
             />
           </Pressable>
           <Text className="flex-1 text-title-sm font-semibold text-foreground">
@@ -758,14 +1157,23 @@ export default function Inbox() {
           onPressRow={onPressSnoozedRow}
           onLongPressRow={onLongPressSnoozedRow}
         />
-        <InboxSnoozeTimeSheet
-          visible={snoozeTimeOpen}
-          onClose={() => setSnoozeTimeOpen(false)}
-          onPick={(until) => {
-            if (snoozeTarget) snooze.mutate({ id: snoozeTarget, until });
-            setSnoozeTimeOpen(false);
-          }}
+        <InboxSnoozeSheet
+          visible={snoozeSheetTarget !== null}
+          snoozed={snoozeSheetTarget?.snoozed ?? true}
+          onClose={() => setSnoozeSheetTarget(null)}
+          onSnooze={handleCommitSnoozeSheet}
+          onUnsnooze={
+            snoozeSheetTarget?.snoozed
+              ? () => handleUnsnoozeFromSheet(false)
+              : undefined
+          }
+          onCancel={
+            snoozeSheetTarget?.standalone
+              ? () => handleUnsnoozeFromSheet(true)
+              : undefined
+          }
         />
+        <ActionToast toast={toast} onDismiss={dismissToast} />
       </View>
     );
   }
@@ -932,7 +1340,13 @@ export default function Inbox() {
   // Snoozed view the same way. A tab row under the header is always one tap
   // away and shows both counts.
   const snoozedCount = snoozedRows?.length ?? 0;
-  const tab = (id: "inbox" | "snoozed" | "archived", label: string, count?: number) => {
+  const waitingCount = v1WaitingEntries.length;
+  const tab = (
+    id: "inbox" | "waiting" | "snoozed" | "archived",
+    label: string,
+    count?: number,
+    accentCount?: boolean,
+  ) => {
     const active = view === id;
     return (
       <Pressable
@@ -958,7 +1372,11 @@ export default function Inbox() {
           <Text
             className={cn(
               "text-caption tabular-nums",
-              active ? "text-foreground" : "text-muted-foreground",
+              accentCount
+                ? "font-semibold text-primary"
+                : active
+                  ? "text-foreground"
+                  : "text-muted-foreground",
             )}
           >
             {count}
@@ -968,18 +1386,29 @@ export default function Inbox() {
     );
   };
   const inboxTabs = (
-    <View
-      className="flex-row items-center gap-1 px-3 pb-2"
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerClassName="flex-row items-center gap-1 px-3 pb-2"
+      className="grow-0"
       accessibilityRole="tablist"
     >
-      {tab("inbox", t("inbox.title"))}
+      {tab(
+        "inbox",
+        t("inbox.title"),
+        v1Enabled ? v1Unread.needsMe : undefined,
+        v1Enabled,
+      )}
+      {v1Enabled
+        ? tab("waiting", t("inbox.waiting.title"), waitingCount)
+        : null}
       {tab("snoozed", t("inbox.snooze.viewTitle"), snoozedCount)}
       {tab(
         "archived",
         t("inbox.archivedTitle"),
         countUnavailable ? undefined : archivedTotal,
       )}
-    </View>
+    </ScrollView>
   );
 
   return (
@@ -1073,7 +1502,7 @@ export default function Inbox() {
             <Text>{t("workspace.retry")}</Text>
           </Button>
         </View>
-      ) : mainEmptyReason !== "none" ? (
+      ) : mainEmptyReason !== "none" && (!v1Enabled || v1Rows.length === 0) ? (
         <View className="flex-1">
           {mainEmptyReason === "filtered" ? (
             // Deliberately NOT the empty-inbox copy: the inbox is not empty,
@@ -1102,6 +1531,30 @@ export default function Inbox() {
               filed something away goes looking. */}
           {archivedEntry}
         </View>
+      ) : v1Enabled ? (
+        v1Rows.length === 0 ? (
+          <View className="flex-1">
+            <EmptyState
+              icon="mail-open-outline"
+              title={t("inbox.zero")}
+              description={t("inbox.emptySubtitle")}
+              className="flex-1"
+            />
+            {archivedEntry}
+          </View>
+        ) : (
+          <FlashList
+            data={v1Rows}
+            keyExtractor={extractV1RowKey}
+            getItemType={getV1RowType}
+            drawDistance={450}
+            maxItemsInRecyclePool={16}
+            contentContainerStyle={INBOX_CONTENT_STYLE}
+            ListFooterComponent={archivedEntry}
+            renderItem={renderV1Row}
+            refreshControl={mainRefreshControl}
+          />
+        )
       ) : (
         <FlashList
           data={visibleData}
@@ -1115,14 +1568,32 @@ export default function Inbox() {
           refreshControl={mainRefreshControl}
         />
       )}
-      <InboxSnoozeTimeSheet
-        visible={snoozeTimeOpen}
-        onClose={() => setSnoozeTimeOpen(false)}
-        onPick={(until) => {
-          if (snoozeTarget) snooze.mutate({ id: snoozeTarget, until });
-          setSnoozeTimeOpen(false);
-        }}
+      <V1WorkingSettingsSheet
+        visible={workingSettingsOpen}
+        onClose={() => setWorkingSettingsOpen(false)}
+        compact={v1Prefs.workingCompact}
+        scope={isGuest ? "mine" : v1Prefs.workingScope}
+        canToggleWorkspaceScope={!isGuest}
+        onCompactChange={(next) => v1Prefs.setWorkingCompact(next)}
+        onScopeChange={(next) => v1Prefs.setWorkingScope(next)}
       />
+      <InboxSnoozeSheet
+        visible={snoozeSheetTarget !== null}
+        snoozed={snoozeSheetTarget?.snoozed ?? false}
+        onClose={() => setSnoozeSheetTarget(null)}
+        onSnooze={handleCommitSnoozeSheet}
+        onUnsnooze={
+          snoozeSheetTarget?.snoozed
+            ? () => handleUnsnoozeFromSheet(false)
+            : undefined
+        }
+        onCancel={
+          snoozeSheetTarget?.standalone
+            ? () => handleUnsnoozeFromSheet(true)
+            : undefined
+        }
+      />
+      <ActionToast toast={toast} onDismiss={dismissToast} />
     </View>
   );
 }
