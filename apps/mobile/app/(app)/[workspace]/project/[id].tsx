@@ -43,6 +43,8 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, router, useLocalSearchParams } from "expo-router";
+import { RefreshErrorBanner } from "@/components/ui/refresh-error-banner";
+import { isTerminalResourceError } from "@/lib/network-resilience";
 import { useFocusEffect } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -467,11 +469,11 @@ export default function ProjectDetail() {
             : undefined,
         }}
       />
-      {detail.isLoading ? (
+      {detail.isLoading && !project ? (
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator />
         </View>
-      ) : detail.error || projectMissing ? (
+      ) : projectMissing || !project || isTerminalResourceError(detail.error) ? (
         <View className="flex-1 items-center justify-center px-6 gap-3">
           <Text className="text-body text-destructive text-center">
             {t("project.loadError")}
@@ -485,6 +487,12 @@ export default function ProjectDetail() {
         </View>
       ) : (
         <View className="flex-1">
+          {detail.error ? (
+            <RefreshErrorBanner
+              retrying={detail.isRefetching}
+              onRetry={() => void onRefreshMeta()}
+            />
+          ) : null}
           {/* Pinned above every panel, including the overview and chat. */}
           <ProjectTabs tabs={TABS} value={tab} onChange={handleSelectTab} />
 

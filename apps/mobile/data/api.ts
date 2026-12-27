@@ -628,6 +628,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import { downloadCacheDirectoryName } from "@/lib/download-store";
 import { createDownloadResumable } from "expo-file-system/legacy";
 import { getCurrentSlug } from "./workspace-store";
+import { resilientGetPolicy } from "@/lib/network-resilience";
 import { getApiBaseUrl, getEnvBaseUrl, setApiBaseUrl } from "./server-config";
 import { parseWithFallback } from "@/lib/parse-response";
 import { parseTimelineEntriesFast } from "@/lib/fast-timeline-parse";
@@ -691,39 +692,6 @@ export interface LocalDownload {
 /** Web mirrors this from `packages/core/constants/upload.ts`. Mobile keeps
  *  its own copy per the `mirror, don't import` rule in apps/mobile/CLAUDE.md. */
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
-
-/** Hard ceiling for every HTTP request. Mobile-specific because iOS may
- *  suspend a backgrounded network task without ever resolving/rejecting
- *  the JS-side fetch promise (facebook/react-native#35384). Without this
- *  timeout, a refetch fired after returning to foreground can leave the
- *  query stuck in `isRefetching` state forever (visible as the
- *  pull-to-refresh spinner never going away). 30s is generous for any
- *  reasonable Multica payload size on cellular. */
-const FETCH_TIMEOUT_MS = 30_000;
-
-/** Timeout per attempt for inbox read endpoints: shorter than the 30s hard
- *  ceiling so a dead keep-alive socket fails over quickly onto a fresh
- *  connection retry instead of stalling the user for a full minute. */
-const INBOX_FETCH_TIMEOUT_MS = 20_000;
-
-/** Per-endpoint transport resilience policy for idempotent GET reads.
- *  Kept inside `fetch()` rather than passed in the `init` bag so existing
- *  call-site signatures (`this.fetch(path, { signal })`) stay minimal. */
-function resilientGetPolicy(
-  path: string,
-  method: string,
-): { timeoutMs: number; retries: number } {
-  if (method !== "GET" && method !== "HEAD") {
-    return { timeoutMs: FETCH_TIMEOUT_MS, retries: 0 };
-  }
-  if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
-    return { timeoutMs: INBOX_FETCH_TIMEOUT_MS, retries: 1 };
-  }
-  if (path.endsWith("/timeline") && path.startsWith("/api/issues/")) {
-    return { timeoutMs: FETCH_TIMEOUT_MS, retries: 1 };
-  }
-  return { timeoutMs: FETCH_TIMEOUT_MS, retries: 0 };
-}
 
 /** Wait `ms` milliseconds, rejecting immediately if `signal` aborts. */
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {

@@ -29,6 +29,10 @@ import {
   workflowRefusalCopy,
 } from "@/lib/write-failure";
 import { alertStatusLabel } from "@/lib/status-label-alert";
+import {
+  shouldRetryTransientRead,
+  transientReadRetryDelay,
+} from "@/lib/network-resilience";
 import { issueStatusKeys } from "@/data/queries/issue-statuses";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import type { IssueStatusEntry } from "@multica/core/types";
@@ -84,7 +88,8 @@ export const queryClient = new QueryClient({
     queries: {
       staleTime: 60 * 1000, // 1 minute
       gcTime: 10 * 60 * 1000, // 10 minutes
-      retry: 1,
+      retry: shouldRetryTransientRead,
+      retryDelay: transientReadRetryDelay,
       refetchOnWindowFocus: true, // honored via focusManager bridge below
     },
     mutations: {

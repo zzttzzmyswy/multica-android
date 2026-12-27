@@ -25,6 +25,7 @@ import { ActorNameText } from "@/components/ui/actor-name";
 import { Button } from "@/components/ui/button";
 import { HeaderSearchGroup } from "@/components/ui/header-search-button";
 import { IconButton } from "@/components/ui/icon-button";
+import { RefreshErrorBanner } from "@/components/ui/refresh-error-banner";
 import { Text } from "@/components/ui/text";
 import {
   DocMoveModal,
@@ -281,7 +282,7 @@ export default function DocDetailScreen() {
               <Text>{t("screen.docs")}</Text>
             </Button>
           </View>
-        ) : detail.error || !doc ? (
+        ) : !doc ? (
           <View className="px-4 pt-6 gap-3">
             <Text className="text-body text-destructive">
               {detail.error instanceof Error
@@ -293,7 +294,17 @@ export default function DocDetailScreen() {
             </Button>
           </View>
         ) : (
-          <ScrollView
+          <View className="flex-1">
+            {detail.error ? (
+              <RefreshErrorBanner
+                retrying={detail.isRefetching}
+                onRetry={() => {
+                  void detail.refetch();
+                  void comments.refetch();
+                }}
+              />
+            ) : null}
+            <ScrollView
             className="flex-1"
             contentContainerClassName="px-4 pt-3 pb-12 gap-4"
             refreshControl={
@@ -446,7 +457,8 @@ export default function DocDetailScreen() {
                 </Text>
               </Pressable>
             )}
-          </ScrollView>
+            </ScrollView>
+          </View>
         )}
       </View>
 

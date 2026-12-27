@@ -1434,6 +1434,7 @@
   "common.fileTooLarge": "文件太大",
   "common.fileTooLargeMessage": "文件大小必须小于 100 MB。",
   "common.ok": "好",
+  "common.refreshFailedBanner": "刷新超时或失败，当前显示已缓存内容。",
   "common.reset": "重置",
   "common.retry": "重试",
   "common.save": "保存",

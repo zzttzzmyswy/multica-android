@@ -1,16 +1,17 @@
-// Configure Android OkHttpClientProvider with finite timeouts, HTTP/2 ping
-// keep-alive, and connection-failure retry.
+// Configure Android OkHttpClientProvider with CGNAT-safe connection pool
+// eviction, finite timeouts, HTTP/2 ping keep-alive, and connection-failure
+// retry.
 //
 // React Native's default `OkHttpClientProvider.createClientBuilder()` sets
-// `connectTimeout(0)`, `readTimeout(0)`, `writeTimeout(0)` and no
-// `pingInterval`. On Android devices behind NAT / Wi-Fi↔cellular handoffs /
-// Doze, pooled HTTP/2 or keep-alive sockets silently go half-open and hang
-// until the JS AbortController timeout aborts the request (30s) — manifesting
-// as intermittent inbox timeout errors.
+// `connectTimeout(0)`, `readTimeout(0)`, `writeTimeout(0)`, no `pingInterval`,
+// and OkHttp's default 5-minute idle ConnectionPool. On 4G cellular networks
+// (especially carrier CGNAT that silently drops idle NAT mappings after
+// 60-120s), reusing a 2-minute-old pooled socket black-holes HTTP/2 frames
+// with no TCP RST until the JS AbortController times out at 30s.
 //
-// Setting `pingInterval(20s)`, finite socket timeouts, and
-// `retryOnConnectionFailure(true)` detects dead sockets quickly and retries
-// transparently on a fresh connection before JS times out.
+// Setting a 45s idle ConnectionPool ceiling + 15s HTTP/2 ping + finite
+// 10s/20s socket timeouts ensures dead sockets are evicted or detected fast
+// and retried transparently on a fresh connection before JS times out.
 //
 // Injected from app.config.ts plugins[]. CommonJS on purpose: Expo's
 // config-plugin resolver requires plugin modules through Node `require`.
@@ -20,16 +21,18 @@ const MARKER = "Multica: OkHttp resilience";
 
 const IMPORTS = [
   "import com.facebook.react.modules.network.OkHttpClientProvider",
+  "import okhttp3.ConnectionPool",
   "import java.util.concurrent.TimeUnit",
 ];
 
-const FACTORY_SNIPPET = `    // ${MARKER} — finite timeouts + HTTP/2 ping keep-alive prevent dead-socket hangs.
+const FACTORY_SNIPPET = `    // ${MARKER} — CGNAT-safe pool eviction + finite timeouts + HTTP/2 ping prevent 4G dead-socket hangs.
     OkHttpClientProvider.setOkHttpClientFactory {
       OkHttpClientProvider.createClientBuilder(applicationContext)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 45, TimeUnit.SECONDS))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     }
