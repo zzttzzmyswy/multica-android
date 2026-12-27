@@ -37,7 +37,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? "Multica (Staging)"
         : "Multica (Dev)",
     slug: "multica-mobile",
-    version: "0.6.165",
+    version: "0.6.166",
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: "multica",
@@ -54,7 +54,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Convention: minor*100 + patch — keep it monotonic with every
       // `version` bump so self-hosted APK updates always upgrade. Shown as the
       // About-page "build" number (Constants.platform.android.versionCode).
-      versionCode: 765,
+      versionCode: 766,
       // Adaptive icon: separate full-bleed background + centered foreground so
       // Android launchers can mask them into circles / squiggles cleanly.
       adaptiveIcon: {
@@ -168,6 +168,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // pingInterval (20s), and retryOnConnectionFailure(true) to prevent
       // intermittent dead-socket hangs on inbox/API reads after idle/NAT sleep.
       "./plugins/with-okhttp-network-config.js",
+      // Native Android notification engine (4 NotificationChannels, Android 13+
+      // POST_NOTIFICATIONS, background OkHttp WebSocket remoteMessaging FGS,
+      // and 15-min JobScheduler fallback — works self-hosted with zero FCM).
+      "./plugins/with-android-notifications.js",
     ],
     extra: { APP_ENV: env },
   };

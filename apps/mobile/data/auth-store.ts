@@ -21,6 +21,7 @@ import {
   readSessionSnapshotSync,
   writeSessionSnapshot,
 } from "./disk-cache";
+import { clearNativeNotificationSession } from "@/lib/native-notifications";
 
 export interface AuthInitializeOptions {
   /** Optional hook to pre-seed TanStack Query's workspace list cache when a
@@ -133,6 +134,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: async () => {
     await clearToken();
+    void clearNativeNotificationSession();
     clearDiskCache();
     resetAllRegisteredDrafts();
     api.setToken(null);
