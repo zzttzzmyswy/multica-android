@@ -271,6 +271,13 @@ function MarkdownRenderer({
       //   mention://squad/<uuid>   → no-op (no squad profile screen yet)
       //   mention://all/all        → no-op (semantic only — "everyone")
       //   anything malformed       → no-op
+      if (url.startsWith("slash://skill/")) {
+        const skillId = url.slice("slash://skill/".length).trim();
+        if (skillId && wsSlug) {
+          router.push(`/${wsSlug}/more/skills/${encodeURIComponent(skillId)}`);
+        }
+        return;
+      }
       if (url.startsWith("mention://")) {
         const rest = url.slice("mention://".length);
         const slash = rest.indexOf("/");

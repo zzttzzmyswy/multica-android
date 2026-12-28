@@ -51,6 +51,7 @@ import {
   runtimeDeleteTarget,
 } from "@/lib/runtime-profile-delete";
 import { UpdateSection } from "@/components/runtimes/update-section";
+import { RuntimeRateLimitSection } from "@/components/runtimes/runtime-rate-limit-section";
 import { RuntimeUsageSection } from "@/components/runtimes/runtime-usage-section";
 import { runtimeListOptions } from "@/data/queries/runtimes";
 import { memberListOptions } from "@/data/queries/members";
@@ -622,6 +623,10 @@ export default function RuntimeDetailPage() {
           state={agentsRead.state}
           onRetry={agentsRead.retry}
         />
+
+        {/* Multi-pool remaining rate limits (MUL-11840) — shown for providers
+            that report quota telemetry (Claude / Codex / Gemini / etc.). */}
+        <RuntimeRateLimitSection runtime={runtime} />
 
         {/* Usage section (iteration-93) — web usage-section parity: per-runtime
             cost / tokens / cache-savings KPIs + daily cost bars. */}

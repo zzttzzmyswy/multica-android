@@ -26,6 +26,7 @@ import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-proj
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
 import { useCommentCollapseStore } from "@/data/stores/comment-collapse-store";
 import { useMobileHandoffExpandStore } from "@/data/stores/handoff-expand-store";
+import { useMobileRunningAgentReplyStore } from "@/data/stores/running-agent-reply-store";
 import { useTranslation } from "@/lib/i18n/react";
 
 // Expo Router workspace-level ErrorBoundary: offers Retry and Back to Inbox
@@ -132,6 +133,7 @@ export default function WorkspaceLayout() {
       // shift while reading).
       void useCommentCollapseStore.getState().hydrate(matched.id);
       void useMobileHandoffExpandStore.getState().hydratePreference();
+      void useMobileRunningAgentReplyStore.getState().hydratePreference();
     }
   }, [matched, setCurrentWorkspace]);
 

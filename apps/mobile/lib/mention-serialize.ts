@@ -20,7 +20,14 @@
 
 const SENTINEL = "⁣";
 
-export type MentionType = "member" | "agent" | "squad" | "all" | "issue";
+export type MentionType =
+  | "member"
+  | "agent"
+  | "squad"
+  | "all"
+  | "issue"
+  | "project"
+  | "doc";
 
 export interface MentionMarker {
   type: MentionType;
@@ -158,10 +165,14 @@ export function serializeMentions(
       break;
     }
 
-    // Issues render without the leading `@` in the link label (mirrors
-    // web's mention-extension.ts:67-74). Members / agents / @all keep it.
+    // Issues, projects, and docs render without the leading `@` in the link
+    // label (mirrors web's mention-extension.ts). Members / agents / squads / @all keep it.
     const label =
-      marker.type === "issue" ? marker.name : `@${marker.name}`;
+      marker.type === "issue" ||
+      marker.type === "project" ||
+      marker.type === "doc"
+        ? marker.name
+        : `@${marker.name}`;
     out.push(`[${label}](mention://${marker.type}/${marker.id})`);
     markerIndex++;
     cursor = wordEnd;

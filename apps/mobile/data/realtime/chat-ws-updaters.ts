@@ -32,13 +32,16 @@ import type {
   ChatQuickActionsPayload,
   ChatSession,
   ChatSessionDeletedPayload,
+  SendChatMessageResponse,
   TaskMessagePayload,
   TaskQueuedPayload,
   TaskDispatchPayload,
+  TaskRunningPayload,
 } from "@multica/core/types";
 import { chatKeys, sortChatSessions } from "@/data/queries/chat";
 import type { ChatQuickActionsPendingState } from "@/lib/chat-quick-actions";
 import { planCancelFinalized } from "@/lib/chat-draft-restore";
+import { markSteeredMessageId } from "@/lib/chat-worklog-memory";
 
 // =====================================================
 // Sessions list (ChatSession[] keyed by wsId)
@@ -313,14 +316,14 @@ export function seedPendingTaskFromQueued(
 
 export function promotePendingTaskToRunning(
   qc: QueryClient,
-  payload: TaskDispatchPayload,
+  payload: TaskDispatchPayload | TaskRunningPayload,
 ) {
   if (!payload.chat_session_id) return;
   qc.setQueryData<ChatPendingTask>(
     chatKeys.pendingTask(payload.chat_session_id),
     (old) => {
       // Only upgrade if it's the task we already know about. A stale
-      // dispatch event for a finished task shouldn't reanimate the pill.
+      // dispatch/running event for a finished task shouldn't reanimate the pill.
       if (!old || old.task_id !== payload.task_id) return old;
       return { ...old, status: "running" };
     },
@@ -386,6 +389,60 @@ export function seedAcceptedPendingTask(
     },
   );
   invalidatePendingTask(qc, payload.chat_session_id);
+}
+
+/**
+ * Reconciles this device's optimistic send with the server's acceptance
+ * (aligned with upstream v0.17.4 `chat-ws-updaters.ts`).
+ *
+ * When `result.steered === true`, the message joins the running turn without
+ * creating a new queued turn: attribute the user bubble to
+ * `result.message_task_id ?? result.task_id`, strip only the optimistic queue
+ * placeholder while keeping the active running root task intact, and record
+ * the steered message ID for subtle UI indication.
+ */
+export function reconcileAcceptedChatSend(
+  qc: QueryClient,
+  payload: {
+    chat_session_id: string;
+    optimistic_message_id: string;
+    optimistic_task_id: string;
+    content: string;
+    result: SendChatMessageResponse;
+  },
+) {
+  const { chat_session_id: sessionId, result } = payload;
+  qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
+    old?.map((message) =>
+      message.id === payload.optimistic_message_id
+        ? {
+            ...message,
+            id: result.message_id,
+            task_id: result.message_task_id ?? result.task_id,
+            created_at: result.message_created_at ?? result.created_at,
+          }
+        : message,
+    ),
+  );
+  if (result.steered === true) {
+    markSteeredMessageId(result.message_id);
+    qc.setQueryData<ChatPendingTask>(chatKeys.pendingTask(sessionId), (old) =>
+      removePendingChatTask(old, payload.optimistic_task_id),
+    );
+    invalidatePendingTask(qc, sessionId);
+  } else {
+    seedAcceptedPendingTask(qc, {
+      chat_session_id: sessionId,
+      task_id: result.task_id,
+      created_at: result.created_at,
+      message_id: result.message_id,
+      content: payload.content,
+      optimistic_task_id: payload.optimistic_task_id,
+      supports_queue: result.supports_queue,
+      queued: result.queued,
+    });
+  }
+  qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
 }
 
 // =====================================================

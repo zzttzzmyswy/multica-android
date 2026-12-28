@@ -55,9 +55,12 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { api, MAX_FILE_SIZE } from "@/data/api";
+import { useAuthStore } from "@/data/auth-store";
 import { useMentionDraftStore } from "@/data/stores/mention-draft-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { memberListOptions } from "@/data/queries/members";
 import { quickActionListOptions } from "@/data/queries/quick-actions";
+import { skillListOptions } from "@/data/queries/skills";
 import { resolveAttachmentUrl } from "@/lib/attachment-url";
 import { restoredAttachmentToComposerItem } from "@/lib/chat-draft-restore";
 import type { Attachment } from "@multica/core/types";
@@ -71,12 +74,22 @@ import {
   type ChatSkillInput,
   type SlashCommandItem,
 } from "@/lib/slash-command";
-import { composerCanSubmit, composerSubmitMode } from "@/lib/composer-submit";
+import {
+  buildSkillPickerItems,
+  matchSkillTrigger,
+  replaceSkillTrigger,
+  type SkillPickerItem,
+  type SkillPickerMode,
+  type SkillTriggerSourceItem,
+} from "@/lib/skill-trigger";
+import { composerActions, type RunningReplyMode } from "@/lib/composer-actions";
+import { ActionSheet } from "@/lib/action-sheet";
 import { stripMarkdown } from "@/lib/strip-markdown";
 import { Text } from "@/components/ui/text";
 import { useTranslation } from "@/lib/i18n/react";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { IconButton } from "@/components/ui/icon-button";
+import { SkillSuggestionBar } from "@/components/composer/skill-suggestion-bar";
 import {
   ComposerAttachmentRow,
   type ComposerAttachmentItem,
@@ -103,6 +116,8 @@ interface Props {
     /** Running turns that take this message instead of starting a follow-up
      *  run (see `steerTaskIds` prop); chat ignores it. */
     steerTaskIds?: string[];
+    /** True when submitted as a queued follow-up for the next turn (chat Steer vs Queue). */
+    queue?: boolean;
   }) => Promise<void>;
 
   /** Push target for the `@` button. The picker route reads /
@@ -147,6 +162,26 @@ interface Props {
    *  cancelling the current turn. Empty composer / in-flight upload keep
    *  Stop, and so does any run that does not declare queue support. */
   allowSubmitWhileRunning?: boolean;
+
+  /** Server-confirmed steering capability for the active turn (after active-skill gating). */
+  canSteerWhileSending?: boolean;
+  /** User preference for default send behavior while an agent is running. */
+  defaultReplyMode?: RunningReplyMode;
+  /** Long-pressing Send while running with content offers the alternate mode (Queue vs Steer). */
+  queueAction?: {
+    queueAccessibilityLabel: string;
+    steerAccessibilityLabel: string;
+    queueLabel: string;
+    steerLabel: string;
+    cancelLabel: string;
+  };
+
+  /** Enables independent `$skill` suggestion bar (MUL-11460) for ephemeral
+   *  workspace skill mounting alongside bound agent skills. */
+  skillPicker?: {
+    mode?: SkillPickerMode;
+    targetSkills?: readonly SkillTriggerSourceItem[];
+  };
 
   /** Hard-disable. Used when chat has no usable agent. The pill shows
    *  `disabledReason` instead of `pillLabel`, and the pill is
@@ -244,7 +279,7 @@ export function serializeMentions(chips: MentionChip[]): string {
   return chips
     .map((m) => {
       const label =
-        m.type === "issue"
+        m.type === "issue" || m.type === "project" || m.type === "doc"
           ? m.name
           : m.type === "all"
             ? "@all"
@@ -269,11 +304,15 @@ export function MessageComposer({
   isSending = false,
   renderStop,
   allowSubmitWhileRunning = false,
+  canSteerWhileSending,
+  defaultReplyMode = "steer",
+  queueAction,
   disabled = false,
   disabledReason,
   manageKeyboard = true,
   slashCommands,
   slashSkills,
+  skillPicker,
   triggerPreviewSlot,
   suppressAgentIds,
   steerTaskIds,
@@ -319,6 +358,17 @@ export function MessageComposer({
   // workspace's active quick actions (data arriving after the menu opens
   // grows it in place) or the active agent's skills from the chat screen.
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null);
+  const { data: members = [] } = useQuery({
+    ...memberListOptions(wsId),
+    enabled: !!wsId && !!skillPicker,
+  });
+  const isGuest =
+    members.find((m) => m.user_id === currentUserId)?.role === "guest";
+  const { data: workspaceSkills = [] } = useQuery({
+    ...skillListOptions(wsId),
+    enabled: !!wsId && !!skillPicker && !isGuest,
+  });
   const { data: quickActions = [] } = useQuery({
     ...quickActionListOptions(wsId, false),
     enabled: !!wsId && !!slashCommands,
@@ -328,12 +378,14 @@ export function MessageComposer({
     from: number;
     query: string;
   } | null>(null);
+  const [skillTrigger, setSkillTrigger] = useState<{
+    from: number;
+    query: string;
+  } | null>(null);
   const [slashPendingId, setSlashPendingId] = useState<string | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
 
-  // Which `/` catalog mode is active: issue-comment quick-action commands or
-  // the chat agent-skill picker. Exactly one prop is ever set per instance.
   const slashMode: "commands" | "skills" | null = slashCommands
     ? "commands"
     : slashSkills
@@ -349,23 +401,69 @@ export function MessageComposer({
     [slashMode, activeQuickActions, slashSkills],
   );
 
-  // Recompute the menu per keystroke: a re-arm clears the trigger when the
-  // token stops matching (or no item matches); otherwise the visible items
-  // refilter live.
   const onTextChange = useCallback(
     (next: string) => {
       setText(next);
-      if (!slashMode) return;
+      if (skillPicker && !isGuest) {
+        const sTrig = matchSkillTrigger(next, { isGuest });
+        setSkillTrigger(sTrig);
+        if (sTrig) {
+          setSlashTrigger(null);
+          return;
+        }
+      } else {
+        setSkillTrigger(null);
+      }
+      if (!slashMode) {
+        setSlashTrigger(null);
+        return;
+      }
       const trig = matchSlashTrigger(next);
       setSlashTrigger(trig && buildCatalog(trig.query).length > 0 ? trig : null);
     },
-    [setText, slashMode, buildCatalog],
+    [setText, slashMode, buildCatalog, skillPicker, isGuest],
+  );
+
+  const skillMenuItems =
+    skillTrigger && skillPicker && !isGuest
+      ? buildSkillPickerItems(
+          skillPicker.targetSkills ?? [],
+          workspaceSkills,
+          skillTrigger.query,
+        )
+      : [];
+  const skillMenuVisible =
+    skillTrigger !== null &&
+    Boolean(skillPicker) &&
+    !isGuest &&
+    (skillMenuItems.length > 0 ||
+      (skillPicker?.targetSkills?.length ?? 0) > 0 ||
+      workspaceSkills.length > 0);
+
+  const pickSkillItem = useCallback(
+    (item: SkillPickerItem) => {
+      if (!skillTrigger) return;
+      const next = replaceSkillTrigger(
+        textRef.current,
+        skillTrigger.from,
+        skillTrigger.query,
+        item,
+      );
+      setText(next);
+      setSkillTrigger(null);
+    },
+    [skillTrigger, setText],
   );
 
   const slashMenuItems =
-    slashTrigger && slashMode ? buildCatalog(slashTrigger.query) : [];
+    !skillMenuVisible && slashTrigger && slashMode
+      ? buildCatalog(slashTrigger.query)
+      : [];
   const slashMenuVisible =
-    slashTrigger !== null && slashMode !== null && slashMenuItems.length > 0;
+    !skillMenuVisible &&
+    slashTrigger !== null &&
+    slashMode !== null &&
+    slashMenuItems.length > 0;
 
   const pickSlashItem = useCallback(
     (item: SlashCommandItem) => {
@@ -458,20 +556,23 @@ export function MessageComposer({
 
   const hasInFlightUpload = attachments.some((a) => a.status === "uploading");
   const hasContent = text.trim().length > 0 || mentions.length > 0;
-  // One trailing slot, three possible actions — web chat-input.tsx's rule.
-  const submitMode = composerSubmitMode({
-    isRunning: isSending && !!renderStop,
-    queueSendEnabled: allowSubmitWhileRunning,
+  const {
+    canSend,
+    showStop,
+    offersAlternate,
+    primaryQueues,
+    alternateQueues,
+  } = composerActions({
+    isSending,
+    allowSubmitWhileSending: allowSubmitWhileRunning,
+    canSteerWhileSending,
+    defaultReplyMode,
+    hasStop: !!renderStop,
+    hasQueueAction: !!queueAction,
     hasContent,
-    uploading: hasInFlightUpload,
-  });
-  const canSend = composerCanSubmit({
-    disabled,
+    hasInFlightUpload,
     submitting,
-    uploading: hasInFlightUpload,
-    hasContent,
-    isRunning: isSending,
-    queueSendEnabled: allowSubmitWhileRunning,
+    disabled,
   });
 
   const expand = useCallback(() => {
@@ -555,7 +656,7 @@ export function MessageComposer({
     onRestoreApplied,
   ]);
 
-  const handleSubmit = useCallback(async () => {
+  const handleSubmit = useCallback(async (queue = false) => {
     if (!canSend) return;
     const textSnap = text;
     const mentionsSnap = mentions;
@@ -577,6 +678,7 @@ export function MessageComposer({
     // Optimistic clear: text + chips empty out immediately so the next
     // typing tick doesn't double-include them. Restored on rejection.
     setSlashTrigger(null);
+    setSkillTrigger(null);
     setText("");
     setAttachments([]);
     clearMentions();
@@ -590,11 +692,8 @@ export function MessageComposer({
         mentions: mentionsSnap,
         suppressAgentIds,
         steerTaskIds,
+        queue,
       });
-      // Success → fully exit composing mode. Explicit triple-step
-      // because a missing blur leaves the keyboard up; missing
-      // Keyboard.dismiss races on iOS when focus is in-flight; missing
-      // setExpanded(false) leaves the expanded card on screen.
       inputRef.current?.blur();
       Keyboard.dismiss();
       setExpanded(false);
@@ -618,6 +717,24 @@ export function MessageComposer({
     suppressAgentIds,
     steerTaskIds,
   ]);
+
+  // Cross-platform long-press alternate mode (Queue vs Steer for this one message).
+  const showAlternate = useCallback(() => {
+    if (!offersAlternate || !queueAction || !canSend) return;
+    Haptics.selectionAsync().catch(() => {});
+    ActionSheet.showActionSheetWithOptions(
+      {
+        options: [
+          alternateQueues ? queueAction.queueLabel : queueAction.steerLabel,
+          queueAction.cancelLabel,
+        ],
+        cancelButtonIndex: 1,
+      },
+      (index) => {
+        if (index === 0) void handleSubmit(alternateQueues);
+      },
+    );
+  }, [offersAlternate, queueAction, canSend, alternateQueues, handleSubmit]);
 
   /** Streams a picked asset to /api/upload-file, updating the matching
    *  thumbnail's status as it goes. Pulled out so retry can call it
@@ -751,6 +868,7 @@ export function MessageComposer({
     // any armed slash menu so it can't linger over the returned composer
     // (MYS-682 exclusivity).
     setSlashTrigger(null);
+    setSkillTrigger(null);
     router.push(mentionPickerPath);
   }, [mentionPickerPath]);
 
@@ -768,6 +886,7 @@ export function MessageComposer({
         setExpanded(false);
         onClearReplyTarget?.();
         setSlashTrigger(null);
+        setSkillTrigger(null);
       }
     }, 80);
   }, [text, attachments.length, mentions.length, onClearReplyTarget]);
@@ -857,6 +976,13 @@ export function MessageComposer({
         ) : null}
 
         <View className="relative">
+          <SkillSuggestionBar
+            visible={skillMenuVisible}
+            items={skillMenuItems}
+            query={skillTrigger?.query ?? ""}
+            mode={skillPicker?.mode ?? "execute"}
+            onSelect={pickSkillItem}
+          />
           {slashMenuVisible ? (
             <View
               className="absolute left-2 right-2 bottom-full mb-1 z-50 overflow-hidden rounded-xl border border-border bg-card shadow-lg"
@@ -958,18 +1084,22 @@ export function MessageComposer({
             className="size-12 rounded-full"
           />
           <View className="flex-1" />
-          {submitMode === "stop" && renderStop ? (
+          {showStop && renderStop ? (
             renderStop()
           ) : (
             <Pressable
-              onPress={handleSubmit}
+              onPress={() => void handleSubmit(primaryQueues)}
+              onLongPress={offersAlternate ? showAlternate : undefined}
+              delayLongPress={320}
               disabled={!canSend}
               className="size-12 shrink-0 items-center justify-center rounded-full active:bg-secondary"
               accessibilityRole="button"
               accessibilityLabel={
-                submitMode === "queue-send"
-                  ? t("a11y.queueSend")
-                  : t("a11y.send")
+                primaryQueues
+                  ? (queueAction?.queueAccessibilityLabel ?? t("a11y.queueSend"))
+                  : isSending && allowSubmitWhileRunning && canSteerWhileSending
+                    ? (queueAction?.steerAccessibilityLabel ?? t("a11y.send"))
+                    : t("a11y.send")
               }
               accessibilityState={{ disabled: !canSend }}
             >
@@ -978,7 +1108,7 @@ export function MessageComposer({
                 canSend ? "bg-primary" : "bg-secondary",
               )}>
                 <Ionicons
-                  name={submitMode === "queue-send" ? "arrow-up-circle-outline" : "arrow-up"}
+                  name={primaryQueues ? "arrow-up-circle-outline" : "arrow-up"}
                   size={19}
                   color={canSend ? theme.primaryForeground : theme.mutedForeground}
                 />

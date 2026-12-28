@@ -42,6 +42,7 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { AvatarUploadControl } from "@/components/ui/avatar-upload-control";
 import { Markdown } from "@/lib/markdown";
 import { SquadMemberPicker } from "@/components/squad/squad-member-picker";
+import { ExportSquadSheet } from "@/components/squad/export-squad-sheet";
 import { squadDetailOptions, squadMemberListOptions, squadMemberStatusOptions } from "@/data/queries/squads";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
@@ -149,6 +150,7 @@ export default function SquadDetailPage() {
   );
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -171,25 +173,36 @@ export default function SquadDetailPage() {
 
   const onPressMore = useCallback(() => {
     if (!squad) return;
+    const actions: Array<"export" | "edit" | "archive"> = [];
+    if (!archived) actions.push("export");
+    if (canManage) {
+      actions.push("edit");
+      if (!archived) actions.push("archive");
+    }
+    const labels = actions.map((a) =>
+      a === "export"
+        ? t("squads.export.action")
+        : a === "edit"
+          ? t("squads.detail.edit")
+          : t("squads.detail.archive"),
+    );
+    const archiveIdx = actions.indexOf("archive");
     ActionSheet.showActionSheetWithOptions(
       {
         title: squad.name,
-        options: [
-          ...(canManage
-            ? [t("squads.detail.edit"), t("squads.detail.archive")]
-            : []),
-          t("common.cancel"),
-        ],
-        cancelButtonIndex: canManage ? 2 : 0,
-        destructiveButtonIndex: canManage ? 1 : undefined,
+        options: [...labels, t("common.cancel")],
+        cancelButtonIndex: labels.length,
+        destructiveButtonIndex: archiveIdx >= 0 ? archiveIdx : undefined,
       },
       (index) => {
-        if (!canManage) return;
-        if (index === 0) {
+        const chosen = actions[index];
+        if (chosen === "export") {
+          setExportOpen(true);
+        } else if (chosen === "edit") {
           setEditName(squad.name);
           setEditDescription(squad.description ?? "");
           setEditOpen(true);
-        } else if (index === 1 && !archived) {
+        } else if (chosen === "archive" && !archived) {
           Alert.alert(
             t("squads.detail.archiveTitle"),
             t("squads.detail.archiveMessage", { name: squad.name }),
@@ -529,6 +542,22 @@ export default function SquadDetailPage() {
                 {squad.description}
               </Text>
             ) : null}
+            {!archived ? (
+              <View className="px-4 pt-3 flex-row">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onPress={() => setExportOpen(true)}
+                >
+                  <Ionicons
+                    name="share-outline"
+                    size={14}
+                    color={theme.foreground}
+                  />
+                  <Text>{t("squads.export.action")}</Text>
+                </Button>
+              </View>
+            ) : null}
 
             {/* Members — its own directory read. Gated on the roster having
                 settled (MYS-1908), so a failed members read cannot render
@@ -632,6 +661,16 @@ export default function SquadDetailPage() {
         onPick={onAddMemberPick}
         onClose={() => setPickerOpen(false)}
       />
+
+      {/* Export SQUAD.md pack */}
+      {squad ? (
+        <ExportSquadSheet
+          visible={exportOpen}
+          squadId={squad.id}
+          squadName={squad.name}
+          onClose={() => setExportOpen(false)}
+        />
+      ) : null}
 
       {/* Edit name/description */}
       <EditSquadModal

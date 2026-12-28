@@ -45,6 +45,7 @@ import { isImageAttachment } from "@multica/core/attachments/image-sequence";
 export const ATTACHMENT_KINDS = [
   "image",
   "pdf",
+  "docx",
   "video",
   "audio",
   "markdown",
@@ -136,8 +137,15 @@ export function attachmentKind(
   const ct = normalizeContentType(contentType);
   const ext = extensionOf(filename);
 
-  // Media before image: disjoint sets, ordered as web orders them.
+  // Media & Office documents before image: disjoint sets, ordered as web orders them.
   if (ct === "application/pdf" || ext === "pdf") return "pdf";
+  if (
+    ct ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    ext === "docx"
+  ) {
+    return "docx";
+  }
   if (ct.startsWith("video/") || VIDEO_EXTENSIONS.has(ext)) return "video";
   if (ct.startsWith("audio/") || AUDIO_EXTENSIONS.has(ext)) return "audio";
 

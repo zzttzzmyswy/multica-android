@@ -82,12 +82,13 @@ import { useChatMessageLongPress } from "./message-long-press";
 import { LongPressView } from "@/components/ui/long-press-view";
 import { ChatEmptyState } from "./chat-empty-state";
 import { OnboardingStarterCards } from "./onboarding-starter-cards";
-import { ChatTimeline } from "./chat-timeline";
+import { ChatThinkingStream } from "./chat-thinking-stream";
+import { splitTurnWorkLog } from "@/lib/chat-thinking-steps";
+import { isSteeredMessageId } from "@/lib/chat-worklog-memory";
 // Reuse the comment thread's standalone attachment list — same design web
 // reuses in chat (AttachmentList). Renders any bound attachment not already
 // referenced inline in the message content, with same-file dedup.
 import { CommentAttachmentList } from "@/components/issue/comment-attachment-list";
-import { StatusPill } from "./status-pill";
 import { useTranslation } from "@/lib/i18n/react";
 import {
   AT_BOTTOM_SLACK_PX,
@@ -115,6 +116,8 @@ interface Props {
    *  hide the affordance. Resolved by the parent, which holds the permission
    *  and the backend-capability reads. */
   onCustomizeStarters?: (() => void) | null;
+  /** Current session's id — scopes WorkLog fold memory across switches. */
+  sessionId?: string | null;
   /** Current session's title — recorded into the download manager's history
    *  as the source name for attachments downloaded from this list. */
   sessionTitle?: string;
@@ -159,8 +162,12 @@ interface Props {
   queuedCount?: number;
   /** Optional custom empty state (e.g. Project Chat origin header & starters). */
   emptyState?: ReactNode;
-  /** Optional message id to scroll into view (e.g. jumping from a Check-in brief). */
+  /** Optional message id to scroll into view (e.g. jumping from a Check-in brief or in-session search). */
   scrollToMessageId?: string | null;
+  /** Monotonic nonce so stepping onto the same target re-triggers scroll + pulse. */
+  scrollToNonce?: number;
+  /** Message id currently highlighted by in-session search. */
+  highlightedMessageId?: string | null;
   /** Fired once `scrollToMessageId` has been dispatched to the list. */
   onScrolledToMessage?: () => void;
 }
@@ -172,6 +179,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   agentName,
   agent = null,
   onCustomizeStarters = null,
+  sessionId = null,
   sessionTitle,
   onPickPrompt,
   onQuickAction,
@@ -188,6 +196,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   queuedCount = 0,
   emptyState,
   scrollToMessageId = null,
+  scrollToNonce = 0,
+  highlightedMessageId = null,
   onScrolledToMessage,
 }: Props) {
   // Selection controls the Android Done toolbar and iOS tap-to-dismiss
@@ -286,13 +296,12 @@ export const ChatMessageList = memo(function ChatMessageList({
       // Ignore if FlashList has not measured yet.
     }
     onScrolledToMessage?.();
-  }, [scrollToMessageId, messages, onScrolledToMessage]);
+  }, [scrollToMessageId, scrollToNonce, messages, onScrolledToMessage]);
 
   // The live trace, merged and masked the way web's `buildTimeline` prepares
   // it: the daemon splits one `thinking` block across several flush-timed
   // messages, so the raw stream would count one step per flush and show
-  // secrets web masks. StatusPill keeps the raw stream — it reads the last
-  // message's type, not a step count.
+  // secrets web masks.
   const liveTimeline = useMemo(
     () =>
       prepareTaskMessages(liveTaskMessages ?? []).map((item) =>
@@ -301,6 +310,10 @@ export const ChatMessageList = memo(function ChatMessageList({
           : item,
       ),
     [liveTaskMessages],
+  );
+  const liveSplit = useMemo(
+    () => splitTurnWorkLog(liveTimeline, { extractTrailingAnswer: true }),
+    [liveTimeline],
   );
 
   // The session's newest assistant turn — the only one whose follow-up chips
@@ -332,6 +345,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     ({ item }: { item: ChatMessage }) => (
       <MessageRow
         message={item}
+        sessionId={sessionId}
         sessionTitle={sessionTitle}
         onQuickAction={onQuickAction}
         quickActionsDisabled={quickActionsDisabled}
@@ -339,9 +353,11 @@ export const ChatMessageList = memo(function ChatMessageList({
         canRegenerateQuickActions={item.id === latestAssistantMessageId}
         quickActionsPending={quickActionsPendingMessageId === item.id}
         showStarterCards={item.id === starterCardsMessageId}
+        isHighlighted={highlightedMessageId === item.id}
       />
     ),
     [
+      sessionId,
       sessionTitle,
       onQuickAction,
       quickActionsDisabled,
@@ -349,16 +365,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       latestAssistantMessageId,
       quickActionsPendingMessageId,
       starterCardsMessageId,
+      highlightedMessageId,
     ],
   );
 
-  // Show the live trace + status line until the persisted assistant
-  // message lands. Evaluate BEFORE the empty-state guard so a kickoff turn
-  // (whose hidden prompt yields zero visible messages) or queued follow-ups
-  // still render live status instead of hiding behind emptyState.
+  // Show the live unified WorkLog until the persisted assistant message lands.
+  // Evaluate BEFORE the empty-state guard so a kickoff turn or queued
+  // follow-ups still render live status instead of hiding behind emptyState.
   const showLiveSection = isPendingChatTurnVisible(messages, pendingTask);
-  const showLiveTimeline =
-    showLiveSection && (liveTaskMessages?.length ?? 0) > 0;
   const showEmpty = shouldShowChatEmptyState({
     visibleMessages: messages,
     pendingTask,
@@ -456,14 +470,23 @@ export const ChatMessageList = memo(function ChatMessageList({
       ListFooterComponent={
         showLiveSection ? (
           <View style={{ paddingTop: 12 }} className="gap-2">
-            {showLiveTimeline ? (
-              <ChatTimeline items={liveTimeline} isStreaming />
+            {liveSplit.prefaceProse ? (
+              <Markdown content={liveSplit.prefaceProse} />
             ) : null}
-            <StatusPill
+            <ChatThinkingStream
+              sessionId={sessionId}
+              foldKey={pendingTask?.task_id ?? "live"}
+              items={liveSplit.workLogItems}
+              rawTaskMessages={liveTaskMessages}
               pendingTask={pendingTask}
-              taskMessages={liveTaskMessages}
               availability={availability}
+              isStreaming
+              isActivePhase={liveSplit.isActivePhase}
+              startedAt={pendingTask?.created_at ?? null}
             />
+            {liveSplit.trailingAnswer ? (
+              <Markdown content={liveSplit.trailingAnswer} />
+            ) : null}
           </View>
         ) : null
       }
@@ -569,6 +592,7 @@ function OlderMessagesHeader({
 
 const MessageRow = memo(function MessageRow({
   message,
+  sessionId,
   sessionTitle,
   onQuickAction,
   quickActionsDisabled,
@@ -576,8 +600,10 @@ const MessageRow = memo(function MessageRow({
   canRegenerateQuickActions,
   quickActionsPending,
   showStarterCards,
+  isHighlighted,
 }: {
   message: ChatMessage;
+  sessionId?: string | null;
   sessionTitle?: string;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
@@ -587,6 +613,7 @@ const MessageRow = memo(function MessageRow({
   /** Onboarding opening: render the product's starter cards in place of this
    *  turn's chips (web chat-message-list.tsx:606, MUL-5765). */
   showStarterCards: boolean;
+  isHighlighted: boolean;
 }) {
   const { t } = useTranslation();
   const chatSource = { kind: "chat", name: sessionTitle } as const;
@@ -599,7 +626,12 @@ const MessageRow = memo(function MessageRow({
 
   if (message.message_kind === "project_notice") {
     return (
-      <View className="items-center px-6 py-1.5">
+      <View
+        className={cn(
+          "items-center px-6 py-1.5 rounded-lg",
+          isHighlighted && "bg-brand/10",
+        )}
+      >
         <Text className="text-center text-caption text-muted-foreground">
           {message.content}
         </Text>
@@ -610,46 +642,55 @@ const MessageRow = memo(function MessageRow({
   if (isFailure) {
     return (
       <FailureBubble
+        message={message}
+        sessionId={sessionId}
         reasonLabel={failureReasonLabel(message.failure_reason, t)}
         rawError={message.content}
         elapsedMs={message.elapsed_ms ?? null}
         isSelecting={isSelecting}
+        isHighlighted={isHighlighted}
         longPress={longPress}
       />
     );
   }
 
+  const isSteered = isUser && isSteeredMessageId(message.id);
   const body = (
-    <View
-      className={cn(
-        "self-end max-w-[88%] gap-1.5 rounded-2xl rounded-br-md border-2 px-3.5 py-2.5 transition-colors",
-        isSelecting
-          ? "bg-primary/5 border-primary/30"
-          : longPress.isPressed
-            ? "bg-muted border-primary/30"
-            : "bg-surface-1 border-transparent",
-      )}
-    >
-      <Markdown
-        content={message.content}
-        attachments={message.attachments}
-        selectable={isSelecting}
-        compact
-        downloadSource={chatSource}
-      />
-      <CommentAttachmentList
-        attachments={message.attachments}
-        content={message.content}
-        source={chatSource}
-      />
+    <View className="self-end max-w-[88%] items-end gap-1">
+      {isSteered ? (
+        <Text className="px-1 text-micro text-muted-foreground">
+          {t("chat.steer.badge")}
+        </Text>
+      ) : null}
+      <View
+        className={cn(
+          "w-full gap-1.5 rounded-2xl rounded-br-md border-2 px-3.5 py-2.5 transition-colors",
+          isHighlighted
+            ? "bg-brand/10 border-brand"
+            : isSelecting
+              ? "bg-primary/5 border-primary/30"
+              : longPress.isPressed
+                ? "bg-muted border-primary/30"
+                : "bg-surface-1 border-transparent",
+        )}
+      >
+        <Markdown
+          content={message.content}
+          attachments={message.attachments}
+          selectable={isSelecting}
+          compact
+          downloadSource={chatSource}
+        />
+        <CommentAttachmentList
+          attachments={message.attachments}
+          content={message.content}
+          source={chatSource}
+        />
+      </View>
     </View>
   );
 
   if (isUser) {
-    // User bubble: same Markdown pipeline as assistant — `@mention`
-    // serialisation `[MUL-1](mention://issue/<id>)`, inline links, and
-    // inline code resolve identically to web's
-    // `packages/views/chat/components/chat-message-list.tsx` user branch.
     if (isSelecting) return body;
     return (
       <LongPressView onLongPress={longPress.onLongPress} delayLongPress={500}>
@@ -658,13 +699,13 @@ const MessageRow = memo(function MessageRow({
     );
   }
 
-  // Assistant: timeline fold + markdown + elapsed caption. See
-  // AssistantRow for why timeline is lifted into its own component.
   return (
     <AssistantRow
       message={message}
+      sessionId={sessionId}
       sessionTitle={sessionTitle}
       isSelecting={isSelecting}
+      isHighlighted={isHighlighted}
       longPress={longPress}
       onQuickAction={onQuickAction}
       quickActionsDisabled={quickActionsDisabled}
@@ -690,10 +731,30 @@ const MessageRow = memo(function MessageRow({
  * sheet, and selection mode owns the highlight, so a hover-only Copy
  * affordance would be redundant on mobile).
  */
+function usePersistedTurnWorkLog(taskId: string | null | undefined) {
+  const { data: timeline = [] } = useQuery(taskMessagesOptions(taskId));
+  const timelineItems = useMemo(
+    () =>
+      prepareTaskMessages(timeline).map((item) =>
+        item.type === "text" && item.content
+          ? { ...item, content: stripChatQuickActionsProtocol(item.content) }
+          : item,
+      ),
+    [timeline],
+  );
+  const turnSplit = useMemo(
+    () => splitTurnWorkLog(timelineItems),
+    [timelineItems],
+  );
+  return { timeline, turnSplit };
+}
+
 function AssistantRow({
   message,
+  sessionId,
   sessionTitle,
   isSelecting,
+  isHighlighted,
   longPress,
   onQuickAction,
   quickActionsDisabled,
@@ -703,8 +764,10 @@ function AssistantRow({
   showStarterCards,
 }: {
   message: ChatMessage;
+  sessionId?: string | null;
   sessionTitle?: string;
   isSelecting: boolean;
+  isHighlighted: boolean;
   longPress: ReturnType<typeof useChatMessageLongPress>;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
@@ -717,38 +780,34 @@ function AssistantRow({
 }) {
   const { t } = useTranslation();
   const chatSource = { kind: "chat", name: sessionTitle } as const;
-  // Read the cached timeline if any. `enabled` (in taskMessagesOptions) is
-  // gated on isTaskMessageTaskId — optimistic id prefixes never fetch, so
-  // freshly-sent messages don't spam the API while waiting for the real
-  // task_id to land. Cached cells (after live timeline finished) return
-  // synchronously with no network roundtrip.
-  const { data: timeline = [] } = useQuery(
-    taskMessagesOptions(message.task_id),
-  );
-  // Same preparation as the live trace: one row per logical step, secrets
-  // masked (web's `buildTimeline` step in chat-message-list.tsx), then the
-  // reserved quick-actions footer stripped. A completed task's transcript can
-  // still carry the raw footer (the daemon writes it into the trace before the
-  // final answer is split off), and it must not render as a JSON blob inside
-  // the process-steps fold.
-  const timelineItems = useMemo(
-    () =>
-      prepareTaskMessages(timeline).map((item) =>
-        item.type === "text" && item.content
-          ? { ...item, content: stripChatQuickActionsProtocol(item.content) }
-          : item,
-      ),
-    [timeline],
-  );
-  // no_response (MUL-4351, mirrors packages/views AssistantMessage): the agent
-  // completed this turn without text. Keep the tool timeline and show a notice
-  // instead of an empty Markdown block; caption reads "Finished in" not
-  // "Replied in".
+  const { timeline, turnSplit } = usePersistedTurnWorkLog(message.task_id);
+  const hasWorkLog = turnSplit.workLogItems.length > 0;
   const isNoResponse = message.message_kind === "no_response";
   const body = (
-    <View className="gap-1.5">
-      {timelineItems.length > 0 ? (
-        <ChatTimeline items={timelineItems} />
+    <View
+      className={cn(
+        "gap-1.5 rounded-xl",
+        isHighlighted && "bg-brand/10 px-2 py-1.5 -mx-2",
+      )}
+    >
+      {turnSplit.prefaceProse ? (
+        <Markdown
+          content={turnSplit.prefaceProse}
+          attachments={message.attachments}
+          selectable={isSelecting}
+          downloadSource={chatSource}
+        />
+      ) : null}
+      {hasWorkLog ? (
+        <ChatThinkingStream
+          sessionId={sessionId}
+          foldKey={message.task_id ?? message.id}
+          items={turnSplit.workLogItems}
+          attachments={message.attachments}
+          isStreaming={false}
+          isActivePhase={false}
+          elapsedMs={message.elapsed_ms ?? null}
+        />
       ) : null}
       {isNoResponse ? (
         <Text className="text-body italic text-muted-foreground">
@@ -762,16 +821,13 @@ function AssistantRow({
           downloadSource={chatSource}
         />
       )}
-      {/* Standalone attachment cards for anything not referenced inline. An
-          image-only reply is a real ('message') outcome with empty content, so
-          it flows through the else-branch above (renders nothing) and the cards
-          here ARE the reply. */}
       <CommentAttachmentList
         attachments={message.attachments}
         content={message.content}
         source={chatSource}
       />
-      {message.elapsed_ms != null ? (
+      {/* Avoid duplicating duration when WorkLog already renders "Worked for Xs". */}
+      {message.elapsed_ms != null && !hasWorkLog ? (
         <ElapsedCaption
           variant={isNoResponse ? "finished" : "replied"}
           elapsedMs={message.elapsed_ms}
@@ -1001,73 +1057,106 @@ function ElapsedCaption({
 }
 
 function FailureBubble({
+  message,
+  sessionId,
   reasonLabel,
   rawError,
   elapsedMs,
   isSelecting,
+  isHighlighted,
   longPress,
 }: {
+  message: ChatMessage;
+  sessionId?: string | null;
   reasonLabel: string;
   rawError: string;
   elapsedMs: number | null;
   isSelecting: boolean;
+  isHighlighted: boolean;
   longPress: ReturnType<typeof useChatMessageLongPress>;
 }) {
   const { t } = useTranslation();
   const hasRawError = rawError.trim().length > 0;
+  const { timeline, turnSplit } = usePersistedTurnWorkLog(message.task_id);
+  const hasWorkLog = turnSplit.workLogItems.length > 0;
 
-  // B6: pass `selectable={isSelecting}` rather than hard-coding
-  // `selectable` — otherwise UIKit's text-selection gesture pre-empts
-  // our long-press handler and the action sheet never fires. Select-mode
-  // cue is the border-tint to primary; bg stays destructive so the
-  // failure signal is never lost.
+  // Failed/interrupted turns preserve preface prose outside WorkLog and render
+  // produced WorkLog chronologically ABOVE the failure card (MUL-11779).
   const body = (
-    <View className="self-start max-w-[80%]">
-      <View
-        className={cn(
-          "rounded-2xl border-2 bg-destructive/10 px-3.5 py-2 transition-colors",
-          isSelecting || longPress.isPressed
-            ? "border-primary/30"
-            : "border-destructive/30",
-        )}
-      >
-        <Text className="text-caption font-semibold text-destructive">
-          {reasonLabel}
-        </Text>
-        {hasRawError ? (
-          <Collapsible>
-            <CollapsibleTrigger asChild>
-              <View
-                accessibilityRole="button"
-                accessibilityLabel={t("a11y.showErrorDetails")}
-                className="mt-1 flex-row items-center gap-1 active:opacity-70"
-              >
-                <Ionicons
-                  name="chevron-forward"
-                  size={12}
-                  className="text-muted-foreground"
-                />
-                <Text className="text-caption text-muted-foreground">
-                  {t("a11y.showDetails")}
-                </Text>
-              </View>
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <View className="mt-1 rounded bg-muted/40 px-2 py-1.5">
-                <Text
-                  className="text-caption text-muted-foreground"
-                  selectable={isSelecting}
+    <View
+      className={cn(
+        "gap-2 rounded-xl",
+        isHighlighted && "bg-brand/10 px-2 py-1.5 -mx-2",
+      )}
+    >
+      {turnSplit.prefaceProse ? (
+        <Markdown
+          content={turnSplit.prefaceProse}
+          attachments={message.attachments}
+          selectable={isSelecting}
+        />
+      ) : null}
+      {hasWorkLog ? (
+        <ChatThinkingStream
+          sessionId={sessionId}
+          foldKey={message.task_id ?? message.id}
+          items={turnSplit.workLogItems}
+          attachments={message.attachments}
+          isStreaming={false}
+          isActivePhase={false}
+          elapsedMs={elapsedMs}
+          interrupted
+        />
+      ) : null}
+      <View className="self-start max-w-[85%]">
+        <View
+          className={cn(
+            "rounded-2xl border-2 bg-destructive/10 px-3.5 py-2 transition-colors",
+            isHighlighted
+              ? "border-brand"
+              : isSelecting || longPress.isPressed
+                ? "border-primary/30"
+                : "border-destructive/30",
+          )}
+        >
+          <Text className="text-caption font-semibold text-destructive">
+            {reasonLabel}
+          </Text>
+          {hasRawError ? (
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <View
+                  accessibilityRole="button"
+                  accessibilityLabel={t("a11y.showErrorDetails")}
+                  className="mt-1 flex-row items-center gap-1 active:opacity-70"
                 >
-                  {rawError}
-                </Text>
-              </View>
-            </CollapsibleContent>
-          </Collapsible>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={12}
+                    className="text-muted-foreground"
+                  />
+                  <Text className="text-caption text-muted-foreground">
+                    {t("a11y.showDetails")}
+                  </Text>
+                </View>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <View className="mt-1 rounded bg-muted/40 px-2 py-1.5">
+                  <Text
+                    className="text-caption text-muted-foreground"
+                    selectable={isSelecting}
+                  >
+                    {rawError}
+                  </Text>
+                </View>
+              </CollapsibleContent>
+            </Collapsible>
+          ) : null}
+        </View>
+        {elapsedMs != null && !hasWorkLog ? (
+          <ElapsedCaption variant="failed" elapsedMs={elapsedMs} />
         ) : null}
       </View>
-      {elapsedMs != null ? (
-        <ElapsedCaption variant="failed" elapsedMs={elapsedMs} />
-      ) : null}
     </View>
   );
   if (isSelecting) return body;

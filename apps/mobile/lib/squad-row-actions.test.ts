@@ -37,79 +37,69 @@ function squad(overrides: Partial<Squad> = {}): Squad {
 }
 
 describe("squadRowActions", () => {
-  it("offers archive to a workspace admin on any squad", () => {
+  it("offers export and archive to a workspace admin on any active squad", () => {
     for (const role of ["owner", "admin"] as const) {
       for (const creator_id of [ME, SOMEONE_ELSE]) {
         expect(
           squadRowActions(squad({ creator_id }), { currentRole: role, currentUserId: ME }),
-        ).toEqual(["archive"]);
+        ).toEqual(["export", "archive"]);
       }
     }
   });
 
-  it("offers archive to a plain member on a squad they created", () => {
-    // MUL-4223's creator scope. Web renders `SquadRowActions` for this case
-    // (`:1020`) even though the header "+" stays admin-only.
+  it("offers export and archive to a plain member on a squad they created", () => {
+    // MUL-4223's creator scope. Web renders `SquadRowActions` with both export
+    // and archive for this case even though the header "+" stays admin-only.
     expect(
       squadRowActions(squad({ creator_id: ME }), {
         currentRole: "member",
         currentUserId: ME,
       }),
-    ).toEqual(["archive"]);
+    ).toEqual(["export", "archive"]);
   });
 
-  it("offers nothing to a plain member on someone else's squad", () => {
-    // The whole point of the round's gate: this row must be bare even though
-    // another row on the SAME screen has a kebab. Web's screen-level
-    // `canManageAnyRow` reserves the column; the cell is per-row.
+  it("offers export only (not archive) to a plain member on someone else's squad", () => {
+    // v0.17.4 SQUAD.md export is read-only and available on every active squad;
+    // archive remains gated by MUL-4223 per-row management permissions.
     expect(
       squadRowActions(squad({ creator_id: SOMEONE_ELSE }), {
         currentRole: "member",
         currentUserId: ME,
       }),
-    ).toEqual([]);
+    ).toEqual(["export"]);
   });
 
-  it("offers nothing when ownership cannot be established", () => {
-    // A null current user can never match a creator, and a caller with no
-    // creator id must not match a viewer who also has none.
+  it("offers export only when ownership cannot be established", () => {
+    // A null current user can never match a creator, so archive is withheld
+    // while read-only export stays available on active squads.
     expect(
       squadRowActions(squad(), { currentRole: "member", currentUserId: null }),
-    ).toEqual([]);
+    ).toEqual(["export"]);
     expect(
       squadRowActions(squad({ creator_id: null as unknown as string }), {
         currentRole: "member",
         currentUserId: null,
       }),
-    ).toEqual([]);
+    ).toEqual(["export"]);
   });
 
   it("still honours the creator half while the role is unresolved", () => {
-    // Web's `canManageAnyRow` is `isWorkspaceAdmin || (!!currentUser &&
-    // creator match)` — the two halves are independent, so an unresolved
-    // member list (role null) does not suppress a squad the viewer created.
-    // The admin half is what fails closed on an unknown role; this one is
-    // decided entirely by ids the auth store already has.
     expect(
       squadRowActions(squad({ creator_id: ME }), {
         currentRole: null,
         currentUserId: ME,
       }),
-    ).toEqual(["archive"]);
-    // …and with no role AND no ownership there is still nothing to offer.
+    ).toEqual(["export", "archive"]);
+    // With no role AND no ownership, archive stays closed (export only).
     expect(
       squadRowActions(squad({ creator_id: SOMEONE_ELSE }), {
         currentRole: null,
         currentUserId: ME,
       }),
-    ).toEqual([]);
+    ).toEqual(["export"]);
   });
 
   it("offers nothing on an already-archived squad", () => {
-    // `ListSquads` filters `archived_at IS NULL` server-side, so an archived
-    // row only appears through a stale cache — and `DeleteSquad` rejects a
-    // second archive with "squad is already archived" (`squad.go:497`). An
-    // entry there could only fail.
     expect(
       squadRowActions(squad({ archived_at: "2026-02-01T00:00:00Z" }), {
         currentRole: "owner",
@@ -119,9 +109,6 @@ describe("squadRowActions", () => {
   });
 
   it("has no restore entry, because the server has no un-archive endpoint", () => {
-    // `DeleteSquad` sets `archived_at` and returns 204; there is no inverse
-    // route and web has no restore item either. Pinned so a later round does
-    // not add one against a 404.
     for (const archived_at of [null, "2026-02-01T00:00:00Z"]) {
       const actions = squadRowActions(squad({ archived_at }), {
         currentRole: "owner",
@@ -131,11 +118,9 @@ describe("squadRowActions", () => {
     }
   });
 
-  it("never offers more than archive — `open_in_new_tab` is not ported", () => {
-    // Web's kebab also carries `open_in_new_tab` (`:339-352`); a phone has no
-    // tabs and the row tap already opens the squad.
+  it("never offers `open_in_new_tab` — only export and archive", () => {
     expect(
       squadRowActions(squad(), { currentRole: "owner", currentUserId: ME }),
-    ).toEqual(["archive"]);
+    ).toEqual(["export", "archive"]);
   });
 });

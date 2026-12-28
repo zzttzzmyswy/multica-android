@@ -118,3 +118,49 @@ export interface SquadMemberStatus {
 export interface SquadMemberStatusListResponse {
   members: SquadMemberStatus[];
 }
+
+export type SquadHandoffMode = "leader" | "direct";
+
+export interface SquadExportSummary {
+  id: string;
+  name: string;
+  description: string;
+  handoff_mode: SquadHandoffMode;
+}
+
+export interface SquadExportMember {
+  key: string;
+  member_type: SquadMemberType;
+  member_id: string;
+  name: string;
+  role: string;
+  is_leader: boolean;
+  is_archived: boolean;
+  accessible: boolean;
+  skill_ids: string[];
+}
+
+export interface SquadExportSkill {
+  id: string;
+  name: string;
+  description: string;
+  origin_type: string;
+  source_url: string;
+  agent_ids: string[];
+}
+
+export interface SquadExportPreview {
+  squad: SquadExportSummary;
+  members: SquadExportMember[];
+  skills: SquadExportSkill[];
+}
+
+export interface ExportSquadRequest {
+  include_member_keys?: string[];
+  include_skill_ids?: string[];
+}
+
+export interface ExportSquadResult {
+  blob: Blob;
+  filename: string;
+}

@@ -208,8 +208,11 @@ describe("zh bundles agree on the chat surface", () => {
     // +1 in iteration 175: `chat.list.waiting`, the queued-task state for an
     // offline agent, taken verbatim from views' `list.waiting` — the same
     // sentence the web thread list shows for the same condition.
+    //
+    // +1 in iteration 325: `chat.worklog.stageWaitingLocalDirectory`, taken
+    // verbatim from views' `status_pill.stages.waiting_local_directory`.
     const shared = [...mobileBySource.keys()].filter((source) => viewsBySource.has(source));
-    expect(shared.length).toBe(59);
+    expect(shared.length).toBe(60);
   });
 });
 

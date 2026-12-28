@@ -27,6 +27,10 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { WorkspaceChoiceRow } from "@/components/workspace/workspace-choice-row";
 import { SettingsTimezonePicker } from "@/components/settings/timezone-picker";
 import { useMobileHandoffExpandStore } from "@/data/stores/handoff-expand-store";
+import {
+  useMobileRunningAgentReplyStore,
+  type RunningAgentReply,
+} from "@/data/stores/running-agent-reply-store";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useFeatureEnabled } from "@/data/queries/config";
 import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@/lib/billing-capability";
@@ -87,9 +91,19 @@ export default function SettingsPage() {
   const hydrateHandoffPref = useMobileHandoffExpandStore(
     (s) => s.hydratePreference,
   );
+  const runningAgentReply = useMobileRunningAgentReplyStore(
+    (s) => s.runningAgentReply,
+  );
+  const setRunningAgentReply = useMobileRunningAgentReplyStore(
+    (s) => s.setRunningAgentReply,
+  );
+  const hydrateRunningReplyPref = useMobileRunningAgentReplyStore(
+    (s) => s.hydratePreference,
+  );
   useEffect(() => {
     void hydrateHandoffPref();
-  }, [hydrateHandoffPref]);
+    void hydrateRunningReplyPref();
+  }, [hydrateHandoffPref, hydrateRunningReplyPref]);
 
   const onSwitch = async (ws: Workspace) => {
     if (ws.slug === currentSlug) return;
@@ -414,6 +428,56 @@ export default function SettingsPage() {
             )}
           />
         </Pressable>
+        <Separator />
+        <View className="px-4 pt-3.5 pb-2">
+          <Text className="text-title-sm font-medium text-foreground">
+            {t("settings.preferences.runningAgentReplyTitle")}
+          </Text>
+          <Text className="text-caption text-muted-foreground mt-0.5">
+            {t("settings.preferences.runningAgentReplyHint")}
+          </Text>
+        </View>
+        <RadioGroup
+          value={runningAgentReply}
+          onValueChange={(v) => setRunningAgentReply(v as RunningAgentReply)}
+          className="gap-0"
+        >
+          {(
+            [
+              {
+                value: "steer",
+                titleKey: "settings.preferences.runningAgentReplySteer",
+                hintKey: "settings.preferences.runningAgentReplySteerHint",
+              },
+              {
+                value: "after_run",
+                titleKey: "settings.preferences.runningAgentReplyAfterRun",
+                hintKey: "settings.preferences.runningAgentReplyAfterRunHint",
+              },
+            ] as const
+          ).map((opt, idx) => (
+            <View key={opt.value}>
+              {idx > 0 ? <Separator /> : null}
+              <Pressable
+                onPress={() => setRunningAgentReply(opt.value)}
+                className={cn(
+                  "min-h-12 flex-row items-center gap-3 px-4 py-3 active:bg-secondary",
+                  opt.value === runningAgentReply && "bg-brand/10",
+                )}
+              >
+                <RadioGroupItem value={opt.value} />
+                <View className="flex-1">
+                  <Text className="text-body font-medium text-foreground">
+                    {t(opt.titleKey)}
+                  </Text>
+                  <Text className="text-caption text-muted-foreground mt-0.5">
+                    {t(opt.hintKey)}
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
+          ))}
+        </RadioGroup>
       </SectionGroup>
 
       <SectionGroup title={t("settings.language")}>

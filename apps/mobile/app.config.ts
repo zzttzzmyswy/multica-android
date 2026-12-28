@@ -37,7 +37,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         ? "Multica (Staging)"
         : "Multica (Dev)",
     slug: "multica-mobile",
-    version: "0.6.170",
+    version: "0.6.171",
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: "multica",
@@ -54,7 +54,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Convention: minor*100 + patch — keep it monotonic with every
       // `version` bump so self-hosted APK updates always upgrade. Shown as the
       // About-page "build" number (Constants.platform.android.versionCode).
-      versionCode: 770,
+      versionCode: 771,
       // Adaptive icon: separate full-bleed background + centered foreground so
       // Android launchers can mask them into circles / squiggles cleanly.
       adaptiveIcon: {
@@ -130,6 +130,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // runtime) into the APK's assets at prebuild time — same gitignored-
       // android/ reasoning as the mermaid plugin above. Rich-content, MYS-1005.
       "./plugins/with-katex-asset.js",
+      // Copies jszip.min.js + docx-preview.min.js (offline DOCX page-preview
+      // runtime) into the APK's assets at prebuild time.
+      "./plugins/with-docx-asset.js",
       // Pins com.facebook.fbjni:fbjni to React Native's own version. shiki-engine
       // declares it as a dynamic "+" version, so an upstream release can silently
       // produce an APK that dies at startup (0.8.1 did). See the plugin.

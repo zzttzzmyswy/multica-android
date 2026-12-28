@@ -44,6 +44,7 @@ import { standaloneAttachments } from "@/lib/attachment-dedup";
 import { attachmentKind } from "@/lib/attachment-kind";
 import { HtmlAttachmentPreview } from "@/components/rich-content/html-attachment";
 import { TextAttachmentPreview } from "@/components/rich-content/text-attachment";
+import { DocxAttachmentPreview } from "@/components/rich-content/docx-attachment";
 import { FileCard } from "@/components/issue/attachment-file-card";
 import { MarkdownImage } from "@/lib/markdown/markdown-image";
 import type { DownloadSource } from "@/lib/download-store";
@@ -95,6 +96,19 @@ export const CommentAttachmentList = memo(function CommentAttachmentList({
               uri={attachment.url}
               alt={attachment.filename}
               attachments={attachments}
+            />
+          );
+        }
+        if (kind === "docx") {
+          return (
+            <DocxAttachmentPreview
+              key={attachment.id}
+              attachmentId={attachment.id}
+              filename={attachment.filename}
+              downloadUrl={attachment.download_url}
+              contentType={attachment.content_type}
+              sizeBytes={attachment.size_bytes}
+              source={source}
             />
           );
         }

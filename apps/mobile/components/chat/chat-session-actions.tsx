@@ -14,16 +14,27 @@ interface Props {
   showMore: boolean;
   onMorePress: () => void;
   onNewPress: () => void;
+  showFind?: boolean;
+  onFindPress?: () => void;
 }
 
 export function ChatSessionActions({
   showMore,
   onMorePress,
   onNewPress,
+  showFind = false,
+  onFindPress,
 }: Props) {
   const { t } = useTranslation();
   return (
     <>
+      {showFind && onFindPress ? (
+        <IconButton
+          name="search-outline"
+          onPress={onFindPress}
+          accessibilityLabel={t("chat.find.open")}
+        />
+      ) : null}
       {showMore ? (
         <IconButton
           name="ellipsis-horizontal"

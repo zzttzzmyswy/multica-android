@@ -18,7 +18,14 @@
  */
 import { create } from "zustand";
 
-export type MentionTargetType = "member" | "agent" | "squad" | "all" | "issue";
+export type MentionTargetType =
+  | "member"
+  | "agent"
+  | "squad"
+  | "all"
+  | "issue"
+  | "project"
+  | "doc";
 
 export interface MentionChipDraft {
   type: MentionTargetType;

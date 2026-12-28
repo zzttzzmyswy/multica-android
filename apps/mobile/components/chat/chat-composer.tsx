@@ -35,6 +35,10 @@ import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 import type { ChatSkillInput } from "@/lib/slash-command";
+import {
+  resolveCanSteerDraft,
+  type RunningReplyMode,
+} from "@/lib/composer-actions";
 import { MessageComposer } from "@/components/composer/message-composer";
 import type { RestoreRequest } from "@/components/composer/message-composer";
 import { ChatProjectContextRow } from "@/components/chat/chat-project-context-row";
@@ -50,7 +54,11 @@ interface Props {
   /** Send the serialised markdown content + the completed attachments'
    *  server ids. Caller resets the input by setting `value=""` after a
    *  successful send. */
-  onSend: (content: string, attachmentIds: string[]) => Promise<void> | void;
+  onSend: (
+    content: string,
+    attachmentIds: string[],
+    options?: { queue?: boolean },
+  ) => Promise<void> | void;
   /** Cancel the in-flight agent task. Only callable while `sending===true`. */
   onStop: () => void;
   /** True while an agent task is running for the active session. The
@@ -58,17 +66,14 @@ interface Props {
   sending: boolean;
   /** Queued tasks remain busy, but do not expose Stop without draft restore. */
   allowStop?: boolean;
-  /** `pendingTask.supports_queue === true` — the running turn accepts
-   *  follow-ups, so the trailing slot becomes "Queue message" once the
-   *  composer holds content (web chat-input's `allowSubmitWhileRunning`).
-   *  Without it a follow-up could only ever be typed after the turn ended,
-   *  which left the queue UI unreachable — nothing on the phone could
-   *  enqueue. */
+  /** `pendingTask.supports_queue === true` — the running turn accepts follow-ups. */
   queueSendEnabled?: boolean;
-  /** The active agent's embedded skills (`Agent.skills`). Drives the `/`
-   *  skill picker (MYS-682): typing a trailing `/` lists them; picking one
-   *  inserts `/{name} ` verbatim. Empty when the agent has no skills — the
-   *  slash menu then stays quiet. */
+  /** Server-confirmed steering capability (`pendingTask.can_supplement`). */
+  canSteerWhileSending?: boolean;
+  /** User preference for default reply behavior while an agent is running. */
+  defaultReplyMode?: RunningReplyMode;
+  /** The active agent's embedded skills (`Agent.skills`). Drives the `$`
+   *  independent skill picker alongside workspace skills for ephemeral mounting. */
   activeAgentSkills?: ChatSkillInput[];
   /** Hard-disable typing + send. Used when there's no usable agent in the
    *  workspace or the session is archived (legacy). */
@@ -106,6 +111,8 @@ export function ChatComposer({
   sending,
   allowStop = true,
   queueSendEnabled = false,
+  canSteerWhileSending,
+  defaultReplyMode = "steer",
   disabled = false,
   disabledReason,
   activeAgentSkills,
@@ -124,13 +131,13 @@ export function ChatComposer({
     async ({
       content,
       attachmentIds,
+      queue,
     }: {
       content: string;
       attachmentIds: string[];
+      queue?: boolean;
     }) => {
-      // `onSend` may be sync or async; await is safe in both cases. If it
-      // throws, MessageComposer's catch restores text + chips.
-      await onSend(content, attachmentIds);
+      await onSend(content, attachmentIds, queue ? { queue: true } : undefined);
     },
     [onSend],
   );
@@ -178,7 +185,19 @@ export function ChatComposer({
         disabledReason={disabledReason}
         isSending={sending}
         allowSubmitWhileRunning={queueSendEnabled}
-        slashSkills={activeAgentSkills}
+        canSteerWhileSending={resolveCanSteerDraft(canSteerWhileSending, value)}
+        defaultReplyMode={defaultReplyMode}
+        queueAction={{
+          queueAccessibilityLabel: t("a11y.queueSend"),
+          steerAccessibilityLabel: t("chat.steer.actionLabel"),
+          queueLabel: t("chat.steer.afterRun"),
+          steerLabel: t("chat.steer.steerNow"),
+          cancelLabel: t("common.cancel"),
+        }}
+        skillPicker={{
+          mode: "execute",
+          targetSkills: activeAgentSkills ?? [],
+        }}
         renderStop={allowStop ? () => <StopButton onPress={handleStop} /> : undefined}
         manageKeyboard={false}
         restoreRequest={restoreRequest}

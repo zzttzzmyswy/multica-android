@@ -23,6 +23,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
+import { invalidateRuntimeRateLimits } from "@/data/queries/runtime-rate-limits";
 import { workingAgentsKeys } from "@/data/queries/working-agents";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 
@@ -62,6 +63,13 @@ export function usePresenceRealtime() {
         // fresh runtime list anyway, and the 30s wall-clock tick masks the
         // gap. Heartbeats deliberately omitted.
         ws.on("daemon:register", invalidateRuntimes),
+        ws.on("runtime:rate_limits_updated", (payload) => {
+          invalidateRuntimeRateLimits(
+            queryClient,
+            wsId,
+            payload?.runtime_id ?? null,
+          );
+        }),
 
         // Agent identity churn — visible in pickers / chat header straight
         // away, so invalidate the cached list.
@@ -86,6 +94,7 @@ export function usePresenceRealtime() {
         ws.onReconnect(() => {
           invalidateRuntimes();
           invalidateTaskCaches();
+          invalidateRuntimeRateLimits(queryClient, wsId);
         }),
       ];
     },
