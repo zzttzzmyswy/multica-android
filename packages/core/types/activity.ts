@@ -1,4 +1,11 @@
-import type { AgentQuestionFields, CommentAuthorType, Reaction } from "./comment";
+import type {
+  AgentQuestionFields,
+  CommentAuthorType,
+  CommentReplyActionFields,
+  CommentSupplementReceipt,
+  CommentSupplementStatus,
+  Reaction,
+} from "./comment";
 import type { Attachment } from "./attachment";
 
 export interface AssigneeFrequencyEntry {
@@ -7,12 +14,14 @@ export interface AssigneeFrequencyEntry {
   frequency: number;
 }
 
-export interface TimelineEntry extends AgentQuestionFields {
+export interface TimelineEntry extends AgentQuestionFields, CommentReplyActionFields {
   type: "activity" | "comment";
   id: string;
   actor_type: string;
   actor_id: string;
   created_at: string;
+  actor_name?: string;
+  actor_avatar_url?: string;
   // Activity fields
   action?: string;
   details?: Record<string, unknown>;
@@ -32,8 +41,18 @@ export interface TimelineEntry extends AgentQuestionFields {
   attachments?: Attachment[];
   resolved_at?: string | null;
   resolved_by_type?: CommentAuthorType | null;
-  resolved_by_id?: string | null;
+  resolved_by_id?: CommentAuthorType | string | null;
+  pinned_at?: string | null;
+  pinned_by_type?: CommentAuthorType | null;
+  pinned_by_id?: string | null;
   source_task_id?: string | null;
+  handoff_foldable?: boolean;
+  supplements?: CommentSupplementReceipt[];
+  supplement_task_id?: string;
+  supplement_status?: CommentSupplementStatus;
+  supplement_failure_reason?: string;
+  supplement_delivered_at?: string;
+  optimistic_status?: "pending" | "failed";
   /**
    * Set only on a comment deleted while it still had replies: the server keeps
    * it as an empty tombstone so the replies keep their parent. Servers that

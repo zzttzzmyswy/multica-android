@@ -362,6 +362,18 @@ export const issueChildrenOptions = (wsId: string | null, id: string) =>
   });
 
 /**
+ * Full visible parent-child task tree containing `id` (`GET /api/issues/:id/tree`).
+ * Callers MUST gate `enabled` on the tree modal being open so opening issue
+ * detail never fires an extra request on the critical path.
+ */
+export const issueTreeOptions = (wsId: string | null, id: string) =>
+  queryOptions({
+    queryKey: issueKeys.tree(wsId, id),
+    queryFn: ({ signal }) => api.getIssueTree(id, { signal }),
+    enabled: !!wsId && !!id,
+  });
+
+/**
  * Both sides of an issue's duplicate relation (MUL-7349): the original it
  * duplicates, and the issues marked as duplicates of it.
  *

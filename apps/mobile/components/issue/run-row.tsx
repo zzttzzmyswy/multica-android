@@ -17,7 +17,8 @@
  * `ChatTimeline` fold. Empty logs surface `runs.noLogs` / `runs.noLogsYet`.
  */
 import { useMemo, useState } from "react";
-import { Alert, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { AgentTask } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -30,10 +31,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { RunLog } from "./run-log";
+import { RunCancelButton } from "./run-cancel-button";
 import { RerunButton } from "./rerun-button";
-import { useCancelTask } from "@/data/mutations/issues";
 import { useActorLookup } from "@/data/use-actor-name";
 import { useRunWakeup } from "@/data/queries/run-wakeup";
+import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTimeAgo } from "@/lib/time-ago";
 import { useTranslation } from "@/lib/i18n/react";
 import { summarizeTaskUsage } from "@/lib/task-usage";
@@ -41,6 +43,10 @@ import { useCustomPricingStore } from "@/lib/custom-pricing-store";
 import { canRerunRun } from "@/lib/run-retry";
 import { runDurationLabel, runUsageParts } from "@/lib/run-row-meta";
 import { runTriggerLabel, wakeupRunLabel } from "@/lib/run-trigger-label";
+import {
+  isCancellableRunStatus,
+  runTranscriptRoute,
+} from "@/lib/run-transcript";
 import {
   failureNeedsAction,
   isCancelledOutcome,
@@ -67,6 +73,7 @@ export function RunRow({ task, issueId }: Props) {
   const { resolveActorName } = useActorLookup();
   const agentName = actorNameText(resolveActorName("agent", task.agent_id));
   const { t } = useTranslation();
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   // `catalogs` is gated on this being a wakeup run: only those build the
   // "Wakeup · <condition>" sentence, and a condition can name a label or a
   // property. An ordinary run never reaches that branch, so arming the two
@@ -78,6 +85,14 @@ export function RunRow({ task, issueId }: Props) {
   const timeAgo = useTimeAgo();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const isActive = ACTIVE_STATUSES.includes(task.status);
+  const isCancellable = isCancellableRunStatus(task.status);
+  const openFullTranscript = () => {
+    if (wsSlug) {
+      router.push(runTranscriptRoute(wsSlug, issueId, task.id));
+    } else {
+      setTranscriptOpen(true);
+    }
+  };
   // A wakeup run's stored summary is the rule's INSTRUCTION, so quoting it
   // would describe what the agent was told, not why it ran. The rule — when
   // the issue still has it — names the condition instead; when it does not,
@@ -190,7 +205,7 @@ export function RunRow({ task, issueId }: Props) {
   // Active tasks expand into a live, polled trace (matching web's live
   // transcript affordance); the Cancel action sits beside — never inside —
   // the expandable area so tapping either one does exactly what it says.
-  if (isActive) {
+  if (isActive || isCancellable) {
     return (
       <Collapsible>
         <View className="flex-row items-center">
@@ -212,12 +227,12 @@ export function RunRow({ task, issueId }: Props) {
             </Pressable>
           </CollapsibleTrigger>
           <View className="flex-row items-center gap-1 pl-2 pr-1">
-            <TranscriptButton onPress={() => setTranscriptOpen(true)} />
-            <CancelButton taskId={task.id} issueId={issueId} />
+            <TranscriptButton onPress={openFullTranscript} />
+            <RunCancelButton taskId={task.id} issueId={issueId} />
           </View>
         </View>
         <CollapsibleContent>
-          <RunLog taskId={task.id} live />
+          <RunLog taskId={task.id} issueId={issueId} live />
         </CollapsibleContent>
       </Collapsible>
     );
@@ -247,14 +262,14 @@ export function RunRow({ task, issueId }: Props) {
           </Pressable>
         </CollapsibleTrigger>
         <View className="flex-row items-center gap-1 pl-2 pr-1">
-          <TranscriptButton onPress={() => setTranscriptOpen(true)} />
+          <TranscriptButton onPress={openFullTranscript} />
           {canRerunRun(task.status) ? (
             <RerunButton taskId={task.id} issueId={issueId} />
           ) : null}
         </View>
       </View>
       <CollapsibleContent>
-        <RunLog taskId={task.id} />
+        <RunLog taskId={task.id} issueId={issueId} />
       </CollapsibleContent>
     </Collapsible>
   );
@@ -340,56 +355,6 @@ function TranscriptButton({ onPress }: { onPress: () => void }) {
       className="rounded-md p-1.5 active:opacity-70"
     >
       <Ionicons name="document-text-outline" size={16} color={theme.mutedForeground} />
-    </Pressable>
-  );
-}
-
-function CancelButton({
-  taskId,
-  issueId,
-}: {
-  taskId: string;
-  issueId: string;
-}) {
-  const mutation = useCancelTask(issueId);
-  const { t } = useTranslation();
-  // The row is not removed while the stop is in flight (MYS-2538), so the
-  // button has to say what is happening instead of relying on the row
-  // disappearing. `isPending` covers the HTTP round trip; `isSuccess` covers the
-  // window before the authoritative task list lands, when the row is still on
-  // screen showing a `running` status the server has already moved past.
-  const stopping = mutation.isPending || mutation.isSuccess;
-
-  const onPress = () => {
-    if (stopping) return;
-    Alert.alert(
-      t("runs.cancelTaskTitle"),
-      t("runs.cancelTaskMessage"),
-      [
-        { text: t("runs.keepRunning"), style: "cancel" },
-        {
-          text: t("runs.cancelTask"),
-          style: "destructive",
-          onPress: () => mutation.mutate(taskId),
-        },
-      ],
-    );
-  };
-
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={stopping}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: stopping, busy: mutation.isPending }}
-      accessibilityLabel={
-        stopping ? t("runs.cancelling") : t("runs.cancel")
-      }
-      className="px-3 py-1.5 rounded-md bg-secondary active:opacity-70"
-    >
-      <Text className="text-caption font-medium text-foreground">
-        {stopping ? t("runs.cancelling") : t("runs.cancel")}
-      </Text>
     </Pressable>
   );
 }

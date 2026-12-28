@@ -65,6 +65,107 @@ const QUESTION_OPTION_KEYS = new Set(["id", "label", "description", "recommended
 const QUESTION_ANSWER_KEYS = new Set(["question_comment_id", "answers", "annotations", "note"]);
 const QUESTION_ANSWER_ITEM_KEYS = new Set(["question_id", "option_ids", "other"]);
 const QUESTION_ANNOTATION_KEYS = new Set(["quote", "note"]);
+const PRIORITY_VALUES = new Set(["urgent", "high", "medium", "low", "none"]);
+const SUPPLEMENT_STATUS_VALUES = new Set([
+  "pending",
+  "delivering",
+  "delivered",
+  "failed",
+]);
+const REPLY_ACTION_SET_STATUS_KEYS = new Set(["type", "status"]);
+const REPLY_ACTION_MARK_DUPLICATE_KEYS = new Set([
+  "type",
+  "duplicate_of_issue_id",
+  "duplicate_of_identifier",
+]);
+const REPLY_ACTION_ASSIGN_KEYS = new Set([
+  "type",
+  "assignee_type",
+  "assignee_id",
+]);
+const REPLY_ACTION_SET_PRIORITY_KEYS = new Set(["type", "priority"]);
+const REPLY_ACTION_RESOLVE_KEYS = new Set(["type"]);
+const SUPPLEMENT_RECEIPT_KEYS = new Set([
+  "task_id",
+  "agent_id",
+  "status",
+  "failure_reason",
+  "delivered_at",
+]);
+
+function isExactReplyActions(ra: unknown): boolean {
+  if (ra === undefined || ra === null) return true;
+  if (!Array.isArray(ra)) return false;
+  for (let i = 0; i < ra.length; i++) {
+    const item = ra[i];
+    if (!isPlainObject(item) || typeof item.type !== "string") return false;
+    switch (item.type) {
+      case "set_status":
+        if (!hasOnlyKeys(item, REPLY_ACTION_SET_STATUS_KEYS)) return false;
+        if (typeof item.status !== "string" || item.status.length === 0) return false;
+        break;
+      case "mark_duplicate":
+        if (!hasOnlyKeys(item, REPLY_ACTION_MARK_DUPLICATE_KEYS)) return false;
+        if (
+          typeof item.duplicate_of_issue_id !== "string" ||
+          item.duplicate_of_issue_id.length === 0
+        ) {
+          return false;
+        }
+        if (
+          item.duplicate_of_identifier !== undefined &&
+          typeof item.duplicate_of_identifier !== "string"
+        ) {
+          return false;
+        }
+        break;
+      case "assign":
+        if (!hasOnlyKeys(item, REPLY_ACTION_ASSIGN_KEYS)) return false;
+        if (item.assignee_type !== undefined && typeof item.assignee_type !== "string") {
+          return false;
+        }
+        if (item.assignee_id !== undefined && typeof item.assignee_id !== "string") {
+          return false;
+        }
+        break;
+      case "set_priority":
+        if (!hasOnlyKeys(item, REPLY_ACTION_SET_PRIORITY_KEYS)) return false;
+        if (typeof item.priority !== "string" || !PRIORITY_VALUES.has(item.priority)) {
+          return false;
+        }
+        break;
+      case "resolve_thread":
+        if (!hasOnlyKeys(item, REPLY_ACTION_RESOLVE_KEYS)) return false;
+        break;
+      default:
+        // Unknown future action type: delegate to Zod so per-item filtering
+        // drops only the unknown action instead of keeping it verbatim.
+        return false;
+    }
+  }
+  return true;
+}
+
+function isExactSupplements(sup: unknown): boolean {
+  if (sup === undefined) return true;
+  if (!Array.isArray(sup)) return false;
+  for (let i = 0; i < sup.length; i++) {
+    const rec = sup[i];
+    if (!isPlainObject(rec) || !hasOnlyKeys(rec, SUPPLEMENT_RECEIPT_KEYS)) return false;
+    if (typeof rec.task_id !== "string") return false;
+    if (typeof rec.status !== "string" || !SUPPLEMENT_STATUS_VALUES.has(rec.status)) {
+      return false;
+    }
+    if (rec.agent_id !== undefined && typeof rec.agent_id !== "string") return false;
+    if (rec.failure_reason !== undefined && typeof rec.failure_reason !== "string") {
+      return false;
+    }
+    if (rec.delivered_at !== undefined && typeof rec.delivered_at !== "string") {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Returns true when `q` is already in exact Zod-parsed shape (zero coercion,
@@ -184,23 +285,34 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       }
     }
 
-    // Complex nested agent question fields: zero-cost check when absent;
-    // clean server payloads stay on the zero-clone fast path; any coercion or
-    // malformed nested field delegates to `TimelineEntriesSchema` so `.catch()`
-    // semantics stay identical.
+    // Complex nested agent question & reply action / supplement fields:
+    // zero-cost check when absent; clean server payloads stay on the
+    // zero-clone fast path; any coercion or unknown item delegates to
+    // `TimelineEntriesSchema` so per-item filtering / `.catch()` parity holds.
     const q = item.question;
     if (q !== undefined && !isExactAgentQuestion(q)) return null;
     const qa = item.question_answer;
     if (qa !== undefined && !isExactAgentQuestionAnswer(qa)) return null;
+    const ra = item.reply_actions;
+    if (ra !== undefined && !isExactReplyActions(ra)) return null;
+    const sup = item.supplements;
+    if (sup !== undefined && !isExactSupplements(sup)) return null;
 
     // `.catch(undefined)` parity for `revision`, `deleted_at`, and scalar
-    // agent question metadata: valid payloads need zero allocation; only a
-    // drifted value clones.
+    // agent question / reply action / handoff metadata: valid payloads need
+    // zero allocation; only a drifted value clones.
     const rev = item.revision;
     const del = item.deleted_at;
     const qAt = item.question_answered_at;
     const qCid = item.question_answer_comment_id;
     const qDis = item.question_dismissed;
+    const raText = item.reply_actions_text;
+    const hf = item.handoff_foldable;
+    const pinAt = item.pinned_at;
+    const supTid = item.supplement_task_id;
+    const supSt = item.supplement_status;
+    const supErr = item.supplement_failure_reason;
+    const supDel = item.supplement_delivered_at;
     const badRevision =
       rev !== undefined && (typeof rev !== "number" || !Number.isFinite(rev));
     const badDeletedAt =
@@ -211,13 +323,32 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       qCid !== undefined && qCid !== null && typeof qCid !== "string";
     const badQuestionDismissed =
       qDis !== undefined && typeof qDis !== "boolean";
+    const badReplyActionsText =
+      raText !== undefined && raText !== null && typeof raText !== "string";
+    const badHandoffFoldable =
+      hf !== undefined && typeof hf !== "boolean";
+    const badPinnedAt =
+      pinAt !== undefined && pinAt !== null && typeof pinAt !== "string";
+    const badSupTid = supTid !== undefined && typeof supTid !== "string";
+    const badSupSt =
+      supSt !== undefined &&
+      (typeof supSt !== "string" || !SUPPLEMENT_STATUS_VALUES.has(supSt));
+    const badSupErr = supErr !== undefined && typeof supErr !== "string";
+    const badSupDel = supDel !== undefined && typeof supDel !== "string";
 
     if (
       badRevision ||
       badDeletedAt ||
       badQuestionAnsweredAt ||
       badQuestionAnswerCommentId ||
-      badQuestionDismissed
+      badQuestionDismissed ||
+      badReplyActionsText ||
+      badHandoffFoldable ||
+      badPinnedAt ||
+      badSupTid ||
+      badSupSt ||
+      badSupErr ||
+      badSupDel
     ) {
       if (!cloned) cloned = (raw as TimelineEntry[]).slice();
       const copy: Record<string, unknown> = { ...item };
@@ -226,6 +357,13 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       if (badQuestionAnsweredAt) copy.question_answered_at = undefined;
       if (badQuestionAnswerCommentId) copy.question_answer_comment_id = undefined;
       if (badQuestionDismissed) copy.question_dismissed = undefined;
+      if (badReplyActionsText) copy.reply_actions_text = undefined;
+      if (badHandoffFoldable) copy.handoff_foldable = undefined;
+      if (badPinnedAt) copy.pinned_at = undefined;
+      if (badSupTid) copy.supplement_task_id = undefined;
+      if (badSupSt) copy.supplement_status = undefined;
+      if (badSupErr) copy.supplement_failure_reason = undefined;
+      if (badSupDel) copy.supplement_delivered_at = undefined;
       cloned[i] = copy as unknown as TimelineEntry;
     }
   }

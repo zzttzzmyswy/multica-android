@@ -126,8 +126,25 @@ import { ActivityRow } from "./activity-row";
 import {
   VirtualizedCommentPart,
   VirtualizedCommentsFoldBar,
+  VirtualizedHandoffCollapseBar,
+  VirtualizedHandoffFoldBar,
   VirtualizedResolvedThreadBar,
+  MobileTopLevelHandoffCollapseBar,
+  MobileTopLevelHandoffFoldBar,
 } from "./comment-card";
+import {
+  indexSquadHandoffs,
+  isProtectedRunStatus,
+  partitionThreadHandoffRows,
+  partitionTopLevelHandoffs,
+  resolveHandoffDisplayUnits,
+  type HandoffFoldSummary,
+  type HandoffTaskRef,
+} from "@multica/core/issues/agent-handoff-fold";
+import {
+  selectMobileExpandedHandoffs,
+  useMobileHandoffExpandStore,
+} from "@/data/stores/handoff-expand-store";
 import { TimelineSharedProvider } from "./timeline-shared-context";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
 import { useIssueBatchSelectionStore } from "@/data/stores/issue-batch-selection-store";
@@ -161,6 +178,7 @@ import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
 import {
   issueAttachmentsOptions,
   issueChildProgressOptions,
+  issueTasksOptions,
   type ChildProgress,
 } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -203,6 +221,8 @@ interface Props {
    *  section. */
   subIssues?: Issue[];
   wsSlug?: string;
+  /** Opens the full-screen interactive Task Tree modal (when issue has parent or children). */
+  onOpenTree?: () => void;
   /**
    * Remove this issue's duplicate mark (MUL-7349), when it has one. Passed in
    * rather than handled here because the write is a status change on the issue
@@ -297,6 +317,20 @@ type TimelineListItem =
   | { kind: "meta-sections"; key: string }
   | VirtualCommentItem
   | {
+      kind: "top-handoff-fold-bar";
+      key: string;
+      commentIds: string[];
+      summary: HandoffFoldSummary;
+      isFirstTimeline: boolean;
+    }
+  | {
+      kind: "top-handoff-collapse-bar";
+      key: string;
+      commentIds: string[];
+      summary: HandoffFoldSummary;
+      isFirstTimeline: boolean;
+    }
+  | {
       kind: "timeline";
       key: string;
       entry: TimelineEntry;
@@ -354,6 +388,14 @@ function getListItemType(item: TimelineListItem): string {
       return "comment-resolved";
     case "comment-fold-bar":
       return "comment-fold-bar";
+    case "comment-handoff-fold-bar":
+      return `comment-handoff-fold-${item.position}`;
+    case "comment-handoff-collapse-bar":
+      return `comment-handoff-collapse-${item.position}`;
+    case "top-handoff-fold-bar":
+      return "top-handoff-fold-bar";
+    case "top-handoff-collapse-bar":
+      return "top-handoff-collapse-bar";
     case "comment-part":
       return `comment-${item.position}`;
     case "timeline":
@@ -381,6 +423,7 @@ export function TimelineList({
   onRefresh,
   subIssues,
   wsSlug,
+  onOpenTree,
   onUnmarkDuplicate,
   unmarkingDuplicate,
   preferLatest,
@@ -414,6 +457,59 @@ export function TimelineList({
   const { data: issueAttachments } = useQuery(
     issueAttachmentsOptions(wsId, issue.id),
   );
+  const { data: issueTasks = [] } = useQuery(issueTasksOptions(wsId, issue.id));
+
+  // ── Squad intermediate handoff auto-fold (MUL-11552) ──────────────────
+  const handoffsByComment = useMemo(
+    () => indexSquadHandoffs(entries ?? []),
+    [entries],
+  );
+  const handoffTasks = useMemo<readonly HandoffTaskRef[]>(
+    () =>
+      issueTasks.map((task) => ({
+        id: task.id,
+        agent_id: task.agent_id,
+        status: task.status,
+        created_at: task.created_at,
+        trigger_comment_id: task.trigger_comment_id ?? null,
+        coalesced_comment_ids: task.coalesced_comment_ids ?? null,
+        delivered_comment_ids: task.delivered_comment_ids ?? null,
+      })),
+    [issueTasks],
+  );
+  const taskById = useMemo(() => {
+    const map = new Map<string, HandoffTaskRef>();
+    for (const task of handoffTasks) map.set(task.id, task);
+    return map;
+  }, [handoffTasks]);
+  const protectedRunCommentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const task of handoffTasks) {
+      if (!isProtectedRunStatus(task.status)) continue;
+      if (task.trigger_comment_id) set.add(task.trigger_comment_id);
+      if (task.delivered_comment_ids) {
+        for (const cid of task.delivered_comment_ids) set.add(cid);
+      }
+    }
+    return set;
+  }, [handoffTasks]);
+
+  const autoFoldAgentHandoffs = useMobileHandoffExpandStore(
+    (s) => s.autoFoldAgentHandoffs,
+  );
+  const hydrateHandoffPref = useMobileHandoffExpandStore(
+    (s) => s.hydratePreference,
+  );
+  const expandedHandoffs = useMobileHandoffExpandStore(
+    useMemo(() => selectMobileExpandedHandoffs(issue.id), [issue.id]),
+  );
+  const setHandoffsExpanded = useMobileHandoffExpandStore((s) => s.setExpanded);
+  const expandAllHandoffs = useMobileHandoffExpandStore((s) => s.expandAll);
+  const collapseAllHandoffs = useMobileHandoffExpandStore((s) => s.collapseAll);
+
+  useEffect(() => {
+    void hydrateHandoffPref();
+  }, [hydrateHandoffPref]);
   const getImageBlocks = useCallback<() => readonly ImageSequenceBlock[]>(() => {
     const blocks: ImageSequenceBlock[] = [
       { content: issue.description, attachments: issueAttachments },
@@ -629,6 +725,178 @@ export function TimelineList({
     };
     return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
   }, [data, dividerAnchorId]);
+
+  // Partition top-level standalone agent handoffs and thread-level reply
+  // handoffs once per timeline/task change so deep-link / find auto-expansion,
+  // Activity-header toggle counts, and virtualized FlashList rows stay 100%
+  // consistent.
+  const topLevelPartitioned = useMemo(
+    () =>
+      partitionTopLevelHandoffs(
+        dataWithDivider,
+        (row) => {
+          if (row.entry.id === DIVIDER_ID || row.entry.type !== "comment") {
+            return { isDiscussion: false };
+          }
+          const liveReplyCount = row.replies.filter(
+            (r) => !r.deleted_at,
+          ).length;
+          const ownTask = row.entry.source_task_id
+            ? taskById.get(row.entry.source_task_id)
+            : undefined;
+          const hasProtectedRuns =
+            protectedRunCommentIds.has(row.entry.id) ||
+            (ownTask ? isProtectedRunStatus(ownTask.status) : false);
+          return {
+            isDiscussion: true,
+            entry: row.entry,
+            liveReplyCount,
+            hasProtectedRuns,
+            task: ownTask,
+          };
+        },
+        {
+          enabled: autoFoldAgentHandoffs,
+          handoffsByComment,
+          tasks: handoffTasks,
+        },
+      ),
+    [
+      dataWithDivider,
+      autoFoldAgentHandoffs,
+      handoffsByComment,
+      handoffTasks,
+      taskById,
+      protectedRunCommentIds,
+    ],
+  );
+
+  const handoffPartitions = useMemo(() => {
+    const allFoldableIds: string[] = [];
+    const groupIdsByCommentId = new Map<string, string[]>();
+    const unresolvedThreadUnits: ReturnType<
+      typeof partitionThreadHandoffRows<TimelineEntry>
+    >[] = [];
+    if (!autoFoldAgentHandoffs) {
+      return { allFoldableIds, groupIdsByCommentId, unresolvedThreadUnits };
+    }
+    for (const unit of topLevelPartitioned) {
+      if (unit.kind !== "handoff-fold") continue;
+      for (const cid of unit.commentIds) {
+        allFoldableIds.push(cid);
+        groupIdsByCommentId.set(cid, unit.commentIds);
+      }
+    }
+    for (const row of data) {
+      if (row.entry.type !== "comment") continue;
+      const visibleReplies = row.replies.filter((r) => !r.deleted_at);
+      if (visibleReplies.length === 0) continue;
+      const units = partitionThreadHandoffRows(
+        visibleReplies,
+        (reply) => ({
+          entry: reply,
+          task: reply.source_task_id
+            ? taskById.get(reply.source_task_id)
+            : undefined,
+        }),
+        { enabled: true, handoffsByComment, tasks: handoffTasks },
+      );
+      if (!row.entry.resolved_at) {
+        unresolvedThreadUnits.push(units);
+      }
+      for (const unit of units) {
+        if (unit.kind !== "handoff-fold") continue;
+        for (const cid of unit.commentIds) {
+          if (!row.entry.resolved_at) {
+            allFoldableIds.push(cid);
+          }
+          groupIdsByCommentId.set(cid, unit.commentIds);
+        }
+      }
+    }
+    return { allFoldableIds, groupIdsByCommentId, unresolvedThreadUnits };
+  }, [
+    autoFoldAgentHandoffs,
+    topLevelPartitioned,
+    data,
+    taskById,
+    handoffsByComment,
+    handoffTasks,
+  ]);
+
+  const resolvedTopLevel = useMemo(
+    () =>
+      resolveHandoffDisplayUnits(
+        topLevelPartitioned,
+        expandedHandoffs,
+        handoffsByComment,
+      ),
+    [topLevelPartitioned, expandedHandoffs, handoffsByComment],
+  );
+
+  const handoffSummary = useMemo(() => {
+    let foldedNowCount = 0;
+    if (autoFoldAgentHandoffs) {
+      for (const unit of resolvedTopLevel) {
+        if (unit.kind === "handoff-folded") {
+          foldedNowCount += unit.commentIds.length;
+        }
+      }
+      for (const units of handoffPartitions.unresolvedThreadUnits) {
+        const resolved = resolveHandoffDisplayUnits(
+          units,
+          expandedHandoffs,
+          handoffsByComment,
+        );
+        for (const unit of resolved) {
+          if (unit.kind === "handoff-folded") {
+            foldedNowCount += unit.commentIds.length;
+          }
+        }
+      }
+    }
+    return {
+      allFoldableIds: handoffPartitions.allFoldableIds,
+      foldedNowCount,
+    };
+  }, [
+    autoFoldAgentHandoffs,
+    resolvedTopLevel,
+    handoffPartitions,
+    expandedHandoffs,
+    handoffsByComment,
+  ]);
+
+  // Index each `dataWithDivider` row's top-level handoff role in O(N) so
+  // `listItems` can slice the exact `TimelineWindow` `[start, end)` while
+  // rendering folded/expanded top-level handoff bars seamlessly.
+  const topLevelRoleByEntryId = useMemo(() => {
+    const foldedByEntryId = new Map<
+      string,
+      { id: string; commentIds: string[]; summary: HandoffFoldSummary }
+    >();
+    const expandedHeadByEntryId = new Map<
+      string,
+      { id: string; commentIds: string[]; summary: HandoffFoldSummary }
+    >();
+    for (const unit of resolvedTopLevel) {
+      if (unit.kind === "handoff-folded") {
+        const meta = {
+          id: unit.id,
+          commentIds: unit.commentIds,
+          summary: unit.summary,
+        };
+        for (const cid of unit.commentIds) foldedByEntryId.set(cid, meta);
+      } else if (unit.kind === "handoff-expanded" && unit.commentIds.length > 0) {
+        expandedHeadByEntryId.set(unit.commentIds[0]!, {
+          id: unit.id,
+          commentIds: unit.commentIds,
+          summary: unit.summary,
+        });
+      }
+    }
+    return { foldedByEntryId, expandedHeadByEntryId };
+  }, [resolvedTopLevel]);
 
   // Sub-issue batch-selection + nested progress map — only queried when this
   // issue actually has sub-issues so leaf issues pay zero extra overhead.
@@ -872,14 +1140,57 @@ export function TimelineList({
       }
       items.push({ kind: "meta-sections", key: "__meta_sections__" });
     }
-    const flattenOpts = { expandedResolvedIds, foldedRootIds };
+    const flattenOpts = {
+      expandedResolvedIds,
+      foldedRootIds,
+      handoff: {
+        enabled: autoFoldAgentHandoffs,
+        expandedIds: expandedHandoffs,
+        handoffsByComment,
+        tasks: handoffTasks,
+        taskById,
+      },
+    };
     const start = Math.max(0, activeWindow.start);
     const end = Math.min(dataWithDivider.length, activeWindow.end);
+    const emittedFoldGroupIds = new Set<string>();
+    let emittedTimelineCount = 0;
     for (let i = start; i < end; i++) {
       const row = dataWithDivider[i]!;
-      const isFirst = i === start;
+      const isFirst = emittedTimelineCount === 0;
+      const foldedMeta = topLevelRoleByEntryId.foldedByEntryId.get(
+        row.entry.id,
+      );
+      if (foldedMeta) {
+        if (!emittedFoldGroupIds.has(foldedMeta.id)) {
+          emittedFoldGroupIds.add(foldedMeta.id);
+          items.push({
+            kind: "top-handoff-fold-bar",
+            key: `top::${foldedMeta.id}`,
+            commentIds: foldedMeta.commentIds,
+            summary: foldedMeta.summary,
+            isFirstTimeline: isFirst,
+          });
+          emittedTimelineCount += 1;
+        }
+        continue;
+      }
+      const expandedMeta = topLevelRoleByEntryId.expandedHeadByEntryId.get(
+        row.entry.id,
+      );
+      if (expandedMeta) {
+        items.push({
+          kind: "top-handoff-collapse-bar",
+          key: `top::${expandedMeta.id}`,
+          commentIds: expandedMeta.commentIds,
+          summary: expandedMeta.summary,
+          isFirstTimeline: isFirst,
+        });
+        emittedTimelineCount += 1;
+      }
+      const rowIsFirst = emittedTimelineCount === 0;
       if (row.entry.id !== DIVIDER_ID && row.entry.type === "comment") {
-        const parts = flattenCommentThread(row, isFirst, flattenOpts);
+        const parts = flattenCommentThread(row, rowIsFirst, flattenOpts);
         for (let p = 0; p < parts.length; p++) {
           items.push(parts[p]!);
         }
@@ -889,9 +1200,10 @@ export function TimelineList({
           key: row.entry.id,
           entry: row.entry,
           replies: row.replies,
-          isFirstTimeline: isFirst,
+          isFirstTimeline: rowIsFirst,
         });
       }
+      emittedTimelineCount += 1;
     }
     return items;
   }, [
@@ -902,12 +1214,26 @@ export function TimelineList({
     dataWithDivider,
     expandedResolvedIds,
     foldedRootIds,
+    autoFoldAgentHandoffs,
+    expandedHandoffs,
+    handoffsByComment,
+    handoffTasks,
+    taskById,
+    topLevelRoleByEntryId,
   ]);
 
-  // Auto-expand a collapsed resolved or manually folded thread when an inbox
-  // deep-link or in-page find targets it or one of its replies.
+  // Auto-expand a collapsed resolved, manually folded, or Squad-handoff folded
+  // group when an inbox deep-link or in-page find targets it or one of its replies.
   useEffect(() => {
     if (!highlightedId) return;
+    const handoffGroupIds =
+      handoffPartitions.groupIdsByCommentId.get(highlightedId);
+    if (
+      handoffGroupIds &&
+      handoffGroupIds.some((cid) => !expandedHandoffs.has(cid))
+    ) {
+      setHandoffsExpanded(issue.id, handoffGroupIds, true);
+    }
     for (const row of data) {
       if (row.entry.type !== "comment") continue;
       if (
@@ -928,7 +1254,16 @@ export function TimelineList({
         break;
       }
     }
-  }, [highlightedId, data, issue.id, wsId, foldedRootIds]);
+  }, [
+    highlightedId,
+    data,
+    issue.id,
+    wsId,
+    foldedRootIds,
+    handoffPartitions.groupIdsByCommentId,
+    expandedHandoffs,
+    setHandoffsExpanded,
+  ]);
 
   // ── Thread-navigator jump ─────────────────────────────────────────────
   // Land the picked thread's row at the top of the viewport, then flash it
@@ -945,6 +1280,16 @@ export function TimelineList({
     if (!jumpToThreadId || dataWithDivider.length === 0) return;
     const stamp = `${jumpToThreadId}:${jumpNonce ?? ""}`;
     if (lastJumpRef.current === stamp) return;
+
+    const handoffGroupIds =
+      handoffPartitions.groupIdsByCommentId.get(jumpToThreadId);
+    if (
+      handoffGroupIds &&
+      handoffGroupIds.some((cid) => !expandedHandoffs.has(cid))
+    ) {
+      setHandoffsExpanded(issue.id, handoffGroupIds, true);
+      return;
+    }
 
     const targetRow = data.find(
       (row) =>
@@ -1021,6 +1366,9 @@ export function TimelineList({
     listItems,
     expandedResolvedIds,
     foldedRootIds,
+    handoffPartitions.groupIdsByCommentId,
+    expandedHandoffs,
+    setHandoffsExpanded,
     issue.id,
     wsId,
   ]);
@@ -1120,6 +1468,18 @@ export function TimelineList({
     }
 
     if (dataWithDivider.length === 0) return;
+    // If an in-page find match hits a comment inside a folded Squad handoff
+    // group (top-level or thread-level), auto-expand that group first so the
+    // next commit lands directly on the matched comment without skipping it.
+    const findHandoffGroupIds =
+      handoffPartitions.groupIdsByCommentId.get(findTargetId);
+    if (
+      findHandoffGroupIds &&
+      findHandoffGroupIds.some((cid) => !expandedHandoffs.has(cid))
+    ) {
+      setHandoffsExpanded(issue.id, findHandoffGroupIds, true);
+      return;
+    }
     const index = listItems.findIndex((row) => {
       if (row.kind === "timeline") {
         return (
@@ -1198,6 +1558,10 @@ export function TimelineList({
     activeWindow.includeHeader,
     dataWithDivider,
     listItems,
+    handoffPartitions.groupIdsByCommentId,
+    expandedHandoffs,
+    setHandoffsExpanded,
+    issue.id,
   ]);
 
   // ── Offscreen open Agent Question tracking (MUL-11773) ───────────────
@@ -1396,6 +1760,7 @@ export function TimelineList({
         onSegmentLayout={onSegmentLayout}
         descriptionFlashRect={descriptionFlashRect}
         wsSlug={wsSlug}
+        onOpenTree={onOpenTree}
       />
     ) : (
       <OlderTimelineHeader
@@ -1429,7 +1794,13 @@ export function TimelineList({
     ({ item }: { item: TimelineListItem }) => {
       switch (item.kind) {
         case "subissue-header":
-          return <IssueChildrenHeader issueId={issue.id} wsSlug={wsSlug} />;
+          return (
+            <IssueChildrenHeader
+              issueId={issue.id}
+              wsSlug={wsSlug}
+              onOpenTree={onOpenTree}
+            />
+          );
         case "subissue-stage":
           return <SubIssueStageHeader stage={item.stage} />;
         case "subissue-row":
@@ -1450,6 +1821,19 @@ export function TimelineList({
               deliverableSource={deliverableSource}
               subIssueCount={subIssues ? subIssues.length : null}
               timelineLoading={timelineLoading}
+              handoffFoldCount={
+                autoFoldAgentHandoffs
+                  ? handoffSummary.allFoldableIds.length
+                  : 0
+              }
+              handoffFoldedNowCount={handoffSummary.foldedNowCount}
+              onToggleAllHandoffs={() => {
+                if (handoffSummary.foldedNowCount === 0) {
+                  collapseAllHandoffs(issue.id);
+                } else {
+                  expandAllHandoffs(issue.id, handoffSummary.allFoldableIds);
+                }
+              }}
             />
           );
         case "comment-resolved-bar": {
@@ -1474,6 +1858,54 @@ export function TimelineList({
               rootResolved={item.rootResolved}
             />
           );
+        case "comment-handoff-fold-bar":
+          return (
+            <VirtualizedHandoffFoldBar
+              summary={item.summary}
+              position={item.position}
+              rootResolved={item.rootResolved}
+              onExpand={() =>
+                setHandoffsExpanded(issue.id, item.commentIds, true)
+              }
+            />
+          );
+        case "comment-handoff-collapse-bar":
+          return (
+            <VirtualizedHandoffCollapseBar
+              summary={item.summary}
+              position={item.position}
+              rootResolved={item.rootResolved}
+              onCollapse={() =>
+                setHandoffsExpanded(issue.id, item.commentIds, false)
+              }
+            />
+          );
+        case "top-handoff-fold-bar": {
+          const rowGapClass = item.isFirstTimeline ? undefined : "mt-3";
+          return (
+            <View className={rowGapClass}>
+              <MobileTopLevelHandoffFoldBar
+                summary={item.summary}
+                onExpand={() =>
+                  setHandoffsExpanded(issue.id, item.commentIds, true)
+                }
+              />
+            </View>
+          );
+        }
+        case "top-handoff-collapse-bar": {
+          const rowGapClass = item.isFirstTimeline ? undefined : "mt-3";
+          return (
+            <View className={rowGapClass}>
+              <MobileTopLevelHandoffCollapseBar
+                summary={item.summary}
+                onCollapse={() =>
+                  setHandoffsExpanded(issue.id, item.commentIds, false)
+                }
+              />
+            </View>
+          );
+        }
         case "comment-part": {
           const rowGapClass =
             item.isRoot && !item.isFirstTimeline ? "mt-3" : undefined;
@@ -1487,6 +1919,7 @@ export function TimelineList({
                 position={item.position}
                 isRoot={item.isRoot}
                 rootResolved={item.rootResolved}
+                threadResolved={item.threadResolved}
                 rootFolded={item.rootFolded}
                 isResolutionReply={item.isResolutionReply}
                 visibleReplyCount={item.visibleReplyCount}
@@ -1520,9 +1953,15 @@ export function TimelineList({
       timelineLoading,
       wsSlug,
       wsId,
+      onOpenTree,
       childProgress,
       sectionSelectionMode,
       highlightedId,
+      autoFoldAgentHandoffs,
+      handoffSummary,
+      setHandoffsExpanded,
+      expandAllHandoffs,
+      collapseAllHandoffs,
     ],
   );
 
@@ -1768,6 +2207,7 @@ const TimelineListHeader = memo(function TimelineListHeader({
   onSegmentLayout,
   descriptionFlashRect,
   wsSlug,
+  onOpenTree,
 }: {
   issue: Issue;
   onUnmarkDuplicate?: () => void;
@@ -1777,6 +2217,7 @@ const TimelineListHeader = memo(function TimelineListHeader({
   onSegmentLayout: (report: MarkdownSegmentLayout) => void;
   descriptionFlashRect: { top: number; left: number; right: number; height: number };
   wsSlug?: string;
+  onOpenTree?: () => void;
 }) {
   return (
     <View>
@@ -1805,7 +2246,11 @@ const TimelineListHeader = memo(function TimelineListHeader({
         />
       </View>
       <IssueReactionRow issue={issue} />
-      <IssueParentSection issue={issue} wsSlug={wsSlug} />
+      <IssueParentSection
+        issue={issue}
+        wsSlug={wsSlug}
+        onOpenTree={onOpenTree}
+      />
     </View>
   );
 });
@@ -1816,14 +2261,21 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
   deliverableSource,
   subIssueCount,
   timelineLoading,
+  handoffFoldCount,
+  handoffFoldedNowCount,
+  onToggleAllHandoffs,
 }: {
   issue: Issue;
   entries: TimelineEntry[] | undefined;
   deliverableSource: DownloadSource;
   subIssueCount: number | null;
   timelineLoading: boolean;
+  handoffFoldCount: number;
+  handoffFoldedNowCount: number;
+  onToggleAllHandoffs: () => void;
 }) {
   const { t } = useTranslation();
+  const palette = useThemePalette();
   // Computed lazily ONLY when the meta-sections FlashList item actually mounts
   // (below sub-issues) and WeakMap-cached by `entries` reference.
   const deliverableFiles = useMemo(
@@ -1862,10 +2314,40 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
           <Text className="text-caption uppercase tracking-wider text-muted-foreground font-medium">
             {t("timeline.activity")}
           </Text>
-          <SubscriptionControl
-            issueId={issue.id}
-            childCount={subIssueCount}
-          />
+          <View className="flex-row items-center gap-2">
+            {handoffFoldCount > 0 ? (
+              <Pressable
+                onPress={onToggleAllHandoffs}
+                accessibilityRole="button"
+                className="flex-row items-center gap-1 rounded-md px-2 py-1 active:bg-secondary"
+              >
+                <Ionicons
+                  name={
+                    handoffFoldedNowCount === 0
+                      ? "eye-off-outline"
+                      : "eye-outline"
+                  }
+                  size={13}
+                  color={palette.mutedForeground}
+                />
+                <Text className="text-caption text-muted-foreground">
+                  {handoffFoldedNowCount === 0
+                    ? t("handoffFold.hideAll")
+                    : handoffFoldedNowCount < handoffFoldCount
+                      ? t("handoffFold.showRemaining", {
+                          count: handoffFoldedNowCount,
+                        })
+                      : t("handoffFold.showAll", {
+                          count: handoffFoldedNowCount,
+                        })}
+                </Text>
+              </Pressable>
+            ) : null}
+            <SubscriptionControl
+              issueId={issue.id}
+              childCount={subIssueCount}
+            />
+          </View>
         </View>
       </View>
       {timelineLoading && (!entries || entries.length === 0) ? (

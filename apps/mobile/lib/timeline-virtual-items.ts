@@ -17,6 +17,13 @@
  *   dividers between replies.
  */
 import type { TimelineEntry } from "@multica/core/types";
+import {
+  partitionThreadHandoffRows,
+  resolveHandoffDisplayUnits,
+  type HandoffFoldSummary,
+  type HandoffTaskRef,
+  type SquadHandoffMeta,
+} from "@multica/core/issues/agent-handoff-fold";
 import { isDeletedComment } from "./comment-deletion";
 import {
   deriveThreadResolution,
@@ -48,6 +55,8 @@ export type VirtualCommentItem =
       position: CommentBubblePosition;
       isRoot: boolean;
       rootResolved: boolean;
+      /** True when the thread is resolved via either its root or a resolution reply. */
+      threadResolved: boolean;
       rootFolded: boolean;
       isResolutionReply: boolean;
       visibleReplyCount: number;
@@ -62,13 +71,41 @@ export type VirtualCommentItem =
       /** True when a resolution reply renders directly below this bar inside the same bubble. */
       hasBottomSibling: boolean;
       rootResolved: boolean;
+    }
+  | {
+      kind: "comment-handoff-fold-bar";
+      key: string;
+      rootId: string;
+      commentIds: string[];
+      summary: HandoffFoldSummary;
+      position: "middle" | "bottom";
+      rootResolved: boolean;
+    }
+  | {
+      kind: "comment-handoff-collapse-bar";
+      key: string;
+      rootId: string;
+      commentIds: string[];
+      summary: HandoffFoldSummary;
+      position: "middle" | "bottom";
+      rootResolved: boolean;
     };
+
+export interface FlattenThreadHandoffOptions {
+  enabled: boolean;
+  expandedIds: ReadonlySet<string> | undefined;
+  handoffsByComment?: ReadonlyMap<string, SquadHandoffMeta>;
+  tasks?: readonly HandoffTaskRef[];
+  taskById?: ReadonlyMap<string, HandoffTaskRef>;
+}
 
 export interface FlattenThreadOptions {
   /** Expanded resolved root comment IDs for the current issue. */
   expandedResolvedIds: ReadonlySet<string> | undefined;
   /** Folded root comment IDs for the current issue. */
   foldedRootIds: ReadonlySet<string> | undefined;
+  /** Optional intermediate Squad handoff folding configuration (MUL-11552). */
+  handoff?: FlattenThreadHandoffOptions;
 }
 
 /**
@@ -91,6 +128,7 @@ export function flattenCommentThread(
   const { entry, replies } = row;
   const resolution = deriveThreadResolution(entry, replies);
   const rootResolved = resolution.kind === "root";
+  const threadResolved = resolution.kind !== "none";
   const replyResolutionId =
     resolution.kind === "reply" ? resolution.resolutionId : null;
   const expanded = opts.expandedResolvedIds?.has(entry.id) ?? false;
@@ -125,6 +163,7 @@ export function flattenCommentThread(
         position: "single",
         isRoot: true,
         rootResolved,
+        threadResolved,
         rootFolded: true,
         isResolutionReply: false,
         visibleReplyCount: visibleReplies.length,
@@ -149,6 +188,7 @@ export function flattenCommentThread(
         position: hasTrailing ? "top" : "single",
         isRoot: true,
         rootResolved,
+        threadResolved,
         rootFolded: false,
         isResolutionReply: false,
         visibleReplyCount: visibleReplies.length,
@@ -176,6 +216,7 @@ export function flattenCommentThread(
         position: "bottom",
         isRoot: false,
         rootResolved,
+        threadResolved,
         rootFolded: false,
         isResolutionReply: true,
         visibleReplyCount: 0,
@@ -197,6 +238,7 @@ export function flattenCommentThread(
         position: "single",
         isRoot: true,
         rootResolved,
+        threadResolved,
         rootFolded: false,
         isResolutionReply: false,
         visibleReplyCount: 0,
@@ -205,26 +247,126 @@ export function flattenCommentThread(
     ];
   }
 
-  const out: VirtualCommentItem[] = new Array(visibleReplies.length + 1);
-  out[0] = {
-    kind: "comment-part",
-    key: entry.id,
-    entry,
-    rootId: entry.id,
-    rootEntry: entry,
-    replies,
-    position: "top",
-    isRoot: true,
-    rootResolved,
-    rootFolded: false,
-    isResolutionReply: false,
-    visibleReplyCount: visibleReplies.length,
-    isFirstTimeline,
-  };
+  const out: VirtualCommentItem[] = [
+    {
+      kind: "comment-part",
+      key: entry.id,
+      entry,
+      rootId: entry.id,
+      rootEntry: entry,
+      replies,
+      position: "top",
+      isRoot: true,
+      rootResolved,
+      threadResolved,
+      rootFolded: false,
+      isResolutionReply: false,
+      visibleReplyCount: visibleReplies.length,
+      isFirstTimeline,
+    },
+  ];
+
+  const handoff = opts.handoff;
+  if (handoff?.enabled) {
+    const taskById = handoff.taskById;
+    const partitioned = partitionThreadHandoffRows(
+      visibleReplies,
+      (reply) => ({
+        entry: reply,
+        task:
+          reply.source_task_id && taskById
+            ? taskById.get(reply.source_task_id)
+            : undefined,
+      }),
+      {
+        enabled: true,
+        handoffsByComment: handoff.handoffsByComment,
+        tasks: handoff.tasks,
+      },
+    );
+    const resolvedUnits = resolveHandoffDisplayUnits(
+      partitioned,
+      handoff.expandedIds,
+      handoff.handoffsByComment,
+    );
+    for (const unit of resolvedUnits) {
+      if (unit.kind === "row") {
+        const reply = unit.row;
+        out.push({
+          kind: "comment-part",
+          key: reply.id,
+          entry: reply,
+          rootId: entry.id,
+          rootEntry: entry,
+          replies: EMPTY_REPLIES,
+          position: "middle",
+          isRoot: false,
+          rootResolved,
+          threadResolved,
+          rootFolded: false,
+          isResolutionReply: reply.id === replyResolutionId,
+          visibleReplyCount: 0,
+          isFirstTimeline: false,
+        });
+      } else if (unit.kind === "handoff-folded") {
+        out.push({
+          kind: "comment-handoff-fold-bar",
+          key: `${entry.id}::${unit.id}`,
+          rootId: entry.id,
+          commentIds: unit.commentIds,
+          summary: unit.summary,
+          position: "middle",
+          rootResolved,
+        });
+      } else {
+        out.push({
+          kind: "comment-handoff-collapse-bar",
+          key: `${entry.id}::${unit.id}`,
+          rootId: entry.id,
+          commentIds: unit.commentIds,
+          summary: unit.summary,
+          position: "middle",
+          rootResolved,
+        });
+        for (const reply of unit.rows) {
+          out.push({
+            kind: "comment-part",
+            key: reply.id,
+            entry: reply,
+            rootId: entry.id,
+            rootEntry: entry,
+            replies: EMPTY_REPLIES,
+            position: "middle",
+            isRoot: false,
+            rootResolved,
+            threadResolved,
+            rootFolded: false,
+            isResolutionReply: reply.id === replyResolutionId,
+            visibleReplyCount: 0,
+            isFirstTimeline: false,
+          });
+        }
+      }
+    }
+    // Give the final rendered part inside this bubble rounded bottom corners.
+    const last = out[out.length - 1];
+    if (last && last.kind !== "comment-resolved-bar" && last.kind !== "comment-fold-bar") {
+      if (last.kind === "comment-part" && !last.isRoot) {
+        last.position = "bottom";
+      } else if (
+        last.kind === "comment-handoff-fold-bar" ||
+        last.kind === "comment-handoff-collapse-bar"
+      ) {
+        last.position = "bottom";
+      }
+    }
+    return out;
+  }
+
   const lastIdx = visibleReplies.length - 1;
   for (let i = 0; i < visibleReplies.length; i++) {
     const reply = visibleReplies[i]!;
-    out[i + 1] = {
+    out.push({
       kind: "comment-part",
       key: reply.id,
       entry: reply,
@@ -234,11 +376,12 @@ export function flattenCommentThread(
       position: i === lastIdx ? "bottom" : "middle",
       isRoot: false,
       rootResolved,
+      threadResolved,
       rootFolded: false,
       isResolutionReply: reply.id === replyResolutionId,
       visibleReplyCount: 0,
       isFirstTimeline: false,
-    };
+    });
   }
   return out;
 }

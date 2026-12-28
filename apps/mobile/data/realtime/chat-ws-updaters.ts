@@ -414,10 +414,24 @@ export function appendTaskMessage(
   qc.setQueryData<TaskMessagePayload[]>(
     chatKeys.taskMessages(payload.task_id),
     (old = []) => {
-      if (old.some((m) => m.seq === payload.seq)) return old;
-      return [...old, payload].sort((a, b) => a.seq - b.seq);
+      const index = old.findIndex((m) => m.seq === payload.seq);
+      if (index === -1) return [...old, payload].sort((a, b) => a.seq - b.seq);
+      // A full copy of a restricted tool call replaces a previously stored
+      // `details_hidden` copy; otherwise keep the existing row untouched.
+      if (!old[index]!.details_hidden || payload.details_hidden) return old;
+      return old.map((m, i) => (i === index ? payload : m));
     },
   );
+}
+
+/**
+ * Cancel any in-flight first load (preserving WS frames received since it
+ * began) and trigger a fresh backfill of the task's execution transcript.
+ */
+export async function refreshTaskMessages(qc: QueryClient, taskId: string) {
+  const queryKey = chatKeys.taskMessages(taskId);
+  await qc.cancelQueries({ queryKey }, { revert: false, silent: true });
+  await qc.invalidateQueries({ queryKey });
 }
 
 // =====================================================

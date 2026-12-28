@@ -12,7 +12,7 @@
  *
  * Theme picker stays inline (3 fixed options, fits in one section).
  */
-import { useReducer, useState, type ComponentProps } from "react";
+import { useEffect, useReducer, useState, type ComponentProps } from "react";
 import { Alert, ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
@@ -21,10 +21,12 @@ import type { Workspace } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { WorkspaceChoiceRow } from "@/components/workspace/workspace-choice-row";
 import { SettingsTimezonePicker } from "@/components/settings/timezone-picker";
+import { useMobileHandoffExpandStore } from "@/data/stores/handoff-expand-store";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useFeatureEnabled } from "@/data/queries/config";
 import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@/lib/billing-capability";
@@ -76,6 +78,18 @@ export default function SettingsPage() {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [timezoneOpen, setTimezoneOpen] = useState(false);
   const effectiveTimezone = resolveViewingTimezone(user);
+  const autoFoldAgentHandoffs = useMobileHandoffExpandStore(
+    (s) => s.autoFoldAgentHandoffs,
+  );
+  const setAutoFoldAgentHandoffs = useMobileHandoffExpandStore(
+    (s) => s.setAutoFoldAgentHandoffs,
+  );
+  const hydrateHandoffPref = useMobileHandoffExpandStore(
+    (s) => s.hydratePreference,
+  );
+  useEffect(() => {
+    void hydrateHandoffPref();
+  }, [hydrateHandoffPref]);
 
   const onSwitch = async (ws: Workspace) => {
     if (ws.slug === currentSlug) return;
@@ -377,6 +391,29 @@ export default function SettingsPage() {
           title={t("settings.appearance.typeTitle")}
           subtitle={t("settings.appearance.typeSubtitle")}
         />
+      </SectionGroup>
+
+      <SectionGroup title={t("settings.preferencesTitle")}>
+        <Pressable
+          onPress={() => setAutoFoldAgentHandoffs(!autoFoldAgentHandoffs)}
+          className="flex-row items-center gap-3 px-4 py-3.5 active:bg-secondary"
+        >
+          <View className="flex-1">
+            <Text className="text-title-sm font-medium text-foreground">
+              {t("settings.preferences.autoFoldAgentHandoffsTitle")}
+            </Text>
+            <Text className="text-caption text-muted-foreground mt-0.5">
+              {t("settings.preferences.autoFoldAgentHandoffsHint")}
+            </Text>
+          </View>
+          <Switch
+            checked={autoFoldAgentHandoffs}
+            onCheckedChange={setAutoFoldAgentHandoffs}
+            accessibilityLabel={t(
+              "settings.preferences.autoFoldAgentHandoffsTitle",
+            )}
+          />
+        </Pressable>
       </SectionGroup>
 
       <SectionGroup title={t("settings.language")}>

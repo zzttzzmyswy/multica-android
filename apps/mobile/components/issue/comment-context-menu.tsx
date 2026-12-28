@@ -41,6 +41,7 @@ import {
 } from "@/data/mutations/issues";
 import { QUICK_EMOJIS } from "@/lib/quick-emojis";
 import { commentDeleteKeepsReplies } from "@/lib/comment-deletion";
+import { commentVisibleText } from "@/lib/comment-reply-actions";
 import { serverConfigOptions } from "@/data/queries/config";
 import { canManageRole } from "@/lib/member-guards";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
@@ -162,7 +163,8 @@ function useCommentLongPressCore(
     );
     const isRoot = !entry.parent_id;
     const resolved = !!entry.resolved_at;
-    const hasContent = !!entry.content;
+    const visibleCopyText = commentVisibleText(entry);
+    const hasContent = !!visibleCopyText;
     const webUrl = getWebBaseUrl();
     const canCopyLink = !!(webUrl && wsSlug && issueIdentifier);
     const canCreateSubIssue =
@@ -289,8 +291,8 @@ function useCommentLongPressCore(
             });
             return;
           case "copy":
-            if (entry.content) {
-              Clipboard.setStringAsync(entry.content);
+            if (visibleCopyText) {
+              Clipboard.setStringAsync(visibleCopyText);
               Haptics.notificationAsync(
                 Haptics.NotificationFeedbackType.Success,
               ).catch(() => {});

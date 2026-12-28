@@ -17,6 +17,7 @@ import type { Issue } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { AttributeRow } from "./attribute-row";
 import { AgentActivityRow } from "./agent-activity-row";
+import { StandbyBanner } from "./standby-banner";
 import { CustomPropertyRow } from "./custom-property-row";
 import { HighlightOverlay } from "./highlight-overlay";
 import { IssueWorkflowCardRow } from "./workflow-card";
@@ -52,6 +53,7 @@ export const IssueHeaderCard = memo(function IssueHeaderCard({
        *  which is higher-IA than the static property chips below.
        *  Conditionally renders null when there are no tasks at all. */}
       <AgentActivityRow issueId={issue.id} />
+      <StandbyBanner issue={issue} />
       <AttributeRow issue={issue} />
       {/* The workflow this issue travels, directly under the attribute chips —
        *  web's `IssueWorkflowPropRow` sits under its Project property

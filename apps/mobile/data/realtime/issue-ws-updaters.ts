@@ -38,6 +38,7 @@ import type {
   Comment,
   Issue,
   IssueReaction,
+  IssueTreeResponse,
   Label,
   Reaction,
   TimelineEntry,
@@ -432,6 +433,38 @@ export function invalidateIssueDuplicates(
   }
 }
 
+/**
+ * Invalidate cached task-tree queries whose key issue id or cached node list
+ * intersects any of `affectedIds` (mirrors web `refreshIssueTreeQueries`).
+ */
+export function invalidateAffectedIssueTrees(
+  qc: QueryClient,
+  wsId: string,
+  affectedIds: readonly (string | null | undefined)[],
+) {
+  const targetIds = new Set(
+    affectedIds.filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
+    ),
+  );
+  if (targetIds.size === 0) return;
+  const cachedTrees = qc.getQueriesData<IssueTreeResponse>({
+    queryKey: issueKeys.treeAll(wsId),
+  });
+  for (const [queryKey, data] of cachedTrees) {
+    const keyIssueId =
+      Array.isArray(queryKey) && typeof queryKey[queryKey.length - 1] === "string"
+        ? (queryKey[queryKey.length - 1] as string)
+        : null;
+    const hitByKey = keyIssueId !== null && targetIds.has(keyIssueId);
+    const hitByNode =
+      data?.nodes?.some((node) => targetIds.has(node.id)) ?? false;
+    if (hitByKey || hitByNode) {
+      void qc.invalidateQueries({ queryKey });
+    }
+  }
+}
+
 // =====================================================
 // Labels
 // =====================================================
@@ -509,6 +542,34 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
       : {}),
     ...(comment.question_dismissed !== undefined
       ? { question_dismissed: comment.question_dismissed }
+      : {}),
+    ...(comment.reply_actions !== undefined
+      ? { reply_actions: comment.reply_actions }
+      : {}),
+    ...(comment.reply_actions_text !== undefined
+      ? { reply_actions_text: comment.reply_actions_text }
+      : {}),
+    ...(comment.pinned_at !== undefined ? { pinned_at: comment.pinned_at } : {}),
+    ...(comment.pinned_by_type !== undefined
+      ? { pinned_by_type: comment.pinned_by_type }
+      : {}),
+    ...(comment.pinned_by_id !== undefined
+      ? { pinned_by_id: comment.pinned_by_id }
+      : {}),
+    ...(comment.supplements !== undefined
+      ? { supplements: comment.supplements }
+      : {}),
+    ...(comment.supplement_task_id !== undefined
+      ? { supplement_task_id: comment.supplement_task_id }
+      : {}),
+    ...(comment.supplement_status !== undefined
+      ? { supplement_status: comment.supplement_status }
+      : {}),
+    ...(comment.supplement_failure_reason !== undefined
+      ? { supplement_failure_reason: comment.supplement_failure_reason }
+      : {}),
+    ...(comment.supplement_delivered_at !== undefined
+      ? { supplement_delivered_at: comment.supplement_delivered_at }
       : {}),
   };
 }

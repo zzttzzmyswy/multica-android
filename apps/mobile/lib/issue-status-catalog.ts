@@ -62,6 +62,14 @@ export function statusCategoryOfKey(statusKey: string): IssueStatusCategory {
   return isIssueStatusCategory(statusKey) ? statusKey : "todo";
 }
 
+/** True when a status category is a parked state (`backlog`) where assigned
+ *  agents/squads stand by until moved to an active queue like `todo`. */
+export function isParkedStatusCategory(
+  category: IssueStatusCategory | string | null | undefined,
+): boolean {
+  return category === "backlog";
+}
+
 /**
  * The category an issue's status belongs to — the bucket it occupies on the
  * board. Reads the server-provided `status_category` when present, else falls
@@ -127,6 +135,8 @@ export interface IssueStatusCatalog {
   activeStatuses: IssueStatusEntry[];
   /** Category for a status key; falls back to the key when built-in, else "todo". */
   categoryOf: (statusKey: string) => IssueStatusCategory;
+  /** True when `statusKey` sits in a parked category (`backlog`). */
+  isParked: (statusKey: string) => boolean;
   /** Human label for a status key; falls back to the category label, then the raw key. */
   labelOf: (statusKey: string) => string;
   /** Catalog entry for a status key, when the catalog knows it. */
@@ -175,6 +185,7 @@ export function buildIssueStatusCatalog(
     statuses: list,
     activeStatuses: list.filter((e) => !e.archived_at),
     categoryOf,
+    isParked: (statusKey) => isParkedStatusCategory(categoryOf(statusKey)),
     entryOf: (statusKey) => byKey.get(statusKey),
     labelOf: (statusKey) => {
       const entry = byKey.get(statusKey);

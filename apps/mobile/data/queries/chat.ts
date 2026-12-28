@@ -18,7 +18,11 @@
  * use-chat-session-realtime.ts).
  */
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
-import type { ChatMessage, ChatSession } from "@multica/core/types";
+import type {
+  ChatMessage,
+  ChatSession,
+  TaskMessagePayload,
+} from "@multica/core/types";
 import { api } from "@/data/api";
 import { pendingTaskPollMs } from "@/lib/chat-task-polling";
 import {
@@ -232,6 +236,43 @@ export const taskMessagesOptions = (taskId: string | null | undefined) =>
     queryFn: ({ signal }) => api.listTaskMessages(taskId!, { signal }),
     enabled: isTaskMessageTaskId(taskId),
     staleTime: Infinity,
+    // A backfill can snapshot before a live WS frame is persisted. Keep both
+    // sets of seqs (and prefer non-hidden copies) so a slow backfill response
+    // never erases the realtime tail.
+    structuralSharing: (previous, incoming) => {
+      const existing = previous as TaskMessagePayload[] | undefined;
+      const incomingList = incoming as TaskMessagePayload[];
+      const bySeq = new Map<number, TaskMessagePayload>(
+        (existing ?? []).map((m) => [m.seq, m]),
+      );
+      let changed = !existing;
+      for (const message of incomingList) {
+        const cur = bySeq.get(message.seq);
+        if (!cur) {
+          changed = true;
+          bySeq.set(message.seq, message);
+        } else if (cur !== message) {
+          // Do not downgrade a full copy to a details_hidden placeholder.
+          if (!cur.details_hidden && message.details_hidden) continue;
+          changed = true;
+          bySeq.set(message.seq, message);
+        }
+      }
+      if (!changed && existing) return existing;
+      return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    },
+  });
+
+/**
+ * Full-screen run transcript query: overrides `staleTime: 0` so opening a
+ * cached cancelled/running run immediately backfills any final daemon flush.
+ */
+export const runTranscriptMessagesOptions = (
+  taskId: string | null | undefined,
+) =>
+  queryOptions({
+    ...taskMessagesOptions(taskId),
+    staleTime: 0,
   });
 
 /**

@@ -135,6 +135,7 @@ export interface IssueUpdatedPayload {
   status_changed?: boolean;
   project_changed?: boolean;
   parent_changed?: boolean;
+  prev_parent_issue_id?: string | null;
   blockers_changed?: boolean;
   title_changed?: boolean;
   // Both ends of a duplicate-mark change (MUL-7349). The mark is not on Issue,
@@ -288,6 +289,8 @@ export interface ActivityCreatedPayload {
 }
 
 export interface TaskMessagePayload {
+  /** Opaque tool-call identity, scoped to one backend execution. */
+  call_id?: string;
   task_id: string;
   issue_id: string;
   chat_session_id?: string;
@@ -297,7 +300,11 @@ export interface TaskMessagePayload {
   content?: string;
   input?: Record<string, unknown>;
   output?: string;
+  /** Tri-state: true when the daemon truncated tool output before upload. */
+  output_truncated?: boolean;
   created_at?: string;
+  /** True when the server stripped restricted tool input/output details. */
+  details_hidden?: boolean;
 }
 
 export interface TaskQueuedPayload {
