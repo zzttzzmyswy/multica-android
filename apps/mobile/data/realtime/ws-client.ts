@@ -80,6 +80,12 @@ const RECONNECT_MAX_EXPONENT = 6; // 1s → 64s ceiling, capped at 30s
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 
+// Bounded backoff retries when the server cannot authorize a task subscription
+// due to a transient `lookup_failed` error (never retried for `forbidden`).
+const TASK_SUBSCRIBE_RETRY_BASE_MS = 5_000;
+const TASK_SUBSCRIBE_RETRY_CAP_MS = 30_000;
+const TASK_SUBSCRIBE_MAX_RETRIES = 5;
+
 /**
  * Lifecycle state — drives whether onclose schedules a reconnect:
  *   idle    — never connected, or fully disconnected. No reconnect on close.
@@ -98,6 +104,23 @@ export class WSClient {
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private awaitingPong = false;
   private hasConnectedBefore = false;
+  // The socket that received `auth_ack`. Subscriptions wait for authentication
+  // because the server reads the first frame as the auth frame.
+  private authenticatedSocket: WebSocket | null = null;
+  // Reference-counted task stream subscriptions (MUL-11279). Each entry holds
+  // an optional callback invoked whenever the server confirms (`subscribe_ack`),
+  // including after reconnects.
+  private readonly taskSubscriptions = new Map<
+    string,
+    Set<{ onSubscribed?: () => void }>
+  >();
+  // At most one pending `lookup_failed` retry timer per taskId.
+  private readonly taskRetryTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  // Retry counter per taskId for bounded exponential backoff on `lookup_failed`.
+  private readonly taskRetryAttempts = new Map<string, number>();
 
   private readonly handlers = new Map<WSEventType, Set<EventHandler>>();
   private readonly anyHandlers = new Set<AnyHandler>();
@@ -127,6 +150,8 @@ export class WSClient {
     this.teardownSocket();
     this.reconnectAttempt = 0;
     this.hasConnectedBefore = false;
+    this.taskSubscriptions.clear();
+    this.cancelTaskRetry();
   }
 
   /** Active → paused. Used by the provider when AppState=background.
@@ -202,6 +227,30 @@ export class WSClient {
     }
   }
 
+  /**
+   * Subscribe to an issue run's live `task:message` frames until the returned
+   * disposer is called. Reference-counted per `taskId`: only the first caller
+   * sends `{type:"subscribe", payload:{scope:"task", id}}` and only the last
+   * caller sends `unsubscribe`. `onSubscribed` fires on every `subscribe_ack`
+   * (initial and reconnect) so callers can backfill frames emitted before ack.
+   */
+  subscribeTask(taskId: string, onSubscribed?: () => void): () => void {
+    const entry = { onSubscribed };
+    let entries = this.taskSubscriptions.get(taskId);
+    if (!entries) {
+      entries = new Set();
+      this.taskSubscriptions.set(taskId, entries);
+      this.sendTaskScopeFrame("subscribe", taskId);
+    }
+    entries.add(entry);
+    return () => {
+      const current = this.taskSubscriptions.get(taskId);
+      if (!current?.delete(entry) || current.size > 0) return;
+      this.taskSubscriptions.delete(taskId);
+      this.sendTaskScopeFrame("unsubscribe", taskId);
+    };
+  }
+
   // ── internal ────────────────────────────────────────────────────────
 
   private openSocket() {
@@ -217,6 +266,9 @@ export class WSClient {
       "client_version",
       this.opts.clientVersion ?? UNKNOWN_CLIENT_VERSION,
     );
+    // Opt into scoped `task:message` delivery so the server only streams
+    // execution frames for tasks this client actively subscribes to (MUL-11279).
+    url.searchParams.set("task_messages", "subscribed");
 
     const ws = new WebSocket(url.toString());
     this.ws = ws;
@@ -238,7 +290,14 @@ export class WSClient {
         return;
       }
 
-      const type = (msg as { type?: string }).type;
+      const type = (msg as { type?: unknown } | null)?.type;
+      if (typeof type !== "string" || !type) {
+        // Server-side error frames have shape {error: "..."}; log and drop.
+        // Reconnect loop is bounded by auth-store's 401 handler eventually
+        // tearing this client down via disconnect().
+        this.logger.warn("[ws] frame without type", event.data);
+        return;
+      }
       if (type === "auth_ack") {
         this.onAuthenticated();
         return;
@@ -247,11 +306,12 @@ export class WSClient {
         this.onPong();
         return;
       }
-      if (!type) {
-        // Server-side error frames have shape {error: "..."}; log and drop.
-        // Reconnect loop is bounded by auth-store's 401 handler eventually
-        // tearing this client down via disconnect().
-        this.logger.warn("[ws] frame without type", event.data);
+      if (
+        type === "subscribe_ack" ||
+        type === "subscribe_error" ||
+        type === "unsubscribe_ack"
+      ) {
+        this.onScopeFrame(type, msg.payload);
         return;
       }
 
@@ -276,7 +336,9 @@ export class WSClient {
       if (!wasOurs) return;
 
       this.ws = null;
+      this.authenticatedSocket = null;
       this.clearHeartbeat();
+      this.cancelTaskRetry();
       this.logger.warn("[ws] socket closed");
       if (this.state === "active") this.scheduleReconnect();
     };
@@ -284,8 +346,14 @@ export class WSClient {
 
   private onAuthenticated() {
     this.reconnectAttempt = 0;
+    this.authenticatedSocket = this.ws;
     this.logger.info("[ws] authenticated");
     this.startHeartbeat();
+    // Every fresh socket starts with zero server-side scope subscriptions.
+    for (const taskId of this.taskSubscriptions.keys()) {
+      this.taskRetryAttempts.delete(taskId);
+      this.sendTaskScopeFrame("subscribe", taskId);
+    }
     if (this.hasConnectedBefore) {
       for (const cb of this.onReconnectCallbacks) {
         try {
@@ -296,6 +364,88 @@ export class WSClient {
       }
     }
     this.hasConnectedBefore = true;
+  }
+
+  private sendTaskScopeFrame(
+    type: "subscribe" | "unsubscribe",
+    taskId: string,
+  ) {
+    this.cancelTaskRetry(taskId, type === "unsubscribe");
+    const ws = this.ws;
+    if (
+      !ws ||
+      ws !== this.authenticatedSocket ||
+      ws.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    ws.send(JSON.stringify({ type, payload: { scope: "task", id: taskId } }));
+  }
+
+  private onScopeFrame(type: string, payload: unknown) {
+    const { scope, id, error } = (payload ?? {}) as {
+      scope?: string;
+      id?: string;
+      error?: string;
+    };
+    if (scope !== "task" || !id) return;
+    if (type === "subscribe_ack") {
+      this.cancelTaskRetry(id, true);
+      for (const entry of this.taskSubscriptions.get(id) ?? []) {
+        try {
+          entry.onSubscribed?.();
+        } catch (err) {
+          this.logger.warn("[ws] task subscription callback threw", err);
+        }
+      }
+      return;
+    }
+    if (type === "subscribe_error") {
+      this.logger.warn("[ws] task subscription refused", id, error);
+      // Only retry transient `lookup_failed` errors; `forbidden` (and other
+      // terminal errors) must never loop.
+      if (error !== "lookup_failed") {
+        this.cancelTaskRetry(id, true);
+        return;
+      }
+      if (!this.taskSubscriptions.has(id)) return;
+      const attempt = this.taskRetryAttempts.get(id) ?? 0;
+      if (attempt >= TASK_SUBSCRIBE_MAX_RETRIES) {
+        this.cancelTaskRetry(id, false);
+        return;
+      }
+      this.cancelTaskRetry(id, false);
+      const delay = Math.min(
+        TASK_SUBSCRIBE_RETRY_BASE_MS * 2 ** attempt,
+        TASK_SUBSCRIBE_RETRY_CAP_MS,
+      );
+      this.taskRetryAttempts.set(id, attempt + 1);
+      this.taskRetryTimers.set(
+        id,
+        setTimeout(() => {
+          this.taskRetryTimers.delete(id);
+          if (this.taskSubscriptions.has(id)) {
+            this.sendTaskScopeFrame("subscribe", id);
+          }
+        }, delay),
+      );
+    }
+  }
+
+  /** Cancel pending `lookup_failed` retry timers for one task or all tasks. */
+  private cancelTaskRetry(taskId?: string, resetAttempts = true) {
+    for (const [id, timer] of this.taskRetryTimers) {
+      if (taskId !== undefined && id !== taskId) continue;
+      clearTimeout(timer);
+      this.taskRetryTimers.delete(id);
+    }
+    if (resetAttempts) {
+      if (taskId !== undefined) {
+        this.taskRetryAttempts.delete(taskId);
+      } else {
+        this.taskRetryAttempts.clear();
+      }
+    }
   }
 
   private scheduleReconnect() {
@@ -393,6 +543,8 @@ export class WSClient {
 
   private teardownSocket() {
     this.clearHeartbeat();
+    this.cancelTaskRetry();
+    this.authenticatedSocket = null;
     if (!this.ws) return;
     const ws = this.ws;
     // Detach BEFORE close — onclose firing after teardown would re-enter

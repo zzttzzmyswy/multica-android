@@ -50,6 +50,7 @@ import {
   appendTimelineEntry,
   clearIssueDetail,
   commentToTimelineEntry,
+  invalidateAffectedIssueTrees,
   invalidateIssueAfterReconnect,
   invalidateIssueDuplicates,
   patchIssueDetail,
@@ -126,7 +127,19 @@ export function useIssueRealtime(
 
       return [
         // ----- Issue-level -----
+        ws.on("issue:created", (payload) => {
+          invalidateAffectedIssueTrees(qc, wsId, [
+            payload.issue.id,
+            payload.issue.parent_issue_id,
+          ]);
+        }),
         ws.on("issue:updated", (payload) => {
+          // Refresh cached issue trees containing this issue or its old/new parent.
+          invalidateAffectedIssueTrees(qc, wsId, [
+            payload.issue.id,
+            payload.issue.parent_issue_id,
+            payload.prev_parent_issue_id,
+          ]);
           // Duplicate marks (MUL-7349) are refreshed BEFORE the `issueId` gate
           // below, and deliberately so. A mark can involve three issues, and the
           // one being written is often NOT the one on screen: marking MYS-5 as a
@@ -150,6 +163,7 @@ export function useIssueRealtime(
           patchMyIssuesList(qc, wsId, payload.issue);
         }),
         ws.on("issue:deleted", (payload) => {
+          invalidateAffectedIssueTrees(qc, wsId, [payload.issue_id]);
           if (payload.issue_id !== issueId) return;
           clearIssueDetail(qc, wsId, issueId);
           removeFromMyIssuesList(qc, wsId, issueId);
@@ -290,6 +304,7 @@ export function useIssueRealtime(
         // ----- Reconnect -----
         ws.onReconnect(() => {
           invalidateIssueAfterReconnect(qc, wsId, issueId);
+          qc.invalidateQueries({ queryKey: issueKeys.treeAll(wsId) });
         }),
 
         // Clear any pending debounced invalidation timer on unmount.

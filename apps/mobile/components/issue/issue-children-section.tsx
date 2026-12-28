@@ -46,6 +46,8 @@ interface Props {
   issueId: string;
   subIssues: Issue[] | undefined;
   wsSlug: string | undefined;
+  /** Opens the interactive full-screen task tree modal. */
+  onOpenTree?: () => void;
 }
 
 /**
@@ -55,9 +57,11 @@ interface Props {
 export const IssueChildrenHeader = memo(function IssueChildrenHeader({
   issueId,
   wsSlug,
+  onOpenTree,
 }: {
   issueId: string;
   wsSlug: string | undefined;
+  onOpenTree?: () => void;
 }) {
   const { t } = useTranslation();
   const onAddChild = useCallback(() => {
@@ -81,23 +85,44 @@ export const IssueChildrenHeader = memo(function IssueChildrenHeader({
               data is the only thing it needs, so it is self-contained. */}
           <SubIssuesWorkingChip parentIssueId={issueId} />
         </View>
-        <Pressable
-          onPress={onAddChild}
-          hitSlop={6}
-          className="flex-row items-center gap-0.5 px-1.5 py-0.5 rounded-md active:bg-secondary"
-          accessibilityLabel={t("issueRelation.addChildTitle")}
-        >
-          <Ionicons name="add" size={14} color="#71717a" />
-          <Text className="text-caption font-medium text-muted-foreground">
-            {t("issueRelation.addChildTitle")}
-          </Text>
-        </Pressable>
+        <View className="flex-row items-center gap-1 shrink-0">
+          {onOpenTree ? (
+            <Pressable
+              onPress={onOpenTree}
+              hitSlop={6}
+              accessibilityRole="button"
+              className="flex-row items-center gap-1 px-1.5 py-0.5 rounded-md active:bg-secondary"
+              accessibilityLabel={t("issueTree.openAction")}
+            >
+              <Ionicons name="git-network-outline" size={13} color="#71717a" />
+              <Text className="text-caption font-medium text-muted-foreground">
+                {t("issueTree.shortAction")}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            onPress={onAddChild}
+            hitSlop={6}
+            className="flex-row items-center gap-0.5 px-1.5 py-0.5 rounded-md active:bg-secondary"
+            accessibilityLabel={t("issueRelation.addChildTitle")}
+          >
+            <Ionicons name="add" size={14} color="#71717a" />
+            <Text className="text-caption font-medium text-muted-foreground">
+              {t("issueRelation.addChildTitle")}
+            </Text>
+          </Pressable>
+        </View>
       </View>
     </View>
   );
 });
 
-export function IssueChildrenSection({ issueId, subIssues, wsSlug }: Props) {
+export function IssueChildrenSection({
+  issueId,
+  subIssues,
+  wsSlug,
+  onOpenTree,
+}: Props) {
   const { t } = useTranslation();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const queryClient = useQueryClient();
@@ -132,7 +157,11 @@ export function IssueChildrenSection({ issueId, subIssues, wsSlug }: Props) {
 
   return (
     <View>
-      <IssueChildrenHeader issueId={issueId} wsSlug={wsSlug} />
+      <IssueChildrenHeader
+        issueId={issueId}
+        wsSlug={wsSlug}
+        onOpenTree={onOpenTree}
+      />
       {groups.map((group, gi) => (
         <View key={group.stage?.toString() ?? `unstaged-${gi}`}>
           {group.stage != null ? (

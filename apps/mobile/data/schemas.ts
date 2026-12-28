@@ -51,6 +51,8 @@ import type {
   IssueStatusCategory,
   IssueStatusEntry,
   IssueSubscriber,
+  IssueTreeNode,
+  IssueTreeResponse,
   IssueTriggerPreview,
   IssueWorkflowHandlerType,
   IssueWorkflow,
@@ -232,12 +234,66 @@ export const AgentQuestionAnswerSchema = z
   .optional()
   .catch(undefined);
 
+export const CommentReplyActionItemSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("set_status"), status: z.string().min(1) }),
+  z.object({
+    type: z.literal("mark_duplicate"),
+    duplicate_of_issue_id: z.string().min(1),
+    duplicate_of_identifier: z.string().optional().catch(undefined),
+  }),
+  z.object({
+    type: z.literal("assign"),
+    assignee_type: z.string().optional().catch(undefined),
+    assignee_id: z.string().optional().catch(undefined),
+  }),
+  z.object({
+    type: z.literal("set_priority"),
+    priority: z.enum(["urgent", "high", "medium", "low", "none"]),
+  }),
+  z.object({ type: z.literal("resolve_thread") }),
+]);
+
+// Lenient per-item parse: a future action type from a newer server drops just
+// that item instead of blanking the whole comment or timeline (MUL-11939).
+export const CommentReplyActionsSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.flatMap((item) => {
+      const parsed = CommentReplyActionItemSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  )
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+const CommentSupplementReceiptSchema = z.object({
+  task_id: z.string(),
+  agent_id: z.string().optional().catch(undefined),
+  status: z.enum(["pending", "delivering", "delivered", "failed"]),
+  failure_reason: z.string().optional().catch(undefined),
+  delivered_at: z.string().optional().catch(undefined),
+});
+
+export const CommentSupplementReceiptsSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.flatMap((item) => {
+      const parsed = CommentSupplementReceiptSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  )
+  .optional()
+  .catch(undefined);
+
 export const agentQuestionFields = {
   question: AgentQuestionSchema,
   question_answer: AgentQuestionAnswerSchema,
   question_answered_at: z.string().nullable().optional().catch(undefined),
   question_answer_comment_id: z.string().nullable().optional().catch(undefined),
   question_dismissed: z.boolean().optional().catch(undefined),
+  reply_actions: CommentReplyActionsSchema,
+  reply_actions_text: z.string().nullable().optional().catch(undefined),
 };
 
 /** Comment write endpoints all return a full Comment. Used by createComment /
@@ -260,7 +316,18 @@ export const CommentSchema = z.object({
   resolved_at: z.string().nullable().default(null),
   resolved_by_type: z.string().nullable().default(null),
   resolved_by_id: z.string().nullable().default(null),
+  pinned_at: z.string().nullable().optional().catch(undefined),
+  pinned_by_type: z.string().nullable().optional().catch(undefined),
+  pinned_by_id: z.string().nullable().optional().catch(undefined),
   source_task_id: z.string().nullable().optional(),
+  supplements: CommentSupplementReceiptsSchema,
+  supplement_task_id: z.string().optional().catch(undefined),
+  supplement_status: z
+    .enum(["pending", "delivering", "delivered", "failed"])
+    .optional()
+    .catch(undefined),
+  supplement_failure_reason: z.string().optional().catch(undefined),
+  supplement_delivered_at: z.string().optional().catch(undefined),
   deleted_at: z.string().nullable().optional().catch(undefined),
   // The aggregate optimistic-concurrency token (MYS-2132). Optional because
   // older servers do not send it; `.catch(undefined)` so a malformed value
@@ -1350,6 +1417,7 @@ export const SendChatMessageResponseSchema: z.ZodType<SendChatMessageResponse> =
 // error). Mirrors web's TaskMessagePayload type and the WS `task:message`
 // payload so the mobile cache shape stays interchangeable with web's.
 export const TaskMessagePayloadSchema: z.ZodType<TaskMessagePayload> = z.object({
+  call_id: z.string().optional().catch(undefined),
   task_id: z.string(),
   issue_id: z.string().default(""),
   chat_session_id: z.string().optional(),
@@ -1364,12 +1432,83 @@ export const TaskMessagePayloadSchema: z.ZodType<TaskMessagePayload> = z.object(
   content: z.string().optional(),
   input: z.record(z.string(), z.unknown()).optional(),
   output: z.string().optional(),
+  output_truncated: z.boolean().optional().catch(undefined),
   created_at: z.string().optional(),
+  details_hidden: z.boolean().optional().catch(undefined),
 }).loose();
 
 export const TaskMessageListSchema = z.array(TaskMessagePayloadSchema).default([]);
 
 export const EMPTY_TASK_MESSAGE_LIST: TaskMessagePayload[] = [];
+
+// =====================================================
+// Interactive Issue Tree (`GET /api/issues/:id/tree`)
+// =====================================================
+
+export const IssueTreeNodeSchema: z.ZodType<IssueTreeNode> = z
+  .object({
+    id: z.string().min(1),
+    workspace_id: z.string().default(""),
+    number: z.number().default(0).catch(0),
+    identifier: z.string().default(""),
+    title: z.string().default(""),
+    status: z.string().default("todo"),
+    status_category: z
+      .enum([
+        "backlog",
+        "todo",
+        "in_progress",
+        "in_review",
+        "done",
+        "blocked",
+        "cancelled",
+      ])
+      .optional()
+      .catch(undefined),
+    status_name: z.string().optional().catch(undefined),
+    priority: z
+      .enum(["urgent", "high", "medium", "low", "none"])
+      .default("none")
+      .catch("none"),
+    assignee_type: z
+      .enum(["member", "agent", "squad"])
+      .nullable()
+      .default(null)
+      .catch(null),
+    assignee_id: z.string().nullable().default(null).catch(null),
+    parent_issue_id: z.string().nullable().default(null).catch(null),
+    project_id: z.string().nullable().default(null).catch(null),
+    stage: z.number().nullable().default(null).catch(null),
+  })
+  .loose() as unknown as z.ZodType<IssueTreeNode>;
+
+/** Per-item lenient parse: one drifted node drops cleanly instead of breaking the whole tree. */
+export const IssueTreeResponseSchema: z.ZodType<IssueTreeResponse> = z
+  .object({
+    root_id: z.string().default(""),
+    current_id: z.string().default(""),
+    nodes: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform((items) =>
+        items.flatMap((item) => {
+          const parsed = IssueTreeNodeSchema.safeParse(item);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    truncated: z.boolean().default(false).catch(false),
+    truncated_reason: z.string().optional().catch(undefined),
+    max_depth: z.number().optional().catch(undefined),
+  })
+  .loose() as unknown as z.ZodType<IssueTreeResponse>;
+
+export const EMPTY_ISSUE_TREE_RESPONSE: IssueTreeResponse = {
+  root_id: "",
+  current_id: "",
+  nodes: [],
+  truncated: false,
+};
 
 // =====================================================
 // Search (issues + projects)

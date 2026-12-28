@@ -49,7 +49,7 @@ import {
 } from "@/lib/native-notifications";
 
 const INBOX_GROUPS: Array<{
-  key: Exclude<NotificationGroupKey, "system_notifications">;
+  key: Exclude<NotificationGroupKey, "system_notifications" | "squad_handoffs">;
   labelKey: string;
   descriptionKey: string;
 }> = [
@@ -420,6 +420,28 @@ export default function NotificationsSettingsScreen() {
                 checked={enabled}
                 onCheckedChange={(checked) => onToggle(group.key, checked)}
               />
+              {group.key === "comments" && enabled ? (
+                <>
+                  <Separator />
+                  <View className="flex-row items-center pl-8 pr-4 py-3 gap-3">
+                    <View className="flex-1">
+                      <Text className="text-title-sm font-medium text-foreground">
+                        {t("notif.groupSquadHandoffs")}
+                      </Text>
+                      <Text className="text-caption text-muted-foreground mt-0.5">
+                        {t("notif.groupSquadHandoffsDesc")}
+                      </Text>
+                    </View>
+                    <Switch
+                      checked={preferences.squad_handoffs !== "muted"}
+                      onCheckedChange={(checked) =>
+                        onToggle("squad_handoffs", checked)
+                      }
+                      accessibilityLabel={t("notif.groupSquadHandoffs")}
+                    />
+                  </View>
+                </>
+              ) : null}
               {!isLast ? <Separator /> : null}
             </View>
           );

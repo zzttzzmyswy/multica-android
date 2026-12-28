@@ -846,6 +846,7 @@ export function useUpdateIssueRelations() {
       qc.invalidateQueries({
         queryKey: issueKeys.childProgress(wsId),
       });
+      qc.invalidateQueries({ queryKey: issueKeys.treeAll(wsId) });
       qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
       qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
       // Duplicate relations move with a status write: leaving `cancelled` is

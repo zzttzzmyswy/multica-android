@@ -25,6 +25,7 @@ import { Text } from "@/components/ui/text";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { Markdown } from "@/lib/markdown";
 import { taskMessagesOptions } from "@/data/queries/chat";
+import { useRunTranscriptRealtime } from "@/data/realtime/use-run-transcript-realtime";
 import { liveLogPollMs } from "@/lib/task-log-live";
 import { prepareTaskLog } from "@/lib/task-log";
 import { cn } from "@/lib/utils";
@@ -32,10 +33,12 @@ import { useTranslation } from "@/lib/i18n/react";
 
 export function RunLog({
   taskId,
+  issueId = "",
   live = false,
   embedded = false,
 }: {
   taskId: string;
+  issueId?: string;
   live?: boolean;
   embedded?: boolean;
 }) {
@@ -44,6 +47,7 @@ export function RunLog({
     ...taskMessagesOptions(taskId),
     refetchInterval: liveLogPollMs(live),
   });
+  useRunTranscriptRealtime(issueId, taskId, live);
 
   // Above the early returns so the memo is unconditional. `prepareTaskLog`
   // merges the daemon's flush-split fragments and masks secrets, matching the

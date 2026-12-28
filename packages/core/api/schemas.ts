@@ -903,12 +903,66 @@ const AgentQuestionAnswerSchema = z.object({
   note: z.string().optional().catch(undefined),
 }).nullable().optional().catch(undefined);
 
+const CommentReplyActionItemSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("set_status"), status: z.string().min(1) }),
+  z.object({
+    type: z.literal("mark_duplicate"),
+    duplicate_of_issue_id: z.string().min(1),
+    duplicate_of_identifier: z.string().optional().catch(undefined),
+  }),
+  z.object({
+    type: z.literal("assign"),
+    assignee_type: z.string().optional().catch(undefined),
+    assignee_id: z.string().optional().catch(undefined),
+  }),
+  z.object({
+    type: z.literal("set_priority"),
+    priority: z.enum(["urgent", "high", "medium", "low", "none"]),
+  }),
+  z.object({ type: z.literal("resolve_thread") }),
+]);
+
+// Lenient per-item parse: a future action type from a newer server drops just
+// that item instead of blanking the whole comment or timeline (MUL-11939).
+export const CommentReplyActionsSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.flatMap((item) => {
+      const parsed = CommentReplyActionItemSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  )
+  .nullable()
+  .optional()
+  .catch(undefined);
+
+const CommentSupplementReceiptSchema = z.object({
+  task_id: z.string(),
+  agent_id: z.string().optional().catch(undefined),
+  status: z.enum(["pending", "delivering", "delivered", "failed"]),
+  failure_reason: z.string().optional().catch(undefined),
+  delivered_at: z.string().optional().catch(undefined),
+});
+
+const CommentSupplementReceiptsSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.flatMap((item) => {
+      const parsed = CommentSupplementReceiptSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  )
+  .optional()
+  .catch(undefined);
+
 const agentQuestionFields = {
   question: AgentQuestionSchema,
   question_answer: AgentQuestionAnswerSchema,
   question_answered_at: z.string().nullable().optional().catch(undefined),
   question_answer_comment_id: z.string().nullable().optional().catch(undefined),
   question_dismissed: z.boolean().optional().catch(undefined),
+  reply_actions: CommentReplyActionsSchema,
+  reply_actions_text: z.string().nullable().optional().catch(undefined),
 };
 
 const TimelineEntrySchema = z.object({
@@ -933,6 +987,16 @@ const TimelineEntrySchema = z.object({
   reactions: z.array(ReactionSchema).optional(),
   attachments: z.array(AttachmentSchema).optional(),
   source_task_id: z.string().nullable().optional(),
+  handoff_foldable: z.boolean().optional().catch(undefined),
+  pinned_at: z.string().nullable().optional().catch(undefined),
+  supplements: CommentSupplementReceiptsSchema,
+  supplement_task_id: z.string().optional().catch(undefined),
+  supplement_status: z
+    .enum(["pending", "delivering", "delivered", "failed"])
+    .optional()
+    .catch(undefined),
+  supplement_failure_reason: z.string().optional().catch(undefined),
+  supplement_delivered_at: z.string().optional().catch(undefined),
   // Tombstone marker (#8296); a malformed value reads as a live comment.
   deleted_at: z.string().nullable().optional().catch(undefined),
   ...agentQuestionFields,

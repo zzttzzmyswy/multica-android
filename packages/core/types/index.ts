@@ -1,4 +1,4 @@
-export type { Issue, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, IssueDuplicateOf, IssueDuplicates, IssueBlocker, IssueSourceContext, SourceContextSnapshot, SourceContextIssue, SourceContextComment, SourceContextChangeReason, SourceContextDisplayState, SourceContextAuthorState, SourceContextCurrent, SourceContextChangeDetails, CommentSubIssuePreview, CommentSubIssueLimits, CommentSubIssueMode, CommentSubIssueManualIssue, CommentSubIssueQuickCreate, SourceContextIssueState, SourceContextAnchorState } from "./issue";
+export type { Issue, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, IssueDuplicateOf, IssueDuplicates, IssueBlocker, IssueTreeNode, IssueTreeResponse, IssueSourceContext, SourceContextSnapshot, SourceContextIssue, SourceContextComment, SourceContextChangeReason, SourceContextDisplayState, SourceContextAuthorState, SourceContextCurrent, SourceContextChangeDetails, CommentSubIssuePreview, CommentSubIssueLimits, CommentSubIssueMode, CommentSubIssueManualIssue, CommentSubIssueQuickCreate, SourceContextIssueState, SourceContextAnchorState } from "./issue";
 export type { IssueStatusEntry, ListIssueStatusesResponse, CreateIssueStatusRequest, UpdateIssueStatusRequest } from "./issue-status";
 export type {
   Agent,
@@ -111,6 +111,10 @@ export type {
   AgentQuestionItem,
   AgentQuestionOption,
   Comment,
+  CommentReplyAction,
+  CommentReplyActionFields,
+  CommentSupplementReceipt,
+  CommentSupplementStatus,
   CommentType,
   CommentAuthorType,
   CommentTriggerPreview,

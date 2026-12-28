@@ -24,8 +24,10 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { AttributionBadge } from "@/components/agent/attribution-badge";
 import { TranscriptEntryRow } from "@/components/agent/transcript-entry";
 import { RunDetailsPanel } from "@/components/agent/run-details-panel";
+import { RunCancelButton } from "@/components/issue/run-cancel-button";
 import { taskMessagesOptions } from "@/data/queries/chat";
 import { runtimeListOptions } from "@/data/queries/runtimes";
+import { useRunTranscriptRealtime } from "@/data/realtime/use-run-transcript-realtime";
 import { useActorLookup } from "@/data/use-actor-name";
 import { ActorNameText } from "@/components/ui/actor-name";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -43,6 +45,10 @@ import {
   transcriptUsageSummary,
 } from "@/lib/run-transcript-details";
 import { liveLogPollMs } from "@/lib/task-log-live";
+import {
+  getRunDiagnostics,
+  isCancellableRunStatus,
+} from "@/lib/run-transcript";
 import {
   deriveTranscriptFilterOptions,
   filterTranscriptEntries,
@@ -77,8 +83,10 @@ export function RunTranscriptDialog({
   const insets = useSafeAreaInsets();
   const theme = useThemePalette();
   const { resolveActorName } = useActorLookup();
-  const live = taskStatus === "running";
+  const isCancellable = isCancellableRunStatus(taskStatus);
+  const live = isCancellable;
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  useRunTranscriptRealtime(task?.issue_id ?? "", taskId, isCancellable);
 
   // Web resolves the run's runtime through `api.listRuntimes()` on open
   // (agent-transcript-dialog.tsx:448-454). Mobile reads the already-cached
@@ -190,6 +198,10 @@ export function RunTranscriptDialog({
     [usage],
   );
   const showRunDetails = hasRunDetails(detailRows, usageRows);
+  const diagnostics = useMemo(
+    () => (task ? getRunDiagnostics(task, t) : null),
+    [task, t],
+  );
 
   return (
     <Modal
@@ -253,6 +265,9 @@ export function RunTranscriptDialog({
                   color={theme.mutedForeground}
                 />
               </Pressable>
+            ) : null}
+            {isCancellable && task?.issue_id ? (
+              <RunCancelButton taskId={taskId} issueId={task.issue_id} />
             ) : null}
             <Pressable
               onPress={onClose}
@@ -363,6 +378,45 @@ export function RunTranscriptDialog({
                 <Text className="text-micro text-muted-foreground">{sortLabel}</Text>
               </Pressable>
             ) : null}
+          </View>
+        ) : null}
+
+        {diagnostics ? (
+          <View className="border-b border-border px-4 py-2.5">
+            <View
+              className={cn(
+                "gap-1.5 rounded-lg border px-3 py-2.5",
+                taskStatus === "failed"
+                  ? "border-destructive/30 bg-destructive/5"
+                  : "border-border bg-card",
+              )}
+            >
+              {diagnostics.reasonLabel ? (
+                <Text
+                  className={cn(
+                    "text-body font-medium",
+                    taskStatus === "failed"
+                      ? "text-destructive"
+                      : "text-foreground",
+                  )}
+                >
+                  {diagnostics.reasonLabel}
+                </Text>
+              ) : null}
+              {diagnostics.error ? (
+                <View className="gap-0.5">
+                  <Text className="text-caption font-medium text-muted-foreground">
+                    {t("runs.transcript.diagnostics")}
+                  </Text>
+                  <Text
+                    selectable
+                    className="font-mono text-caption text-foreground"
+                  >
+                    {diagnostics.error}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
           </View>
         ) : null}
 

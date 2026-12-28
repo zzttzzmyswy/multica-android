@@ -31,6 +31,7 @@
     "./workspace/avatar-url": "./workspace/avatar-url.ts",
     "./workspace/share-links": "./workspace/share-links.ts",
     "./issues": "./issues/index.ts",
+    "./issues/agent-handoff-fold": "./issues/agent-handoff-fold.ts",
     "./issues/batch": "./issues/batch.ts",
     "./issues/canonical-id": "./issues/canonical-id.ts",
     "./issues/queries": "./issues/queries.ts",

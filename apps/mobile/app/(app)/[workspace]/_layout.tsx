@@ -25,6 +25,7 @@ import { useNewIssueDraftWorkspace } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
 import { useCommentCollapseStore } from "@/data/stores/comment-collapse-store";
+import { useMobileHandoffExpandStore } from "@/data/stores/handoff-expand-store";
 import { useTranslation } from "@/lib/i18n/react";
 
 // Expo Router workspace-level ErrorBoundary: offers Retry and Back to Inbox
@@ -130,6 +131,7 @@ export default function WorkspaceLayout() {
       // long issue already has collapse state hydrated (no post-mount fold
       // shift while reading).
       void useCommentCollapseStore.getState().hydrate(matched.id);
+      void useMobileHandoffExpandStore.getState().hydratePreference();
     }
   }, [matched, setCurrentWorkspace]);
 
@@ -342,6 +344,13 @@ export default function WorkspaceLayout() {
           options={SHEET_OPTIONS}
         />
         <Stack.Screen name="issue/[id]/runs" options={SHEET_OPTIONS} />
+        <Stack.Screen
+          name="issue/[id]/run/[taskId]"
+          options={{
+            title: t("runs.transcript.title"),
+            headerBackTitle: t("common.back"),
+          }}
+        />
         {/* The issue's wakeup rules (MYS-2023) — pushed from the header badge
             and rendering the same section the issue header shows inline. */}
         <Stack.Screen name="issue/[id]/wakeups" options={SHEET_OPTIONS} />

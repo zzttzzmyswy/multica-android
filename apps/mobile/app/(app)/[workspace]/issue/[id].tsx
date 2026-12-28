@@ -98,6 +98,7 @@ import { useViewedIssuesStore } from "@/data/viewed-issues-store";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { ThreadNavSheet } from "@/components/issue/thread-nav-sheet";
+import { IssueTreeModal } from "@/components/issue/issue-tree-modal";
 import { FindBar } from "@/components/issue/find-bar";
 import {
   collectSearchables,
@@ -184,6 +185,8 @@ export default function IssueDetail() {
   // same thread twice must re-fire the scroll — same reason the inbox
   // deep-link carries `h`.
   const [threadNavOpen, setThreadNavOpen] = useState(false);
+  const [treeModalOpen, setTreeModalOpen] = useState(false);
+  const onOpenTree = useCallback(() => setTreeModalOpen(true), []);
   const [jumpTarget, setJumpTarget] = useState<{
     id: string;
     nonce: string;
@@ -884,6 +887,12 @@ export default function IssueDetail() {
       { kind: "addChild", label: t("issueRelation.addChildTitle") },
       { kind: "setParent", label: t("issueRelation.setParentTitle") },
     ];
+    if (issue.parent_issue_id || (children.data && children.data.length > 0)) {
+      actions.push({
+        kind: "openTree",
+        label: t("issueTree.openAction"),
+      });
+    }
     if (issue.parent_issue_id) {
       actions.push({
         kind: "removeParent",
@@ -975,6 +984,8 @@ export default function IssueDetail() {
         } else if (kind === "setParent") {
           if (wsSlug)
             router.push(`/${wsSlug}/issue/${issue.id}/picker/parent`);
+        } else if (kind === "openTree") {
+          setTimeout(() => setTreeModalOpen(true), 0);
         } else if (kind === "addBlocker") {
           if (wsSlug)
             router.push(`/${wsSlug}/issue/${issue.id}/picker/blocker`);
@@ -1010,6 +1021,7 @@ export default function IssueDetail() {
   }, [
     issue,
     wsSlug,
+    children.data,
     deleteIssue,
     isPinned,
     isGuest,
@@ -1223,6 +1235,11 @@ export default function IssueDetail() {
             findFraction={findStep?.fraction}
             subIssues={children.data}
             wsSlug={wsSlug}
+            onOpenTree={
+              issue.parent_issue_id || (children.data && children.data.length > 0)
+                ? onOpenTree
+                : undefined
+            }
             onUnmarkDuplicate={onUnmarkDuplicate}
             unmarkingDuplicate={unmarkDuplicate.isPending}
             onOffscreenOpenQuestionChange={setOffscreenQuestion}
@@ -1285,6 +1302,14 @@ export default function IssueDetail() {
         timelineState={timelineState}
         onRetry={timeline.refetch}
         onJump={onJumpToThread}
+      />
+      <IssueTreeModal
+        visible={treeModalOpen}
+        wsId={wsId}
+        wsSlug={wsSlug}
+        issueId={id}
+        rootIdentifierHint={issue?.identifier ?? null}
+        onClose={() => setTreeModalOpen(false)}
       />
       <InboxSnoozeSheet
         visible={snoozeSheetOpen}

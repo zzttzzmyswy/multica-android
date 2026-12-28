@@ -245,6 +245,7 @@
 import { marked } from "marked";
 import type { TimelineEntry } from "@multica/core/types";
 import { isDeletedComment } from "./comment-deletion";
+import { commentVisibleText } from "./comment-reply-actions";
 import { stripHtml } from "./markdown/preprocess";
 import { splitMarkdown } from "./markdown/split-markdown";
 
@@ -716,7 +717,7 @@ export function collectSearchables(
     // comment is addressed by comment id alone, so its blocks gain nothing
     // from separate entries — and `findCounter`'s total is unaffected either
     // way, since the match scan is per-occurrence.
-    const text = extractSearchBlocks(entry.content).join("\n");
+    const text = extractSearchBlocks(commentVisibleText(entry)).join("\n");
     if (text.length === 0) continue;
     out.push({ targetId: entry.id, text });
   }

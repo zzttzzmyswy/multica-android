@@ -170,6 +170,12 @@ export const issueKeys = {
   // drives both clients.
   children: (wsId: string | null, id: string) =>
     [...issueKeys.all(wsId), "children", id] as const,
+  // Interactive parent-child task tree (`GET /api/issues/:id/tree`). Keyed
+  // under `treeAll(wsId)` so realtime updaters can invalidate only trees whose
+  // cached node list or root/target id intersects a changed issue.
+  treeAll: (wsId: string | null) => [...issueKeys.all(wsId), "tree"] as const,
+  tree: (wsId: string | null, id: string) =>
+    [...issueKeys.treeAll(wsId), id] as const,
   /** Prefix for every batch parent-resolution query in a workspace. */
   issuesByIdsAll: (wsId: string | null) =>
     [...issueKeys.all(wsId), "by-ids"] as const,

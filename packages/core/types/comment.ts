@@ -76,7 +76,41 @@ export interface AgentQuestionFields {
   question_dismissed?: boolean;
 }
 
-export interface Comment extends AgentQuestionFields {
+/** One built-in platform action attached to an agent reply (MUL-11939). */
+export type CommentReplyAction =
+  | { type: "set_status"; status: string }
+  | {
+      type: "mark_duplicate";
+      duplicate_of_issue_id: string;
+      duplicate_of_identifier?: string;
+    }
+  | { type: "assign"; assignee_type?: string; assignee_id?: string }
+  | { type: "set_priority"; priority: import("./issue").IssuePriority }
+  | { type: "resolve_thread" };
+
+/** Built-in reply action fields shared by comments and timeline entries. Server-set only. */
+export interface CommentReplyActionFields {
+  reply_actions?: CommentReplyAction[] | null;
+  /** Original prose before fallback action summary is appended to `content`. */
+  reply_actions_text?: string | null;
+}
+
+export type CommentSupplementStatus =
+  | "pending"
+  | "delivering"
+  | "delivered"
+  | "failed";
+
+/** Delivery receipt of a comment that steered one agent's running turn. */
+export interface CommentSupplementReceipt {
+  task_id: string;
+  agent_id?: string;
+  status: CommentSupplementStatus;
+  failure_reason?: string;
+  delivered_at?: string;
+}
+
+export interface Comment extends AgentQuestionFields, CommentReplyActionFields {
   id: string;
   issue_id: string;
   author_type: CommentAuthorType;
@@ -91,7 +125,18 @@ export interface Comment extends AgentQuestionFields {
   resolved_at: string | null;
   resolved_by_type: CommentAuthorType | null;
   resolved_by_id: string | null;
+  /** Pinned to the top of the issue (MUL-10636). Older servers omit these. */
+  pinned_at?: string | null;
+  pinned_by_type?: CommentAuthorType | null;
+  pinned_by_id?: string | null;
   source_task_id?: string | null;
+  /** Every running turn this comment steered, one receipt per run. */
+  supplements?: CommentSupplementReceipt[];
+  /** Mirrors the first receipt; servers that predate `supplements` send only these. */
+  supplement_task_id?: string;
+  supplement_status?: CommentSupplementStatus;
+  supplement_failure_reason?: string;
+  supplement_delivered_at?: string;
   /** Monotonic server revision; absent when connected to an older backend.
    *
    *  The aggregate optimistic-concurrency token. An edit that sends the

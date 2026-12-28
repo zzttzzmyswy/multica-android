@@ -80,6 +80,7 @@ import type {
   IssueProperty,
   IssuePropertyValue,
   IssueSubscriber,
+  IssueTreeResponse,
   IssueTriggerPreview,
   IssueTriggerPreviewParams,
   IssueWakeup,
@@ -379,6 +380,8 @@ import {
   PrioritizeQueuedChatTaskResponseSchema,
   ChildIssuesResponseSchema,
   IssueDuplicatesResponseSchema,
+  IssueTreeResponseSchema,
+  EMPTY_ISSUE_TREE_RESPONSE,
   EMPTY_ISSUE_DUPLICATES_RESPONSE,
   CreatePersonalAccessTokenResponseSchema,
   CronPreviewResponseSchema,
@@ -4383,6 +4386,23 @@ class ApiClient {
       { ...opts, endpoint: "GET /api/issues/:id/children" },
     );
     return parsed.issues;
+  }
+
+  // GET /api/issues/:id/tree — full visible parent-child tree containing the
+  // requested issue (up to 20 levels / 1000 nodes). Older servers without this
+  // route respond 404, which `this.fetch` surfaces as ApiError(404) so the
+  // modal can show an explicit upgrade/unsupported fallback instead of a
+  // generic failure.
+  async getIssueTree(
+    issueId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<IssueTreeResponse> {
+    return this.fetchValidated(
+      `/api/issues/${encodeURIComponent(issueId)}/tree`,
+      IssueTreeResponseSchema,
+      EMPTY_ISSUE_TREE_RESPONSE,
+      { ...opts, endpoint: "GET /api/issues/:id/tree" },
+    );
   }
 
   // GET /api/issues/:id/duplicates — both sides of an issue's duplicate
