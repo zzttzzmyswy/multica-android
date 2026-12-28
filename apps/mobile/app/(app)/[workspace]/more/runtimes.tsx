@@ -20,13 +20,15 @@ import { Stack, router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { deriveRuntimeHealth } from "@multica/core/runtimes";
 import type { RuntimeHealth } from "@multica/core/runtimes";
-import type { AgentRuntime } from "@multica/core/types";
+import type { AgentRuntime, RuntimeRateLimits } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { HeaderSearchGroup } from "@/components/ui/header-search-button";
 import { runtimeListOptions } from "@/data/queries/runtimes";
 import { runtimeProfileListOptions } from "@/data/queries/runtime-profiles";
+import { workspaceRuntimeRateLimitsOptions } from "@/data/queries/runtime-rate-limits";
+import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
 import { chatSessionsOptions } from "@/data/queries/chat";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
@@ -36,6 +38,14 @@ import {
   runtimeRowLabel,
   type RuntimeMachine,
 } from "@/lib/runtime-machines";
+import {
+  INITIAL_RUNTIME_GROUP_COLLAPSED,
+  partitionRuntimeMachinesByGroup,
+  toggleRuntimeGroupCollapsed,
+  type RuntimeTopGroupKey,
+} from "@/lib/runtime-groups";
+import { RuntimeRateLimitCompactBar } from "@/components/runtimes/runtime-rate-limit-section";
+import { RuntimeQuotaSheet } from "@/components/runtimes/runtime-quota-sheet";
 import {
   customRuntimeRegistrationFailure,
   isDisabledCustomRuntime,
@@ -108,6 +118,14 @@ export default function RuntimesPage() {
   const [showCloud, setShowCloud] = useState(false);
   const [showProfiles, setShowProfiles] = useState(false);
   const [profilesIntent, setProfilesIntent] = useState<"manage" | "create">("manage");
+  const [showQuota, setShowQuota] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState(
+    INITIAL_RUNTIME_GROUP_COLLAPSED,
+  );
+
+  const toggleGroup = useCallback((groupKey: RuntimeTopGroupKey) => {
+    setCollapsedGroups((prev) => toggleRuntimeGroupCollapsed(prev, groupKey));
+  }, []);
 
   const openSupplySheet = useCallback(() => {
     const options = [
@@ -131,9 +149,35 @@ export default function RuntimesPage() {
     );
   }, [t]);
 
+  const { data, isLoading, error, refetch, isRefetching } = useQuery(
+    runtimeListOptions(wsId),
+  );
+  const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const currentMember = members.find((m) => m.user_id === user?.id);
+  const canViewRateLimits = currentMember?.role !== "guest";
+  const {
+    data: rateLimitsResponse,
+    refetch: refetchRateLimits,
+  } = useQuery(
+    workspaceRuntimeRateLimitsOptions(wsId, { enabled: canViewRateLimits }),
+  );
+  const rateLimitsByRuntimeId = useMemo<Record<string, RuntimeRateLimits>>(
+    () => rateLimitsResponse?.rate_limits ?? {},
+    [rateLimitsResponse],
+  );
+  const hasAnyRateLimits =
+    canViewRateLimits && Object.keys(rateLimitsByRuntimeId).length > 0;
+
   const headerRight = useCallback(() => {
     return (
       <HeaderSearchGroup>
+        {hasAnyRateLimits ? (
+          <IconButton
+            name="speedometer-outline"
+            onPress={() => setShowQuota(true)}
+            accessibilityLabel={t("runtimes.rateLimits.overviewTitle")}
+          />
+        ) : null}
         <IconButton
           name="add"
           onPress={openSupplySheet}
@@ -141,11 +185,12 @@ export default function RuntimesPage() {
         />
       </HeaderSearchGroup>
     );
-  }, [openSupplySheet, t]);
+  }, [hasAnyRateLimits, openSupplySheet, t]);
 
-  const { data, isLoading, error, refetch, isRefetching } = useQuery(
-    runtimeListOptions(wsId),
-  );
+  const handleRefresh = useCallback(() => {
+    void refetch();
+    if (canViewRateLimits) void refetchRateLimits();
+  }, [refetch, refetchRateLimits, canViewRateLimits]);
   const { data: agents = [], isLoading: agentsLoading } = useQuery(
     agentListOptions(wsId),
   );
@@ -177,21 +222,77 @@ export default function RuntimesPage() {
     [machines, profiles, runtimes],
   );
 
-  // Grouped sections for SectionList — one section per machine, its runtimes
-  // as the rows underneath, then the profiles nothing is serving.
+  const groupedMachines = useMemo(
+    () => partitionRuntimeMachinesByGroup(machines),
+    [machines],
+  );
+
+  // Grouped sections for SectionList — two independently collapsible top-level
+  // groups ("Machines" and "Cloud services", MUL-11836), each containing one
+  // section per machine and its provider runtimes underneath, followed by any
+  // orphan profiles nothing is serving.
   const sections = useMemo(() => {
-    const machineSections = machines.map((machine) => ({
-      key: machine.id,
-      kind: "machine" as const,
-      machine,
-      data: machine.runtimes,
-    }));
-    if (orphans.length === 0) return machineSections;
-    return [
-      ...machineSections,
-      { key: "unassigned", kind: "unassigned" as const, data: orphans },
-    ];
-  }, [machines, orphans]);
+    type RuntimesSection =
+      | {
+          key: string;
+          kind: "group";
+          groupKey: RuntimeTopGroupKey;
+          count: number;
+          onlineCount: number;
+          collapsed: boolean;
+          data: AgentRuntime[];
+        }
+      | {
+          key: string;
+          kind: "machine";
+          machine: RuntimeMachine;
+          data: AgentRuntime[];
+        }
+      | {
+          key: "unassigned";
+          kind: "unassigned";
+          data: AgentRuntime[];
+        };
+
+    const result: RuntimesSection[] = [];
+    const appendGroup = (
+      groupKey: RuntimeTopGroupKey,
+      groupMachines: RuntimeMachine[],
+    ) => {
+      if (groupMachines.length === 0) return;
+      const collapsed = collapsedGroups[groupKey];
+      const onlineCount = groupMachines.filter(
+        (m) => m.health === "online",
+      ).length;
+      result.push({
+        key: `group:${groupKey}`,
+        kind: "group",
+        groupKey,
+        count: groupMachines.length,
+        onlineCount,
+        collapsed,
+        data: [],
+      });
+      if (!collapsed) {
+        for (const machine of groupMachines) {
+          result.push({
+            key: machine.id,
+            kind: "machine",
+            machine,
+            data: machine.runtimes,
+          });
+        }
+      }
+    };
+
+    appendGroup("machines", groupedMachines.machines);
+    appendGroup("cloud", groupedMachines.cloud);
+
+    if (orphans.length > 0) {
+      result.push({ key: "unassigned", kind: "unassigned", data: orphans });
+    }
+    return result;
+  }, [groupedMachines, collapsedGroups, orphans]);
 
   const showEmpty =
     !isLoading && !error && runtimes.length === 0 && orphans.length === 0;
@@ -242,6 +343,16 @@ export default function RuntimesPage() {
           onClose={() => setShowProfiles(false)}
         />
       ) : null}
+      <RuntimeQuotaSheet
+        visible={showQuota}
+        runtimes={runtimes}
+        rateLimitsByRuntimeId={rateLimitsByRuntimeId}
+        currentUserId={user?.id ?? null}
+        onSelectRuntime={(rt) => {
+          if (wsSlug) router.push(`/${wsSlug}/more/runtimes/${rt.id}`);
+        }}
+        onClose={() => setShowQuota(false)}
+      />
       <View className="flex-1 bg-background">
         {isLoading ? (
           <View className="flex-1 items-center justify-center">
@@ -298,7 +409,15 @@ export default function RuntimesPage() {
               </>
             }
             renderSectionHeader={({ section }) =>
-              section.kind === "machine" ? (
+              section.kind === "group" ? (
+                <TopGroupHeader
+                  groupKey={section.groupKey}
+                  count={section.count}
+                  onlineCount={section.onlineCount}
+                  collapsed={section.collapsed}
+                  onToggle={() => toggleGroup(section.groupKey)}
+                />
+              ) : section.kind === "machine" ? (
                 <MachineHeader
                   machine={section.machine}
                   onPress={() => {
@@ -321,6 +440,7 @@ export default function RuntimesPage() {
                 machineTitle={
                   section.kind === "machine" ? section.machine.title : ""
                 }
+                rateLimits={rateLimitsByRuntimeId[item.id]}
                 // A placeholder has no runtime row to open — the profile it
                 // stands for is what the user can act on, and on a phone that
                 // lives in the custom-runtimes dialog (the "row actions" web
@@ -338,7 +458,7 @@ export default function RuntimesPage() {
             ItemSeparatorComponent={() => <View className="h-px bg-border ml-4" />}
             contentContainerClassName="pb-6"
             refreshing={isRefetching}
-            onRefresh={refetch}
+            onRefresh={handleRefresh}
           />
         )}
       </View>
@@ -386,6 +506,57 @@ function CollectionHeader({ count }: { count: number }) {
         </Text>
       </Pressable>
     </View>
+  );
+}
+
+/**
+ * Collapsible top-level group header ("Machines" vs "Cloud services", MUL-11836).
+ */
+function TopGroupHeader({
+  groupKey,
+  count,
+  onlineCount,
+  collapsed,
+  onToggle,
+}: {
+  groupKey: RuntimeTopGroupKey;
+  count: number;
+  onlineCount: number;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  const title =
+    groupKey === "machines"
+      ? t("runtimes.groups.machines")
+      : t("runtimes.groups.cloudServices");
+
+  return (
+    <Pressable
+      onPress={onToggle}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !collapsed }}
+      accessibilityLabel={title}
+      className="mt-3 flex-row items-center gap-2 border-y border-border/60 bg-secondary/40 px-4 py-2 active:bg-secondary/70"
+    >
+      <Ionicons
+        name={collapsed ? "chevron-forward" : "chevron-down"}
+        size={14}
+        color={palette.mutedForeground}
+      />
+      <Text className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+        {title}
+      </Text>
+      <Text className="text-micro tabular-nums text-muted-foreground">
+        {count}
+      </Text>
+      {onlineCount > 0 ? (
+        <Text className="text-micro text-success tabular-nums">
+          · {t("runtimes.groups.onlineCount", { count: onlineCount })}
+        </Text>
+      ) : null}
+    </Pressable>
   );
 }
 
@@ -517,10 +688,12 @@ function MachineHeader({
 function RuntimeRow({
   runtime,
   machineTitle,
+  rateLimits,
   onPress,
 }: {
   runtime: AgentRuntime;
   machineTitle: string;
+  rateLimits?: RuntimeRateLimits;
   onPress: () => void;
 }) {
   const palette = useThemePalette();
@@ -668,6 +841,7 @@ function RuntimeRow({
             </Text>
           </View>
         </View>
+        <RuntimeRateLimitCompactBar rateLimits={rateLimits} />
         <Ionicons name="chevron-forward" size={14} color={muted} />
       </View>
     </Pressable>

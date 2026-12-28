@@ -145,6 +145,7 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
       pillLabel={t("comment.pillLabel")}
       pillIcon="chatbubble-ellipses-outline"
       slashCommands={{ issueId }}
+      skillPicker={{ mode: "execute" }}
       replyTarget={
         replyTarget
           ? {

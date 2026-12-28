@@ -62,6 +62,13 @@ describe("attachmentKind", () => {
     // a first-class branch, so the assertion names the new contract instead of
     // the old fallthrough.
     expect(attachmentKind("application/pdf", "doc.pdf")).toBe("pdf");
+    expect(
+      attachmentKind(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "proposal.docx",
+      ),
+    ).toBe("docx");
+    expect(attachmentKind("application/octet-stream", "notes.DOCX")).toBe("docx");
     expect(attachmentKind("", "movie.mp4")).toBe("video");
     expect(attachmentKind("application/octet-stream", "clip.MOV")).toBe("video");
     expect(attachmentKind("", "voice.m4a")).toBe("audio");

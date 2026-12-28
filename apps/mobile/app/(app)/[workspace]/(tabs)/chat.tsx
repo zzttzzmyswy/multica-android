@@ -96,9 +96,16 @@ import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-sto
 import { useChatSessionRealtime } from "@/data/realtime/use-chat-session-realtime";
 import {
   invalidatePendingTask,
+  reconcileAcceptedChatSend,
   removeChatMessageFromCache,
-  seedAcceptedPendingTask,
 } from "@/data/realtime/chat-ws-updaters";
+import { useMobileRunningAgentReplyStore } from "@/data/stores/running-agent-reply-store";
+import {
+  chatFindCounter,
+  findInChatMessages,
+  stepChatFindIndex,
+} from "@/lib/chat-session-find";
+import { ChatFindBar } from "@/components/chat/chat-find-bar";
 import { canAssignAgent } from "@/lib/can-assign-agent";
 import { useWorkspaceAgentAvailability } from "@/lib/workspace-agent-availability";
 import { didPendingTaskFinish, isPendingTaskActive } from "@/lib/chat-task-polling";
@@ -154,6 +161,14 @@ export default function ChatTab() {
     session?: string;
   }>();
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [scrollToMessageId, setScrollToMessageId] = useState<string | null>(null);
+  const [scrollToNonce, setScrollToNonce] = useState(0);
+  const runningAgentReply = useMobileRunningAgentReplyStore(
+    (s) => s.runningAgentReply,
+  );
   // Rename / pin / archive / delete menu — shares its action sheet + rename
   // dialog with the session-switch sheet (components/chat/session-actions).
   const { showActions: showSessionActions, renameDialog } =
@@ -276,6 +291,57 @@ export default function ChatTab() {
     () => hideQueuedChatMessages(messages, pendingTask),
     [messages, pendingTask],
   );
+
+  // In-session history search over loaded messages (never calls Agent-only /api/chat/history/search).
+  const findMatches = useMemo(
+    () => (findOpen ? findInChatMessages(visibleMessages, findQuery) : []),
+    [findOpen, visibleMessages, findQuery],
+  );
+  const prevFindQueryRef = useRef(findQuery);
+  useEffect(() => {
+    if (!findOpen) return;
+    if (prevFindQueryRef.current !== findQuery) {
+      prevFindQueryRef.current = findQuery;
+      setFindActiveIndex(findMatches.length > 0 ? findMatches.length - 1 : 0);
+    } else if (findMatches.length > 0 && findActiveIndex >= findMatches.length) {
+      setFindActiveIndex(findMatches.length - 1);
+    }
+  }, [findOpen, findQuery, findMatches.length, findActiveIndex]);
+
+  const activeFindMatch =
+    findOpen && findMatches.length > 0
+      ? (findMatches[Math.min(Math.max(findActiveIndex, 0), findMatches.length - 1)] ?? null)
+      : null;
+
+  useEffect(() => {
+    if (!findOpen || !activeFindMatch) return;
+    setScrollToMessageId(activeFindMatch.messageId);
+    setScrollToNonce((n) => n + 1);
+  }, [findOpen, activeFindMatch]);
+
+  const findCounterState = useMemo(
+    () => chatFindCounter(findQuery, findMatches.length, findActiveIndex),
+    [findQuery, findMatches.length, findActiveIndex],
+  );
+
+  const handleFindPrev = useCallback(() => {
+    if (findMatches.length === 0) return;
+    setFindActiveIndex((curr) => stepChatFindIndex(curr, findMatches.length, "prev"));
+    setScrollToNonce((n) => n + 1);
+  }, [findMatches.length]);
+
+  const handleFindNext = useCallback(() => {
+    if (findMatches.length === 0) return;
+    setFindActiveIndex((curr) => stepChatFindIndex(curr, findMatches.length, "next"));
+    setScrollToNonce((n) => n + 1);
+  }, [findMatches.length]);
+
+  const handleCloseFind = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindActiveIndex(0);
+    setScrollToMessageId(null);
+  }, []);
 
   // When the in-flight task clears (the server finished the turn), refetch
   // the authoritative messages so the final reply renders even if the WS
@@ -438,6 +504,14 @@ export default function ChatTab() {
     useChatSelectStore.getState().clear();
   }, [activeSessionId]);
 
+  // Reset in-session search state when switching sessions.
+  useEffect(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindActiveIndex(0);
+    setScrollToMessageId(null);
+  }, [activeSessionId]);
+
   // ── Auto markRead while viewing a session with unread state ──────────
   const isFocused = useIsFocused();
   const markRead = useMarkChatSessionRead();
@@ -481,13 +555,9 @@ export default function ChatTab() {
     async (
       content: string,
       attachmentIds: string[] = [],
-      options: { clearDraft?: boolean } = {},
+      options: { clearDraft?: boolean; queue?: boolean } = {},
     ) => {
       if (!currentAgent) return;
-      // Read-only conversation: a retired agent can no longer pick up work, so
-      // refuse to enqueue a task that would sit orphaned forever. The composer
-      // is disabled in this state; this is the belt-and-braces guard web keeps
-      // in `chat-window.tsx` for the same reason.
       if (sessionAgentArchived) return;
       if (!runtimeBound) {
         Alert.alert(
@@ -537,33 +607,15 @@ export default function ChatTab() {
       try {
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+          queue: options.queue,
         });
-        // Replace the local bubble before reconciling pending state. When the
-        // server says this is a follow-up, its real message id lets the shared
-        // queue filter hide it immediately instead of waiting for the refetch.
-        qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
-          old?.map((message) =>
-            message.id === optimistic.id
-              ? {
-                  ...message,
-                  id: result.message_id,
-                  task_id: result.task_id,
-                  created_at: result.created_at,
-                }
-              : message,
-          ),
-        );
-        seedAcceptedPendingTask(qc, {
+        reconcileAcceptedChatSend(qc, {
           chat_session_id: sessionId,
-          task_id: result.task_id,
-          created_at: result.created_at,
-          message_id: result.message_id,
-          content,
+          optimistic_message_id: optimistic.id,
           optimistic_task_id: optimisticTaskId,
-          supports_queue: result.supports_queue,
-          queued: result.queued,
+          content,
+          result,
         });
-        qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
         if (options.clearDraft !== false) {
           clearDraft(sessionId);
         }
@@ -884,6 +936,8 @@ export default function ChatTab() {
         right={
           <HeaderSearchGroup>
             <ChatSessionActions
+              showFind={!!activeSessionId}
+              onFindPress={() => setFindOpen((prev) => !prev)}
               showMore={!!activeSession}
               onMorePress={handleSessionMenu}
               onNewPress={handleNewChat}
@@ -891,6 +945,21 @@ export default function ChatTab() {
           </HeaderSearchGroup>
         }
       />
+      {findOpen && activeSessionId ? (
+        <ChatFindBar
+          value={findQuery}
+          onChange={setFindQuery}
+          counter={findCounterState}
+          canStep={findMatches.length > 0}
+          onPrevious={handleFindPrev}
+          onNext={handleFindNext}
+          onClose={handleCloseFind}
+          activeSnippet={activeFindMatch?.snippet ?? null}
+          hasOlderMessages={messagesPageState?.hasMore ?? false}
+          loadingOlder={loadingOlder}
+          onLoadOlder={() => void handleLoadOlder()}
+        />
+      ) : null}
       {availability === "none" ? (
         <NoAgentBanner />
       ) : availability === "error" ? (
@@ -903,6 +972,7 @@ export default function ChatTab() {
           hasSessions={sessions.length > 0}
           agent={currentAgent}
           agentName={currentAgent?.name}
+          sessionId={activeSessionId}
           sessionTitle={activeSession?.title}
           onPickPrompt={handlePickPrompt}
           onCustomizeStarters={
@@ -919,6 +989,10 @@ export default function ChatTab() {
           onLoadOlder={() => void handleLoadOlder()}
           onRegenerateQuickActions={handleRegenerateQuickActions}
           quickActionsPendingMessageId={quickActionsPending?.message_id ?? null}
+          scrollToMessageId={scrollToMessageId}
+          scrollToNonce={scrollToNonce}
+          highlightedMessageId={activeFindMatch?.messageId ?? null}
+          onScrolledToMessage={() => setScrollToMessageId(null)}
         />
         {/* Banner slot — web's precedence (`chat-window.tsx`): no-agent >
             archived agent > runtime required > offline. `NoAgentBanner` is
@@ -952,6 +1026,8 @@ export default function ChatTab() {
             sending={sending}
             allowStop={pendingTask?.status !== "queued"}
             queueSendEnabled={pendingTask?.supports_queue === true}
+            canSteerWhileSending={pendingTask?.can_supplement === true}
+            defaultReplyMode={runningAgentReply}
             disabled={disabled}
             disabledReason={disabledReason}
             // Project-context chip: shown once a session exists and carries a

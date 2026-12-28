@@ -239,6 +239,83 @@ function preprocessEntityLinks(
   return out + withLinks.slice(last);
 }
 
+/**
+ * Renders `$skill` and legacy `/skill` markdown links (`[$label](slash://skill/<id>)`
+ * or `[/label](slash://skill/<id>)`) as restrained monospace links outside fenced
+ * code blocks and inline code spans, visually distinguishing them from `@mention`
+ * links while keeping both syntaxes tappable and compatible.
+ */
+const SKILL_LINK_RE = /(?<!!)\[([/$])((?:\\.|[^\]\\])+)\]\((slash:\/\/skill\/[^)\s]+)\)/g;
+
+export function preprocessSkillLinks(input: string): string {
+  if (!input.includes("](slash://skill/")) return input;
+  const lines = input.split("\n");
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  return lines
+    .map((line) => {
+      if (fenceChar !== null) {
+        const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+        if (
+          closeMatch &&
+          closeMatch[1]![0] === fenceChar &&
+          closeMatch[1]!.length >= fenceLen
+        ) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+        return line;
+      }
+      const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (openMatch) {
+        const marker = openMatch[1]!;
+        if (!(marker[0] === "`" && line.slice(openMatch[0].length).includes("`"))) {
+          fenceChar = marker[0] as "`" | "~";
+          fenceLen = marker.length;
+          return line;
+        }
+      }
+      // Split by inline code spans so we never rewrite inside backticks.
+      let out = "";
+      let i = 0;
+      let chunkStart = 0;
+      const flushChunk = (end: number) => {
+        if (end <= chunkStart) return;
+        const chunk = line.slice(chunkStart, end);
+        out += chunk.replace(SKILL_LINK_RE, (_m, _sigil: string, name: string, href: string) => {
+          const clean = name.replace(/`/g, "");
+          return `[\`$${clean}\`](${href})`;
+        });
+      };
+      while (i < line.length) {
+        if (line[i] === "`") {
+          let ticks = 1;
+          while (i + ticks < line.length && line[i + ticks] === "`") ticks++;
+          const delim = "`".repeat(ticks);
+          const closeIdx = line.indexOf(delim, i + ticks);
+          if (closeIdx !== -1) {
+            let end = closeIdx + ticks;
+            while (end < line.length && line[end] === "`") end++;
+            if (end - closeIdx === ticks) {
+              flushChunk(i);
+              out += line.slice(i, end);
+              i = end;
+              chunkStart = end;
+              continue;
+            }
+          }
+          i += ticks;
+          continue;
+        }
+        i++;
+      }
+      flushChunk(line.length);
+      return out;
+    })
+    .join("\n");
+}
+
 export function preprocessMobileMarkdown(
   input: string,
   options?: {
@@ -270,12 +347,14 @@ export function preprocessMobileMarkdown(
       )
     : preprocessMentionShortcodes(input);
 
-  return preprocessTaskListStrikethrough(
-    preprocessFileCards(
-      preprocessEntityLinks(
-        withIdentifiers,
-        options?.appOrigin ?? null,
-        options?.currentSlug ?? null,
+  return preprocessSkillLinks(
+    preprocessTaskListStrikethrough(
+      preprocessFileCards(
+        preprocessEntityLinks(
+          withIdentifiers,
+          options?.appOrigin ?? null,
+          options?.currentSlug ?? null,
+        ),
       ),
     ),
   );

@@ -35,7 +35,7 @@
 import type { MemberRole, Squad } from "@multica/core/types";
 import { squadManageGuards } from "./squad-guards";
 
-export type SquadRowAction = "archive";
+export type SquadRowAction = "export" | "archive";
 
 /** The slice of a list row the decisions read. */
 export type SquadRowActionInput = Pick<Squad, "id" | "name" | "creator_id" | "archived_at">;
@@ -48,24 +48,23 @@ export interface SquadRowActionInputs {
 }
 
 /**
- * The kebab's items, in menu order — `["archive"]` when the viewer may manage
- * this squad, `[]` otherwise (web renders nothing in that cell).
- *
- * An already-archived squad gets no menu either: `ListSquads` filters
- * `archived_at IS NULL` server-side, so an archived row only reaches the list
- * through a stale cache, and `DeleteSquad` rejects a second archive with
- * "squad is already archived" (`squad.go:497`). Offering it there would be an
- * entry that can only fail.
+ * The kebab's items, in menu order (aligned with Web v0.17.4):
+ *   - Every non-archived squad offers `"export"` (Export `SQUAD.md`).
+ *   - Manageable squads (workspace admin/owner or creator, MUL-4223) also
+ *     offer `"archive"`.
+ *   - Archived squads return `[]`.
  */
 export function squadRowActions(
   row: SquadRowActionInput,
   inputs: SquadRowActionInputs,
 ): SquadRowAction[] {
   if (row.archived_at) return [];
+  const actions: SquadRowAction[] = ["export"];
   const canManage = squadManageGuards({
     currentRole: inputs.currentRole,
     currentUserId: inputs.currentUserId,
     squad: { creator_id: row.creator_id },
   });
-  return canManage ? ["archive"] : [];
+  if (canManage) actions.push("archive");
+  return actions;
 }

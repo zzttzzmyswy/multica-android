@@ -91,6 +91,7 @@ import type {
   ResourceLabelsResponse,
   RuntimeDevice,
   RuntimeProfile,
+  RuntimeRateLimitsResponse,
   RuntimeUpdate,
   RuntimeUpdateStatus,
   RuntimeUsage,
@@ -101,6 +102,7 @@ import type {
   Skill,
   SkillSummary,
   Squad,
+  SquadExportPreview,
   SquadMember,
   SquadMemberPreview,
   TaskAttribution,
@@ -124,6 +126,7 @@ import type {
   ListWecomInstallationsResponse,
   Workspace,
   WorkspaceMcpServer,
+  WorkspaceRuntimeRateLimitsResponse,
   PluginBinding,
   PluginBindingRequest,
   PluginInstallation,
@@ -1366,7 +1369,9 @@ export const ChatPendingTaskSchema: z.ZodType<ChatPendingTask> = z.object({
   task_id: z.string().optional(),
   status: z.string().optional(),
   created_at: z.string().optional(),
+  wait_reason: z.string().optional().catch(undefined),
   supports_queue: z.boolean().optional(),
+  can_supplement: z.boolean().optional().catch(undefined),
   queued_tasks: ChatQueuedTasksSchema.optional(),
 }).loose();
 
@@ -1405,6 +1410,10 @@ export const EMPTY_PENDING_CHAT_TASKS: PendingChatTasksResponse = {
 };
 
 export const SendChatMessageResponseSchema: z.ZodType<SendChatMessageResponse> = z.object({
+  queue_after_task_id: z.string().optional().catch(undefined),
+  steered: z.boolean().optional().catch(undefined),
+  message_created_at: z.string().optional().catch(undefined),
+  message_task_id: z.string().optional().catch(undefined),
   message_id: z.string(),
   task_id: z.string(),
   supports_queue: z.boolean().optional(),
@@ -2868,6 +2877,82 @@ export const SquadMemberStatusListResponseSchema = z
   })
   .loose();
 
+const SquadExportSummarySchema = z
+  .object({
+    id: z.string().default(""),
+    name: z.string().default(""),
+    description: z.string().default(""),
+    handoff_mode: z.enum(["leader", "direct"]).catch("leader").default("leader"),
+  })
+  .loose();
+
+const SquadExportMemberSchema = z
+  .object({
+    key: z.string().default(""),
+    member_type: z.enum(["agent", "member"]).catch("agent"),
+    member_id: z.string().default(""),
+    name: z.string().default(""),
+    role: z.string().default(""),
+    is_leader: z.boolean().default(false),
+    is_archived: z.boolean().default(false),
+    accessible: z.boolean().default(true),
+    skill_ids: z.array(z.string()).catch([]).default([]),
+  })
+  .loose();
+
+const SquadExportSkillSchema = z
+  .object({
+    id: z.string().default(""),
+    name: z.string().default(""),
+    description: z.string().default(""),
+    origin_type: z.string().default("manual"),
+    source_url: z.string().default(""),
+    agent_ids: z.array(z.string()).catch([]).default([]),
+  })
+  .loose();
+
+export const SquadExportPreviewSchema: z.ZodType<SquadExportPreview> = z
+  .object({
+    squad: SquadExportSummarySchema.catch({
+      id: "",
+      name: "",
+      description: "",
+      handoff_mode: "leader",
+    }).default({
+      id: "",
+      name: "",
+      description: "",
+      handoff_mode: "leader",
+    }),
+    members: z
+      .array(z.unknown())
+      .catch([])
+      .default([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = SquadExportMemberSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    skills: z
+      .array(z.unknown())
+      .catch([])
+      .default([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = SquadExportSkillSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+  })
+  .loose();
+
+export const EMPTY_SQUAD_EXPORT_PREVIEW: SquadExportPreview = {
+  squad: { id: "", name: "", description: "", handoff_mode: "leader" },
+  members: [],
+  skills: [],
+};
+
 export const EMPTY_SQUAD_MEMBER_STATUS_LIST = { members: [] };
 
 // Single-issue fallback used by getIssue. Mobile reuses IssueSchema from core
@@ -3411,6 +3496,83 @@ export const RuntimeUsageByAgentListSchema = z
 
 export const EMPTY_RUNTIME_USAGE: RuntimeUsage[] = [];
 export const EMPTY_RUNTIME_USAGE_BY_AGENT: RuntimeUsageByAgent[] = [];
+
+const RuntimeRateLimitStatusSchema = z
+  .enum(["allowed", "warning", "rejected", ""])
+  .catch("");
+
+const RuntimeRateLimitWindowSchema = z
+  .object({
+    kind: z
+      .enum(["session", "weekly", "weekly_opus", "weekly_sonnet", "monthly", "other"])
+      .catch("other"),
+    label: z.string().optional().catch(undefined),
+    used_percent: z.number().optional().catch(undefined),
+    window_minutes: z.number().default(0).catch(0),
+    resets_at: z.string().optional().catch(undefined),
+    status: RuntimeRateLimitStatusSchema.default(""),
+  })
+  .loose();
+
+const RuntimeRateLimitsSchema = z
+  .object({
+    plan_type: z.string().default("").catch(""),
+    status: RuntimeRateLimitStatusSchema.default(""),
+    windows: z
+      .array(z.unknown())
+      .catch([])
+      .default([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = RuntimeRateLimitWindowSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    credits: z
+      .object({
+        has_credits: z.boolean().default(false),
+        unlimited: z.boolean().default(false),
+        balance: z.string().default(""),
+      })
+      .loose()
+      .optional()
+      .catch(undefined),
+    observed_at: z.string(),
+  })
+  .loose();
+
+export const RuntimeRateLimitsResponseSchema: z.ZodType<RuntimeRateLimitsResponse> =
+  z
+    .object({
+      rate_limits: RuntimeRateLimitsSchema.nullable().catch(null),
+    })
+    .loose();
+
+export const EMPTY_RUNTIME_RATE_LIMITS: RuntimeRateLimitsResponse = {
+  rate_limits: null,
+};
+
+export const WorkspaceRuntimeRateLimitsResponseSchema: z.ZodType<WorkspaceRuntimeRateLimitsResponse> =
+  z
+    .object({
+      rate_limits: z
+        .record(z.string(), z.unknown())
+        .catch({})
+        .default({})
+        .transform((entries) => {
+          const out: Record<string, z.infer<typeof RuntimeRateLimitsSchema>> = {};
+          for (const [id, raw] of Object.entries(entries)) {
+            const parsed = RuntimeRateLimitsSchema.safeParse(raw);
+            if (parsed.success) out[id] = parsed.data;
+          }
+          return out;
+        }),
+    })
+    .loose();
+
+export const EMPTY_WORKSPACE_RUNTIME_RATE_LIMITS: WorkspaceRuntimeRateLimitsResponse = {
+  rate_limits: {},
+};
 
 // Dashboard failure rollups (iteration-44 Errors tab). Mirrors core's
 // DashboardFailureDailySchema / DashboardFailureByAgentSchema field-for-field

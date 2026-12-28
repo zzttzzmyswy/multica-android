@@ -37,7 +37,14 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 /** Mention chip data — composer-local state. No store, no cross-route
  *  sharing. The composer owns the array and passes it in. */
-export type MentionChipType = "member" | "agent" | "squad" | "all" | "issue";
+export type MentionChipType =
+  | "member"
+  | "agent"
+  | "squad"
+  | "all"
+  | "issue"
+  | "project"
+  | "doc";
 
 export interface MentionChip {
   type: MentionChipType;
@@ -135,18 +142,24 @@ function MentionChipView({
   const { t } = useTranslation();
   const theme = useThemePalette();
 
-  // Icon picks: @all → people; issue → git-branch (matches web's status icon
-  // styling for issue mentions); else single-person glyph.
   const iconName =
     mention.type === "all"
       ? "people"
       : mention.type === "issue"
         ? "git-branch-outline"
-        : "person";
+        : mention.type === "project"
+          ? "folder-outline"
+          : mention.type === "doc"
+            ? "document-text-outline"
+            : "person";
 
-  // Issue chips show the bare identifier (e.g. "MUL-123") — no leading @.
-  // Mirrors how the serialized markdown link renders on web/desktop.
-  const label = mention.type === "issue" ? mention.name : `@${mention.name}`;
+  // Object mentions (issue / project / doc) drop the leading @, matching web.
+  const label =
+    mention.type === "issue" ||
+    mention.type === "project" ||
+    mention.type === "doc"
+      ? mention.name
+      : `@${mention.name}`;
 
   return (
     <View className="flex-row items-center gap-1 h-7 px-2 rounded-full bg-primary/10">

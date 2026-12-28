@@ -38,7 +38,7 @@
  * page share `useDeleteSquad`, and both confirm through the same
  * `squads.archive.*` copy web's `ArchiveSquadDialog` uses.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Stack, router } from "expo-router";
@@ -51,6 +51,12 @@ import { HeaderSearchGroup } from "@/components/ui/header-search-button";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { MultiSelectSheet } from "@/components/agent/multi-select-sheet";
 import { SquadRowMenu } from "@/components/squad/squad-row-menu";
+import { ExportSquadSheet } from "@/components/squad/export-squad-sheet";
+import {
+  ImportSquadSheet,
+  type InitialSquadArchive,
+} from "@/components/squad/import-squad-sheet";
+import { useSquadImportHandoffStore } from "@/data/stores/squad-import-handoff-store";
 import { squadListOptions } from "@/data/queries/squads";
 import { useDeleteSquad } from "@/data/mutations/squads";
 import { memberListOptions } from "@/data/queries/members";
@@ -182,6 +188,35 @@ export default function SquadsPage() {
 
   const [scope, setScope] = useState<SquadsScope>("mine");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [exportTarget, setExportTarget] = useState<Squad | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importInitialArchive, setImportInitialArchive] =
+    useState<InitialSquadArchive | null>(null);
+
+  const pendingHandoff = useSquadImportHandoffStore((s) => s.pending);
+  const consumeHandoff = useSquadImportHandoffStore((s) => s.consume);
+
+  // Consume any cross-workspace `.squad` export handoff targeted at this workspace.
+  useEffect(() => {
+    if (!wsSlug || !pendingHandoff || pendingHandoff.targetSlug !== wsSlug) {
+      return;
+    }
+    const handoff = consumeHandoff(wsSlug);
+    if (!handoff) return;
+    setImportInitialArchive({
+      uri: handoff.uri,
+      filename: handoff.filename,
+      sizeBytes: handoff.sizeBytes,
+      squadName: handoff.squadName,
+      sourceWorkspaceName: handoff.sourceWorkspaceName,
+    });
+    setImportOpen(true);
+  }, [wsSlug, pendingHandoff, consumeHandoff]);
+
+  const openImportFresh = useCallback(() => {
+    setImportInitialArchive(null);
+    setImportOpen(true);
+  }, []);
 
   const view = useSquadsView(wsId);
   const { sortField, sortDirection, filters } = view;
@@ -256,19 +291,27 @@ export default function SquadsPage() {
   const showScopeEmpty = loaded && totalCount > 0 && sorted.length === 0;
 
   const headerRight = useCallback(() => {
-    // The "+" is admin-only; search is not gated at all (web shows its trigger
-    // to every member), so a non-admin keeps the entry and loses only the "+".
-    if (!wsSlug || !isAdmin) return <HeaderSearchGroup />;
+    // Import SQUAD.md is available to members (creates an agent-assigned import
+    // issue); "+" create stays admin-only.
+    if (!wsSlug) return <HeaderSearchGroup />;
+    const createButton = isAdmin ? (
+      <IconButton
+        name="add"
+        onPress={() => router.push(`/${wsSlug}/more/squads/new`)}
+        accessibilityLabel={t("squads.new.title")}
+      />
+    ) : null;
     return (
       <HeaderSearchGroup>
         <IconButton
-          name="add"
-          onPress={() => router.push(`/${wsSlug}/more/squads/new`)}
-          accessibilityLabel={t("squads.new.title")}
+          name="archive-outline"
+          onPress={openImportFresh}
+          accessibilityLabel={t("squads.import.action")}
         />
+        {createButton}
       </HeaderSearchGroup>
     );
-  }, [wsSlug, isAdmin, t]);
+  }, [wsSlug, isAdmin, openImportFresh, t]);
 
   return (
     <>
@@ -297,16 +340,21 @@ export default function SquadsPage() {
             <Text className="text-caption text-muted-foreground/70 text-center">
               {t("squads.emptyDescription")}
             </Text>
-            {isAdmin && wsSlug ? (
-              <Button
-                variant="outline"
-                className="mt-3"
-                onPress={() => router.push(`/${wsSlug}/more/squads/new`)}
-              >
-                <Ionicons name="add" size={15} color={muted} />
-                <Text>{t("squads.createButton")}</Text>
+            <View className="mt-3 flex-row items-center gap-2">
+              {isAdmin && wsSlug ? (
+                <Button
+                  variant="outline"
+                  onPress={() => router.push(`/${wsSlug}/more/squads/new`)}
+                >
+                  <Ionicons name="add" size={15} color={muted} />
+                  <Text>{t("squads.createButton")}</Text>
+                </Button>
+              ) : null}
+              <Button variant="outline" onPress={openImportFresh}>
+                <Ionicons name="archive-outline" size={15} color={muted} />
+                <Text>{t("squads.import.action")}</Text>
               </Button>
-            ) : null}
+            </View>
           </View>
         ) : (
           <View className="flex-1">
@@ -398,6 +446,7 @@ export default function SquadsPage() {
                     currentRole={currentMember?.role}
                     currentUserId={user?.id}
                     onPress={() => openDetail(item)}
+                    onExport={() => setExportTarget(item)}
                     onArchive={() => handleArchive(item)}
                   />
                 )}
@@ -418,6 +467,24 @@ export default function SquadsPage() {
         filters={filters}
         onToggle={toggleFilter}
         onClear={clearFilters}
+      />
+      <ExportSquadSheet
+        visible={exportTarget !== null}
+        squadId={exportTarget?.id ?? ""}
+        squadName={exportTarget?.name ?? ""}
+        onClose={() => setExportTarget(null)}
+        onCopyToSameWorkspace={(handoff) => {
+          setImportInitialArchive(handoff);
+          setImportOpen(true);
+        }}
+      />
+      <ImportSquadSheet
+        visible={importOpen}
+        initialArchive={importInitialArchive}
+        onClose={() => {
+          setImportOpen(false);
+          setImportInitialArchive(null);
+        }}
       />
     </>
   );
@@ -733,6 +800,7 @@ function SquadRow({
   currentRole,
   currentUserId,
   onPress,
+  onExport,
   onArchive,
 }: {
   squad: Squad;
@@ -745,6 +813,7 @@ function SquadRow({
   /** Current user's User UUID — the creator half (MUL-4223). */
   currentUserId: string | null | undefined;
   onPress: () => void;
+  onExport: () => void;
   onArchive: () => void;
 }) {
   const palette = useThemePalette();
@@ -810,6 +879,7 @@ function SquadRow({
           squad={squad}
           currentRole={currentRole}
           currentUserId={currentUserId}
+          onExport={onExport}
           onArchive={onArchive}
         />
       </View>

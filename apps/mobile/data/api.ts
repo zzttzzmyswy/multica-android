@@ -158,6 +158,7 @@ import type {
   Reaction,
   ReorderPinsRequest,
   RuntimeDevice,
+  RuntimeRateLimitsResponse,
   RuntimeUpdate,
   RuntimeProfile,
   RuntimeUsage,
@@ -165,6 +166,7 @@ import type {
   RuntimeModelListRequest,
   CreateRuntimeProfileRequest,
   UpdateRuntimeProfileRequest,
+  WorkspaceRuntimeRateLimitsResponse,
   DashboardAgentRunTime,
   DashboardFailureByAgent,
   DashboardFailureDaily,
@@ -188,8 +190,10 @@ import type {
   CreateSkillRequest,
   UpdateSkillRequest,
   Squad,
+  SquadExportPreview,
   SquadMember,
   SquadMemberStatusListResponse,
+  ExportSquadRequest,
   AddSquadMemberRequest,
   CreateSquadRequest,
   NotificationPreferenceResponse,
@@ -489,6 +493,10 @@ import {
   AssigneeFrequencyListSchema,
   EMPTY_ASSIGNEE_FREQUENCY_LIST,
   RuntimeListSchema,
+  RuntimeRateLimitsResponseSchema,
+  EMPTY_RUNTIME_RATE_LIMITS,
+  WorkspaceRuntimeRateLimitsResponseSchema,
+  EMPTY_WORKSPACE_RUNTIME_RATE_LIMITS,
   SearchIssuesResponseSchema,
   SearchProjectsResponseSchema,
   SendChatMessageResponseSchema,
@@ -498,6 +506,8 @@ import {
   EMPTY_SKILL,
   SquadListSchema,
   SquadSchema,
+  SquadExportPreviewSchema,
+  EMPTY_SQUAD_EXPORT_PREVIEW,
   SquadMemberListSchema,
   SquadMemberStatusListResponseSchema,
   EMPTY_SQUAD_MEMBER_LIST,
@@ -2386,6 +2396,58 @@ class ApiClient {
     });
   }
 
+  /**
+   * Workspace-wide runtime rate limits (`GET /api/runtimes/rate-limits`).
+   * Gracefully degrades to `{ rate_limits: {} }` on older servers (404).
+   */
+  async listRuntimeRateLimits(opts?: {
+    signal?: AbortSignal;
+  }): Promise<WorkspaceRuntimeRateLimitsResponse> {
+    try {
+      const raw = await this.fetch<unknown>("/api/runtimes/rate-limits", {
+        signal: opts?.signal,
+      });
+      return parseWithFallback(
+        raw,
+        WorkspaceRuntimeRateLimitsResponseSchema,
+        EMPTY_WORKSPACE_RUNTIME_RATE_LIMITS,
+        { endpoint: "GET /api/runtimes/rate-limits" },
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return EMPTY_WORKSPACE_RUNTIME_RATE_LIMITS;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Per-runtime rate limits (`GET /api/runtimes/:id/rate-limits`).
+   * Gracefully degrades to `{ rate_limits: null }` on older servers (404).
+   */
+  async getRuntimeRateLimits(
+    runtimeId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<RuntimeRateLimitsResponse> {
+    try {
+      const raw = await this.fetch<unknown>(
+        `/api/runtimes/${runtimeId}/rate-limits`,
+        { signal: opts?.signal },
+      );
+      return parseWithFallback(
+        raw,
+        RuntimeRateLimitsResponseSchema,
+        EMPTY_RUNTIME_RATE_LIMITS,
+        { endpoint: "GET /api/runtimes/:id/rate-limits" },
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return EMPTY_RUNTIME_RATE_LIMITS;
+      }
+      throw err;
+    }
+  }
+
   // Runtime model discovery (iteration-121 agent-create model picker).
   // Mirrors packages/core/api/client.ts initiateListModels/getListModelsResult:
   // POST kicks the daemon (heartbeat piggyback), GET /:requestId polls the
@@ -3688,6 +3750,74 @@ class ApiClient {
       EMPTY_SQUAD_MEMBER_STATUS_LIST,
       { endpoint: "getSquadMemberStatus" },
     );
+  }
+
+  async getSquadExportPreview(
+    squadId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<SquadExportPreview> {
+    const raw = await this.fetch<unknown>(
+      `/api/squads/${squadId}/export-preview`,
+      { signal: opts?.signal },
+    );
+    return parseWithFallback(
+      raw,
+      SquadExportPreviewSchema,
+      EMPTY_SQUAD_EXPORT_PREVIEW,
+      { endpoint: "GET /api/squads/:id/export-preview" },
+    );
+  }
+
+  /**
+   * Exports a portable `.squad` ZIP archive (`POST /api/squads/:id/export`),
+   * writes it to `Paths.cache`, and returns the local URI + server filename
+   * for system sharing or cross-workspace import handoff.
+   */
+  async exportSquad(
+    squadId: string,
+    body?: ExportSquadRequest,
+  ): Promise<{ uri: string; filename: string; sizeBytes: number }> {
+    const path = `/api/squads/${squadId}/export`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    const slug = getCurrentSlug();
+    if (slug) headers["X-Workspace-Slug"] = slug;
+
+    const res = await fetch(`${getApiBaseUrl()}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body ?? {}),
+    });
+
+    if (!res.ok) {
+      let errBody: unknown;
+      try {
+        errBody = await res.json();
+      } catch {
+        errBody = undefined;
+      }
+      const rec =
+        errBody && typeof errBody === "object"
+          ? (errBody as Record<string, unknown>)
+          : null;
+      const message =
+        (rec && typeof rec.message === "string" ? rec.message : null) ??
+        (rec && typeof rec.error === "string" ? rec.error : null) ??
+        `Export failed: ${res.status}`;
+      throw new ApiError(message, res.status, errBody);
+    }
+
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const rawName = match?.[1] ? decodeURIComponent(match[1].trim()) : "squad.squad";
+    const safeName = sanitizeBasename(rawName) || "squad.squad";
+    const buffer = await res.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const file = new File(Paths.cache, safeName);
+    file.write(bytes);
+    return { uri: file.uri, filename: safeName, sizeBytes: bytes.byteLength };
   }
 
   // --- Issues ---
@@ -6317,16 +6447,20 @@ class ApiClient {
   async sendChatMessage(
     sessionId: string,
     content: string,
-    opts?: { attachmentIds?: string[] },
+    opts?: { attachmentIds?: string[]; queue?: boolean },
   ): Promise<SendChatMessageResponse> {
     // Strict parse — we need task_id + created_at to anchor the optimistic
-    // StatusPill. Fallback would silently break the elapsed-time timer.
-    //
-    // `attachment_ids` mirrors the comment / issue create payloads —
-    // server-side `chat.go` back-fills `chat_message_id` on the listed
-    // attachments after the message row is inserted (see
-    // server/internal/handler/chat.go:410-456).
-    const body: { content: string; attachment_ids?: string[] } = { content };
+    // WorkLog timer. `steer: opts?.queue !== true` mirrors upstream v0.17.4:
+    // by default a message during an active turn steers into it unless the
+    // user/caller explicitly queued it for the next turn.
+    const body: {
+      content: string;
+      attachment_ids?: string[];
+      steer: boolean;
+    } = {
+      content,
+      steer: opts?.queue !== true,
+    };
     if (opts?.attachmentIds && opts.attachmentIds.length > 0) {
       body.attachment_ids = opts.attachmentIds;
     }
@@ -7169,6 +7303,46 @@ class ApiClient {
         0,
       );
     }
+  }
+
+  /**
+   * Fetches an authenticated binary attachment (e.g. `.docx`) into memory with
+   * an upfront compressed-size ceiling so oversized archives fail fast with
+   * `PreviewTooLargeError` before touching ZIP/DOCX parsing.
+   */
+  async getAttachmentBinary(
+    rawUrl: string,
+    opts?: { signal?: AbortSignal; maxBytes?: number },
+  ): Promise<ArrayBuffer> {
+    const absUrl = resolveAttachmentUrl(rawUrl);
+    if (!absUrl) {
+      throw new ApiError("Attachment download URL is unavailable", 0);
+    }
+    const maxBytes = opts?.maxBytes ?? 20 * 1024 * 1024;
+    const headers: Record<string, string> = {};
+    if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    const slug = getCurrentSlug();
+    if (slug) headers["X-Workspace-Slug"] = slug;
+
+    const res = await fetch(absUrl, {
+      method: "GET",
+      headers,
+      signal: opts?.signal,
+    });
+    if (!res.ok) {
+      if (res.status === 413) throw new PreviewTooLargeError();
+      if (res.status === 415) throw new PreviewUnsupportedError();
+      throw new ApiError(`HTTP ${res.status}`, res.status);
+    }
+    const contentLength = Number(res.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new PreviewTooLargeError();
+    }
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new PreviewTooLargeError();
+    }
+    return buffer;
   }
 
   /**

@@ -30,8 +30,10 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { useColorScheme } from "nativewind";
 import type {
   Agent,
+  DocSummary,
   Issue,
   MemberWithUser,
+  Project,
   Squad,
 } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -42,10 +44,19 @@ import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
 import { squadListOptions } from "@/data/queries/squads";
+import { docTreeOptions } from "@/data/queries/docs";
+import { projectListOptions } from "@/data/queries/projects";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { catalogRead, retryCatalogs } from "@/lib/catalog-read";
 import { matchesNameOrPinyin } from "@/lib/name-search";
+import {
+  MENTION_FILTER_TABS,
+  filterMentionDocs,
+  filterMentionProjects,
+  mentionTabIncludes,
+  type MentionFilterTab,
+} from "@/lib/mention-filter-tabs";
 import {
   useMentionDraftStore,
   type MentionChipDraft,
@@ -65,7 +76,15 @@ type Row =
   | { kind: "member"; member: MemberWithUser }
   | { kind: "agent"; agent: Agent }
   | { kind: "squad"; squad: Squad }
-  | { kind: "issue"; issue: Issue };
+  | { kind: "issue"; issue: Issue }
+  | { kind: "project"; project: Project }
+  | { kind: "doc"; doc: DocSummary };
+
+const TAB_LABEL_KEY: Record<MentionFilterTab, string> = {
+  all: "mention.tabs.all",
+  actors: "mention.tabs.actors",
+  objects: "mention.tabs.objects",
+};
 
 interface Props {
   query: string;
@@ -88,9 +107,14 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
   const membersRead = catalogRead(useQuery(memberListOptions(wsId)));
   const agentsRead = catalogRead(useQuery(agentListOptions(wsId)));
   const squadsRead = catalogRead(useQuery(squadListOptions(wsId)));
+  const { data: docTree } = useQuery(docTreeOptions(wsId));
+  const projectsQuery = useQuery(projectListOptions(wsId));
+  const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data]);
   const members = membersRead.items;
   const agents = agentsRead.items;
   const squads = squadsRead.items;
+  // Category tab persists across query narrowing and async search refreshes.
+  const [activeTab, setActiveTab] = useState<MentionFilterTab>("all");
   const runnableAgentIds = useMemo(
     () =>
       new Set(
@@ -144,55 +168,69 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
       return isSelectedKey("member", row.member.user_id);
     if (row.kind === "agent") return isSelectedKey("agent", row.agent.id);
     if (row.kind === "squad") return isSelectedKey("squad", row.squad.id);
+    if (row.kind === "project") return isSelectedKey("project", row.project.id);
+    if (row.kind === "doc") return isSelectedKey("doc", row.doc.id);
     return isSelectedKey("issue", row.issue.id);
   };
 
   const rows = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
+    const includeActors = mentionTabIncludes(activeTab, "member");
+    const includeObjects = mentionTabIncludes(activeTab, "issue");
 
     const out: Row[] = [];
 
-    // People-style sections render in every mode. Chat previously hid
-    // member / agent / squad / @all as "single-agent noise", but that left
-    // @ with an empty directory (issues only appear after typing) — users
-    // could not mention an agent / member / reference from chat. The Issues
-    // section stays for both modes ("reference ticket for context") too.
-    if (!q || "all".includes(q)) {
-      out.push({ kind: "all" });
-    }
-    // Name search is pinyin-aware, matching web's mention-suggestion.tsx:721 /
-    // :732 / :753 (`name.includes(q) || matchesPinyin(name, q)`) — the three
-    // rows below are its member / agent / squad counterparts.
-    const memberRows = [...members]
-      .filter((m) => matchesNameOrPinyin(m.name, query))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((m): Row => ({ kind: "member", member: m }));
-    if (memberRows.length > 0) {
-      out.push({ kind: "section", label: t("picker.people") }, ...memberRows);
-    }
-    const agentRows = [...agents]
-      .filter((a) => matchesNameOrPinyin(a.name, query))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((a): Row => ({ kind: "agent", agent: a }));
-    if (agentRows.length > 0) {
-      out.push({ kind: "section", label: t("picker.agents") }, ...agentRows);
-    }
-    const squadRows = [...squads]
-      .filter((s) => !s.archived_at && matchesNameOrPinyin(s.name, query))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((s): Row => ({ kind: "squad", squad: s }));
-    if (squadRows.length > 0) {
-      out.push({ kind: "section", label: t("picker.squads") }, ...squadRows);
+    if (includeActors) {
+      if (!q || "all".includes(q)) {
+        out.push({ kind: "all" });
+      }
+      const memberRows = [...members]
+        .filter((m) => matchesNameOrPinyin(m.name, query))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((m): Row => ({ kind: "member", member: m }));
+      if (memberRows.length > 0) {
+        out.push({ kind: "section", label: t("picker.people") }, ...memberRows);
+      }
+      const agentRows = [...agents]
+        .filter((a) => matchesNameOrPinyin(a.name, query))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((a): Row => ({ kind: "agent", agent: a }));
+      if (agentRows.length > 0) {
+        out.push({ kind: "section", label: t("picker.agents") }, ...agentRows);
+      }
+      const squadRows = [...squads]
+        .filter((s) => !s.archived_at && matchesNameOrPinyin(s.name, query))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s): Row => ({ kind: "squad", squad: s }));
+      if (squadRows.length > 0) {
+        out.push({ kind: "section", label: t("picker.squads") }, ...squadRows);
+      }
     }
 
-    if (issueResults.length > 0) {
-      out.push({ kind: "section", label: t("picker.issues") });
-      for (const i of issueResults) {
-        out.push({ kind: "issue", issue: i });
+    if (includeObjects) {
+      if (issueResults.length > 0) {
+        out.push({ kind: "section", label: t("picker.issues") });
+        for (const i of issueResults) {
+          out.push({ kind: "issue", issue: i });
+        }
+      }
+      const matchedDocs = filterMentionDocs(docTree, query);
+      if (matchedDocs.length > 0) {
+        out.push({ kind: "section", label: t("mention.docs") });
+        for (const doc of matchedDocs) {
+          out.push({ kind: "doc", doc });
+        }
+      }
+      const matchedProjects = filterMentionProjects(projects, query);
+      if (matchedProjects.length > 0) {
+        out.push({ kind: "section", label: t("mention.projects") });
+        for (const project of matchedProjects) {
+          out.push({ kind: "project", project });
+        }
       }
     }
     return out;
-  }, [members, agents, squads, issueResults, query, t]);
+  }, [activeTab, members, agents, squads, issueResults, docTree, projects, query, t]);
 
   const pick = (row: Row) => {
     let chip: MentionChipDraft | null = null;
@@ -207,6 +245,10 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
       chip = { type: "agent", id: row.agent.id, name: row.agent.name };
     else if (row.kind === "squad")
       chip = { type: "squad", id: row.squad.id, name: row.squad.name };
+    else if (row.kind === "project")
+      chip = { type: "project", id: row.project.id, name: row.project.title };
+    else if (row.kind === "doc")
+      chip = { type: "doc", id: row.doc.id, name: row.doc.title };
     else if (row.kind === "issue")
       chip = {
         type: "issue",
@@ -227,12 +269,45 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
       contentInsetAdjustmentBehavior="automatic"
+      ListHeaderComponent={
+        <View
+          accessibilityRole="tablist"
+          className="flex-row items-center gap-2 border-b border-border/70 px-4 py-2.5"
+        >
+          {MENTION_FILTER_TABS.map((tab) => {
+            const active = tab === activeTab;
+            return (
+              <Pressable
+                key={tab}
+                onPress={() => setActiveTab(tab)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                className={cn(
+                  "rounded-full px-3 py-1.5 active:opacity-75",
+                  active ? "bg-brand/15" : "bg-secondary/60",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-caption font-medium",
+                    active ? "text-brand" : "text-muted-foreground",
+                  )}
+                >
+                  {t(TAB_LABEL_KEY[tab])}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      }
       keyExtractor={(row, idx) => {
         if (row.kind === "section") return `section:${row.label}:${idx}`;
         if (row.kind === "all") return "all";
         if (row.kind === "member") return `m:${row.member.user_id}`;
         if (row.kind === "agent") return `a:${row.agent.id}`;
         if (row.kind === "squad") return `s:${row.squad.id}`;
+        if (row.kind === "project") return `p:${row.project.id}`;
+        if (row.kind === "doc") return `d:${row.doc.id}`;
         return `i:${row.issue.id}`;
       }}
       renderItem={({ item }) => {
@@ -279,6 +354,20 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
               <ActorAvatar type="agent" id={item.agent.id} size={AVATAR_SIZE} />
             ) : item.kind === "squad" ? (
               <ActorAvatar type="squad" id={item.squad.id} size={AVATAR_SIZE} />
+            ) : item.kind === "doc" ? (
+              <View
+                className="rounded-lg bg-secondary items-center justify-center"
+                style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}
+              >
+                <Ionicons name="document-text-outline" size={20} color={checkColor} />
+              </View>
+            ) : item.kind === "project" ? (
+              <View
+                className="rounded-lg bg-secondary items-center justify-center"
+                style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}
+              >
+                <Ionicons name="folder-outline" size={20} color={checkColor} />
+              </View>
             ) : (
               <View
                 className="items-center justify-center"
@@ -305,14 +394,18 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
                 </Text>
               </View>
             ) : (
-              <Text className="flex-1 text-title-sm text-foreground">
+              <Text className="flex-1 text-title-sm text-foreground" numberOfLines={1}>
                 {item.kind === "all"
                   ? t("picker.everyoneAtAll")
                   : item.kind === "member"
                     ? item.member.name
                     : item.kind === "agent"
                       ? item.agent.name
-                      : item.squad.name}
+                      : item.kind === "squad"
+                        ? item.squad.name
+                        : item.kind === "doc"
+                          ? item.doc.title
+                          : item.project.title}
               </Text>
             )}
             {item.kind === "agent" ? (
@@ -322,6 +415,14 @@ export function MentionPickerBody({ query, mode = "comment" }: Props) {
             ) : item.kind === "squad" ? (
               <Text className="text-body text-muted-foreground">
                 {needsRuntime ? t("picker.leaderNeedsRuntime") : t("picker.squad")}
+              </Text>
+            ) : item.kind === "doc" ? (
+              <Text className="text-body text-muted-foreground">
+                {t("mention.doc")}
+              </Text>
+            ) : item.kind === "project" ? (
+              <Text className="text-body text-muted-foreground">
+                {t("mention.project")}
               </Text>
             ) : null}
             {isSelected(item) ? (

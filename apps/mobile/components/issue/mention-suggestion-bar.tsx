@@ -22,10 +22,18 @@
  * Closed issues (status `done` / `cancelled`) are dimmed but selectable,
  * matching web's behaviour (mention-suggestion.tsx).
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { FlatList, Pressable, View } from "react-native";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import type { Agent, Issue, MemberWithUser, Squad } from "@multica/core/types";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import type {
+  Agent,
+  DocSummary,
+  Issue,
+  MemberWithUser,
+  Project,
+  Squad,
+} from "@multica/core/types";
 import { canAssignAgentToIssue } from "@multica/core/permissions";
 import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
@@ -35,10 +43,20 @@ import { issueStatusCategoryOfIssue } from "@/lib/issue-status-catalog";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
 import { squadListOptions } from "@/data/queries/squads";
+import { docTreeOptions } from "@/data/queries/docs";
+import { projectListOptions } from "@/data/queries/projects";
 import { CatalogEmptySlot } from "@/components/catalog/catalog-status";
 import { catalogRead, retryCatalogs } from "@/lib/catalog-read";
 import { matchesNameOrPinyin } from "@/lib/name-search";
+import {
+  MENTION_FILTER_TABS,
+  filterMentionDocs,
+  filterMentionProjects,
+  mentionTabIncludes,
+  type MentionFilterTab,
+} from "@/lib/mention-filter-tabs";
 import { useTranslation } from "@/lib/i18n/react";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { issueDetailOptions } from "@/data/queries/issues";
 import { myIssueListOptions } from "@/data/queries/my-issues";
 import { readIssueRows } from "@/data/queries/issue-list-cache";
@@ -61,7 +79,15 @@ type Row =
   | { kind: "agent"; agent: Agent }
   | { kind: "squad"; squad: Squad }
   | { kind: "issue"; issue: Issue }
+  | { kind: "project"; project: Project }
+  | { kind: "doc"; doc: DocSummary }
   | { kind: "empty" };
+
+const TAB_LABEL_KEY: Record<MentionFilterTab, string> = {
+  all: "mention.tabs.all",
+  actors: "mention.tabs.actors",
+  objects: "mention.tabs.objects",
+};
 
 interface Props {
   visible: boolean;
@@ -82,14 +108,15 @@ export function MentionSuggestionBar({
   mode = "comment",
 }: Props) {
   const { t } = useTranslation();
+  const palette = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const statusCatalog = useIssueStatuses(wsId);
   const isChat = mode === "chat";
+  // Selected category tab persists across query narrowing and async search
+  // (never silently resets to "all" while typing — aligned with MUL-11460).
+  const [activeTab, setActiveTab] = useState<MentionFilterTab>("all");
 
   // Comment-mode data — disabled in chat mode to avoid wasted fetches.
-  // Four-state reads (MYS-1907): a failed or in-flight member / agent / squad
-  // read used to leave the bar with nothing but its 「无匹配项。」 row, which reads
-  // as "your search matched nothing" rather than "the directory never arrived".
   const membersRead = catalogRead(
     useQuery({ ...memberListOptions(wsId), enabled: !isChat && !!wsId }),
   );
@@ -98,6 +125,18 @@ export function MentionSuggestionBar({
   );
   const squadsRead = catalogRead(
     useQuery({ ...squadListOptions(wsId), enabled: !isChat && !!wsId }),
+  );
+  const { data: docTree } = useQuery({
+    ...docTreeOptions(wsId),
+    enabled: !!wsId && visible,
+  });
+  const projectsQuery = useQuery({
+    ...projectListOptions(wsId),
+    enabled: !!wsId && visible,
+  });
+  const projects = useMemo(
+    () => projectsQuery.data ?? [],
+    [projectsQuery.data],
   );
   const members = membersRead.items;
   const agents = agentsRead.items;
@@ -113,7 +152,7 @@ export function MentionSuggestionBar({
   const recentQueries = useQueries({
     queries: recentIds.map((id) => ({
       ...issueDetailOptions(wsId, id),
-      enabled: isChat && !!wsId,
+      enabled: visible && !!wsId,
     })),
   });
   const recentIssues = useMemo<Issue[]>(
@@ -128,12 +167,9 @@ export function MentionSuggestionBar({
     () => (userId ? { assignee_id: userId } : { assignee_id: "" }),
     [userId],
   );
-  // Suggestions only ever show the first `MY_ISSUES_LIMIT` rows, so this reads
-  // page one of the paginated list and never asks for another page — a
-  // suggestion popover must not trigger background paging.
   const { data: myIssuesData } = useInfiniteQuery({
     ...myIssueListOptions(wsId, "assigned", myFilter),
-    enabled: isChat && !!wsId && !!userId,
+    enabled: visible && !!wsId && !!userId,
   });
   const myIssuesAll = useMemo(
     () => readIssueRows(myIssuesData),
@@ -142,19 +178,19 @@ export function MentionSuggestionBar({
 
   const rows = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
+    const matchedDocs = filterMentionDocs(docTree, query);
+    const matchedProjects = filterMentionProjects(projects, query);
+    const issueMatches = (i: Issue) =>
+      !q ||
+      i.identifier.toLowerCase().includes(q) ||
+      i.title.toLowerCase().includes(q);
+    const matchedRecent = recentIssues.filter(issueMatches);
+    const recentIdSet = new Set(matchedRecent.map((i) => i.id));
+    const matchedMine = myIssuesAll
+      .filter((i) => !recentIdSet.has(i.id) && issueMatches(i))
+      .slice(0, MY_ISSUES_LIMIT);
 
     if (isChat) {
-      const issueMatches = (i: Issue) =>
-        !q ||
-        i.identifier.toLowerCase().includes(q) ||
-        i.title.toLowerCase().includes(q);
-
-      const matchedRecent = recentIssues.filter(issueMatches);
-      const recentIdSet = new Set(matchedRecent.map((i) => i.id));
-      const matchedMine = myIssuesAll
-        .filter((i) => !recentIdSet.has(i.id) && issueMatches(i))
-        .slice(0, MY_ISSUES_LIMIT);
-
       const out: Row[] = [];
       if (matchedRecent.length > 0) {
         out.push({ kind: "section", label: t("mention.recent") });
@@ -164,84 +200,146 @@ export function MentionSuggestionBar({
         out.push({ kind: "section", label: t("mention.myIssues") });
         for (const i of matchedMine) out.push({ kind: "issue", issue: i });
       }
+      if (matchedDocs.length > 0) {
+        out.push({ kind: "section", label: t("mention.docs") });
+        for (const doc of matchedDocs) out.push({ kind: "doc", doc });
+      }
+      if (matchedProjects.length > 0) {
+        out.push({ kind: "section", label: t("mention.projects") });
+        for (const project of matchedProjects) {
+          out.push({ kind: "project", project });
+        }
+      }
       if (out.length === 0) out.push({ kind: "empty" });
       return out;
     }
 
-    // Comment mode.
-    const showAll = !q || "all".startsWith(q);
-    // Name search on the three people-style sections is pinyin-aware, matching
-    // web's mention-suggestion.tsx:721 / :732 / :753. The issue rows below keep
-    // the plain substring arm — web filters issues by identifier/title only
-    // (:776-781), with no pinyin arm to mirror.
-    const matchedMembers = [...members]
-      .filter((m) => matchesNameOrPinyin(m.name, query))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    // Agents: filter archived + drop ones the current user can't assign —
-    // mirrors web (packages/views/editor/extensions/mention-suggestion.tsx:418-424).
-    // A private agent shown in the suggestion list would create a mention the
-    // assignee can never act on; web hides them, mobile must too.
-    const myRole =
-      members.find((m) => m.user_id === userId)?.role ?? null;
-    const runnableAgentIds = new Set(
-      agents
-        .filter(
-          (agent) =>
-            !agent.archived_at && isAgentRuntimeBound(agent),
-        )
-        .map((agent) => agent.id),
-    );
-    const matchedAgents = [...agents]
-      .filter(
-        (a) =>
-          !a.archived_at &&
-          isAgentRuntimeBound(a) &&
-          matchesNameOrPinyin(a.name, query) &&
-          canAssignAgentToIssue(a, { userId, role: myRole }).allowed,
-      )
-      .sort((a, b) => a.name.localeCompare(b.name));
-    // Archived squads are filtered out — matching web (mention-suggestion.tsx:428).
-    // A re-activated squad re-appears on the next list refetch.
-    const matchedSquads = [...squads]
-      .filter(
-        (s) =>
-          !s.archived_at &&
-          runnableAgentIds.has(s.leader_id) &&
-          matchesNameOrPinyin(s.name, query),
-      )
-      .sort((a, b) => a.name.localeCompare(b.name));
-
+    // Comment mode with 3-category tab filter (`all` | `actors` | `objects`).
     const out: Row[] = [];
-    if (showAll) out.push({ kind: "all" });
-    if (matchedMembers.length > 0) {
-      out.push({ kind: "section", label: t("mention.members") });
-      for (const m of matchedMembers) out.push({ kind: "member", member: m });
+    const includeActors = mentionTabIncludes(activeTab, "member");
+    const includeObjects = mentionTabIncludes(activeTab, "issue");
+
+    if (includeActors) {
+      const showAll = !q || "all".startsWith(q);
+      const matchedMembers = [...members]
+        .filter((m) => matchesNameOrPinyin(m.name, query))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const myRole =
+        members.find((m) => m.user_id === userId)?.role ?? null;
+      const runnableAgentIds = new Set(
+        agents
+          .filter(
+            (agent) =>
+              !agent.archived_at && isAgentRuntimeBound(agent),
+          )
+          .map((agent) => agent.id),
+      );
+      const matchedAgents = [...agents]
+        .filter(
+          (a) =>
+            !a.archived_at &&
+            isAgentRuntimeBound(a) &&
+            matchesNameOrPinyin(a.name, query) &&
+            canAssignAgentToIssue(a, { userId, role: myRole }).allowed,
+        )
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const matchedSquads = [...squads]
+        .filter(
+          (s) =>
+            !s.archived_at &&
+            runnableAgentIds.has(s.leader_id) &&
+            matchesNameOrPinyin(s.name, query),
+        )
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (showAll) out.push({ kind: "all" });
+      if (matchedMembers.length > 0) {
+        out.push({ kind: "section", label: t("mention.members") });
+        for (const m of matchedMembers) out.push({ kind: "member", member: m });
+      }
+      if (matchedAgents.length > 0) {
+        out.push({ kind: "section", label: t("picker.agents") });
+        for (const a of matchedAgents) out.push({ kind: "agent", agent: a });
+      }
+      if (matchedSquads.length > 0) {
+        out.push({ kind: "section", label: t("mention.squads") });
+        for (const s of matchedSquads) out.push({ kind: "squad", squad: s });
+      }
     }
-    if (matchedAgents.length > 0) {
-      out.push({ kind: "section", label: t("picker.agents") });
-      for (const a of matchedAgents) out.push({ kind: "agent", agent: a });
+
+    if (includeObjects) {
+      const combinedIssues = [...matchedRecent, ...matchedMine];
+      if (combinedIssues.length > 0) {
+        out.push({ kind: "section", label: t("picker.issues") });
+        for (const issue of combinedIssues) out.push({ kind: "issue", issue });
+      }
+      if (matchedDocs.length > 0) {
+        out.push({ kind: "section", label: t("mention.docs") });
+        for (const doc of matchedDocs) out.push({ kind: "doc", doc });
+      }
+      if (matchedProjects.length > 0) {
+        out.push({ kind: "section", label: t("mention.projects") });
+        for (const project of matchedProjects) {
+          out.push({ kind: "project", project });
+        }
+      }
     }
-    if (matchedSquads.length > 0) {
-      out.push({ kind: "section", label: t("mention.squads") });
-      for (const s of matchedSquads) out.push({ kind: "squad", squad: s });
-    }
+
     if (out.length === 0) out.push({ kind: "empty" });
     return out;
-  }, [isChat, query, recentIssues, myIssuesAll, members, agents, squads, userId, t]);
+  }, [
+    isChat,
+    activeTab,
+    query,
+    recentIssues,
+    myIssuesAll,
+    docTree,
+    projects,
+    members,
+    agents,
+    squads,
+    userId,
+    t,
+  ]);
 
   if (!visible) return null;
 
   return (
-    // Plain View — wrapping in reanimated `Animated.View` with `className`
-    // silently drops every NativeWind utility (no `cssInterop` registered in
-    // this repo for Animated.View), and `FadeInDown` left the bar at
-    // `opacity:0` when mounted inside `KeyboardStickyView`. Entrance
-    // animation is desirable but needs the chat-composer pattern (bare
-    // Animated.View outer + className on inner View) — single follow-up.
     <View
       className="bg-background border-b border-border"
-      style={{ maxHeight: 220 }}
+      style={{ maxHeight: 260 }}
     >
+      {!isChat ? (
+        <View
+          accessibilityRole="tablist"
+          className="flex-row items-center gap-1.5 border-b border-border/70 px-3 py-1.5"
+        >
+          {MENTION_FILTER_TABS.map((tab) => {
+            const active = tab === activeTab;
+            return (
+              <Pressable
+                key={tab}
+                onPress={() => setActiveTab(tab)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                className={cn(
+                  "rounded-full px-2.5 py-1 active:opacity-75",
+                  active ? "bg-brand/15" : "bg-secondary/50",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-micro font-medium",
+                    active ? "text-brand" : "text-muted-foreground",
+                  )}
+                >
+                  {t(TAB_LABEL_KEY[tab])}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
       <FlatList
         data={rows}
         keyboardShouldPersistTaps="handled"
@@ -254,9 +352,15 @@ export function MentionSuggestionBar({
                 ? `row:m:${row.member.user_id}`
                 : row.kind === "agent"
                   ? `row:a:${row.agent.id}`
-                  : row.kind === "issue"
-                    ? `row:i:${row.issue.id}`
-                    : `row:empty:${i}`
+                  : row.kind === "squad"
+                    ? `row:s:${row.squad.id}`
+                    : row.kind === "issue"
+                      ? `row:i:${row.issue.id}`
+                      : row.kind === "project"
+                        ? `row:p:${row.project.id}`
+                        : row.kind === "doc"
+                          ? `row:d:${row.doc.id}`
+                          : `row:empty:${i}`
         }
         renderItem={({ item, index }) => {
           if (item.kind === "section") {
@@ -385,6 +489,61 @@ export function MentionSuggestionBar({
                   {item.squad.name}
                 </Text>
                 <Badge label={t("mention.squad")} tone="outline" />
+              </Pressable>
+            );
+          }
+          if (item.kind === "doc") {
+            return (
+              <Pressable
+                onPress={() =>
+                  onSelect({
+                    type: "doc",
+                    id: item.doc.id,
+                    name: item.doc.title,
+                  })
+                }
+                className="flex-row items-center gap-3 px-3 py-2 active:bg-secondary"
+              >
+                <View className="size-7 items-center justify-center rounded-md bg-secondary">
+                  <Ionicons
+                    name="document-text-outline"
+                    size={15}
+                    color={palette.mutedForeground}
+                  />
+                </View>
+                <Text className="flex-1 text-body text-foreground" numberOfLines={1}>
+                  {item.doc.title}
+                </Text>
+                <Badge label={t("mention.doc")} tone="outline" />
+              </Pressable>
+            );
+          }
+          if (item.kind === "project") {
+            return (
+              <Pressable
+                onPress={() =>
+                  onSelect({
+                    type: "project",
+                    id: item.project.id,
+                    name: item.project.title,
+                  })
+                }
+                className={cn(
+                  "flex-row items-center gap-3 px-3 py-2 active:bg-secondary",
+                  item.project.archived_at && "opacity-60",
+                )}
+              >
+                <View className="size-7 items-center justify-center rounded-md bg-secondary">
+                  <Ionicons
+                    name="folder-outline"
+                    size={15}
+                    color={palette.mutedForeground}
+                  />
+                </View>
+                <Text className="flex-1 text-body text-foreground" numberOfLines={1}>
+                  {item.project.title}
+                </Text>
+                <Badge label={t("mention.project")} tone="outline" />
               </Pressable>
             );
           }

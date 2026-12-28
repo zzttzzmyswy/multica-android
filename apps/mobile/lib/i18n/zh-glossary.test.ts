@@ -300,6 +300,18 @@ const CONCEPT_CODE_REFERENCES = [
   // the copy name a program that does not exist (web's own zh bundle keeps
   // this string identical, `locales/zh-Hans/agents.json`).
   "agents.routing.modeLocalHint",
+  // Literal `SQUAD.md` blueprint filename and `.squad` archive extension
+  // (v0.17.4 portable Squad Pack format). Translating the filename/extension
+  // would misname the on-disk file format.
+  "squads.export.action",
+  "squads.export.description",
+  "squads.import.action",
+  "squads.import.archiveHint",
+  "squads.import.chooseArchive",
+  "squads.import.errorInvalidExtension",
+  "squads.import.errorMissingSquadMd",
+  "squads.import.githubHint",
+  "squads.import.title",
 ];
 
 /**

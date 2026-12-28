@@ -6,10 +6,12 @@ export interface TimelineItem {
   seq: number;
   type: "tool_use" | "tool_result" | "thinking" | "text" | "error";
   tool?: string;
+  call_id?: string;
   content?: string;
   input?: Record<string, unknown>;
   output?: string;
   created_at?: string;
+  details_hidden?: boolean;
 }
 
 /** The fields the merge step reads — satisfied by both `TimelineItem` and the
@@ -71,10 +73,12 @@ export function buildTimeline(msgs: TaskMessagePayload[]): TimelineItem[] {
       seq: msg.seq,
       type: msg.type,
       tool: msg.tool,
+      call_id: msg.call_id,
       content: msg.content,
       input: msg.input,
       output: msg.output,
       created_at: msg.created_at,
+      details_hidden: msg.details_hidden,
     });
   }
   return redactTimelineItems(coalesceTimelineItems(items));

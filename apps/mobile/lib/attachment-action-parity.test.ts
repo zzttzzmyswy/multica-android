@@ -36,6 +36,7 @@ function code(rel: string): string {
 const LIST = "components/issue/comment-attachment-list.tsx";
 const HTML_PREVIEW = "components/rich-content/html-attachment.tsx";
 const TEXT_PREVIEW = "components/rich-content/text-attachment.tsx";
+const DOCX_PREVIEW = "components/rich-content/docx-attachment.tsx";
 const FILE_CARD = "components/issue/attachment-file-card.tsx";
 const HTML_BLOCK = "components/rich-content/html-block.tsx";
 const FULLSCREEN_SHELL = "lib/rich-content/fullscreen-preview.tsx";
@@ -62,6 +63,7 @@ const KIND_EXIT: {
   token: string;
 }[] = [
   { kind: "image", file: LIGHTBOX_PROVIDER, token: "downloadAttachmentAndOpen" },
+  { kind: "docx", file: DOCX_PREVIEW, token: "downloadAttachmentAndOpen" },
   { kind: "html", file: HTML_PREVIEW, token: "downloadAttachmentAndOpen" },
   { kind: "markdown", file: TEXT_PREVIEW, token: "downloadAttachmentAndOpen" },
   { kind: "text", file: TEXT_PREVIEW, token: "downloadAttachmentAndOpen" },
@@ -91,7 +93,7 @@ describe("standalone attachment list — every kind is actionable", () => {
     // branches just to satisfy the test. Their reachability is proven instead
     // by the exit check below, which the shared card passes once.
     expect(list).toContain("kind ===");
-    for (const kind of ["image", "html", "markdown", "text"] as const) {
+    for (const kind of ["image", "docx", "html", "markdown", "text"] as const) {
       expect(list, `no dispatch branch for kind: ${kind}`).toContain(`"${kind}"`);
     }
   });
@@ -246,15 +248,15 @@ describe("standalone attachment list — every kind is actionable", () => {
     // The JSX open tag, not the bare identifier: an import that is never
     // rendered satisfies `toContain("FullscreenPreview")` while giving the user
     // nothing, which is the exact failure this line exists to catch.
-    for (const file of [HTML_PREVIEW, TEXT_PREVIEW, HTML_BLOCK]) {
+    for (const file of [HTML_PREVIEW, TEXT_PREVIEW, DOCX_PREVIEW, HTML_BLOCK]) {
       const src = code(file);
       expect(src, `${file} renders no fullscreen shell`).toContain(
         "<FullscreenPreview",
       );
     }
-    // The shell is shared, not copied three times: it is the only file that
-    // may declare the modal, so a fourth surface cannot drift from the rest.
-    for (const file of [HTML_PREVIEW, TEXT_PREVIEW, HTML_BLOCK]) {
+    // The shell is shared, not copied: it is the only file that
+    // may declare the modal, so another surface cannot drift from the rest.
+    for (const file of [HTML_PREVIEW, TEXT_PREVIEW, DOCX_PREVIEW, HTML_BLOCK]) {
       expect(code(file), `${file} declares its own Modal`).not.toContain(
         "<Modal",
       );
@@ -276,7 +278,7 @@ describe("standalone attachment list — every kind is actionable", () => {
     //     so the entry lives after the loading and failed branches return;
     //   - the html fence block: the body is already in the document, so the
     //     entry is unconditional.
-    for (const file of [HTML_PREVIEW, TEXT_PREVIEW]) {
+    for (const file of [HTML_PREVIEW, TEXT_PREVIEW, DOCX_PREVIEW]) {
       const src = code(file);
       const entry = src.indexOf("setFullscreen(true)");
       expect(entry, `${file} has no fullscreen entry`).toBeGreaterThan(-1);
@@ -378,6 +380,11 @@ describe("attachment kind resolution matches the live server's values", () => {
       ["text/plain; charset=utf-8", "notes.txt", "text"],
       ["text/plain; charset=utf-8", "README.md", "markdown"],
       ["application/pdf", "doc.pdf", "pdf"],
+      [
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "spec.docx",
+        "docx",
+      ],
       ["application/octet-stream", "clip.mp4", "video"],
       ["application/octet-stream", "voice.m4a", "audio"],
       ["", "archive.tar.gz", "file"],
@@ -413,6 +420,10 @@ describe("the new strings exist in both bundles", () => {
     "richContent.attachment.tooLarge",
     "richContent.attachment.unsupported",
     "richContent.attachment.retry",
+    "richContent.docx.preview",
+    "richContent.docx.loadFailed",
+    "richContent.docx.tooLarge",
+    "richContent.docx.pageCount",
     "a11y.downloadFile",
     // The image viewer header's title for a reference with no filename.
     "lightbox.imageFallbackTitle",

@@ -55,9 +55,16 @@ import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { useChatSelectStore } from "@/data/chat-select-store";
 import {
   invalidatePendingTask,
+  reconcileAcceptedChatSend,
   removeChatMessageFromCache,
-  seedAcceptedPendingTask,
 } from "@/data/realtime/chat-ws-updaters";
+import { useMobileRunningAgentReplyStore } from "@/data/stores/running-agent-reply-store";
+import {
+  chatFindCounter,
+  findInChatMessages,
+  stepChatFindIndex,
+} from "@/lib/chat-session-find";
+import { ChatFindBar } from "@/components/chat/chat-find-bar";
 import { canAssignAgent } from "@/lib/can-assign-agent";
 import { EMPTY_CHAT_MESSAGES_PAGE_STATE } from "@/lib/chat-message-page";
 import { didPendingTaskFinish, isPendingTaskActive } from "@/lib/chat-task-polling";
@@ -115,6 +122,14 @@ export function ProjectChatView({
 
   const [checkinSheetOpen, setCheckinSheetOpen] = useState(false);
   const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [excludeCheckins, setExcludeCheckins] = useState(false);
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const runningAgentReply = useMobileRunningAgentReplyStore(
+    (s) => s.runningAgentReply,
+  );
 
   const { data: agents = [] } = useQuery(agentListAllOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
@@ -152,6 +167,60 @@ export function ProjectChatView({
     () => hideQueuedChatMessages(messages, pendingTask),
     [messages, pendingTask],
   );
+  const findMatches = useMemo(
+    () =>
+      findOpen
+        ? findInChatMessages(visibleMessages, findQuery, { excludeCheckins })
+        : [],
+    [findOpen, visibleMessages, findQuery, excludeCheckins],
+  );
+  const prevFindKeyRef = useRef(`${findQuery}\0${excludeCheckins ? 1 : 0}`);
+  useEffect(() => {
+    if (!findOpen) return;
+    const key = `${findQuery}\0${excludeCheckins ? 1 : 0}`;
+    if (prevFindKeyRef.current !== key) {
+      prevFindKeyRef.current = key;
+      setFindActiveIndex(findMatches.length > 0 ? findMatches.length - 1 : 0);
+    } else if (findMatches.length > 0 && findActiveIndex >= findMatches.length) {
+      setFindActiveIndex(findMatches.length - 1);
+    }
+  }, [findOpen, findQuery, excludeCheckins, findMatches.length, findActiveIndex]);
+
+  const activeFindMatch =
+    findOpen && findMatches.length > 0
+      ? (findMatches[Math.min(Math.max(findActiveIndex, 0), findMatches.length - 1)] ?? null)
+      : null;
+
+  useEffect(() => {
+    if (!findOpen || !activeFindMatch) return;
+    setJumpMessageId(activeFindMatch.messageId);
+    setJumpNonce((n) => n + 1);
+  }, [findOpen, activeFindMatch]);
+
+  const findCounterState = useMemo(
+    () => chatFindCounter(findQuery, findMatches.length, findActiveIndex),
+    [findQuery, findMatches.length, findActiveIndex],
+  );
+
+  const handleFindPrev = useCallback(() => {
+    if (findMatches.length === 0) return;
+    setFindActiveIndex((curr) => stepChatFindIndex(curr, findMatches.length, "prev"));
+    setJumpNonce((n) => n + 1);
+  }, [findMatches.length]);
+
+  const handleFindNext = useCallback(() => {
+    if (findMatches.length === 0) return;
+    setFindActiveIndex((curr) => stepChatFindIndex(curr, findMatches.length, "next"));
+    setJumpNonce((n) => n + 1);
+  }, [findMatches.length]);
+
+  const handleCloseFind = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setExcludeCheckins(false);
+    setFindActiveIndex(0);
+    setJumpMessageId(null);
+  }, []);
   const filteredPendingTask = useMemo(
     () => filterProjectPendingTaskQueue(pendingTask),
     [pendingTask],
@@ -205,9 +274,14 @@ export function ProjectChatView({
   const setDraft = useChatDraftsStore((s) => s.setDraft);
   const clearDraft = useChatDraftsStore((s) => s.clearDraft);
 
-  // Resync cached messages & pending task on mount / session switch.
+  // Resync cached messages & pending task on mount / session switch and reset in-session search.
   useEffect(() => {
     void syncChatSessionQueries(qc, sessionId);
+    setFindOpen(false);
+    setFindQuery("");
+    setExcludeCheckins(false);
+    setFindActiveIndex(0);
+    setJumpMessageId(null);
   }, [qc, sessionId]);
 
   useFocusEffect(
@@ -263,7 +337,7 @@ export function ProjectChatView({
     async (
       content: string,
       attachmentIds: string[] = [],
-      options: { clearDraft?: boolean } = {},
+      options: { clearDraft?: boolean; queue?: boolean } = {},
     ) => {
       if (!leadAgent || isArchived || isAgentArchived) return;
       if (accessRevoked) {
@@ -311,30 +385,15 @@ export function ProjectChatView({
       try {
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+          queue: options.queue,
         });
-        qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
-          old?.map((message) =>
-            message.id === optimistic.id
-              ? {
-                  ...message,
-                  id: result.message_id,
-                  task_id: result.task_id,
-                  created_at: result.created_at,
-                }
-              : message,
-          ),
-        );
-        seedAcceptedPendingTask(qc, {
+        reconcileAcceptedChatSend(qc, {
           chat_session_id: sessionId,
-          task_id: result.task_id,
-          created_at: result.created_at,
-          message_id: result.message_id,
-          content,
+          optimistic_message_id: optimistic.id,
           optimistic_task_id: optimisticTaskId,
-          supports_queue: result.supports_queue,
-          queued: result.queued,
+          content,
+          result,
         });
-        void qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
         if (options.clearDraft !== false) {
           clearDraft(draftKey);
         }
@@ -693,6 +752,24 @@ export function ProjectChatView({
           </Text>
         </Pressable>
 
+        <Pressable
+          onPress={() => setFindOpen((prev) => !prev)}
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.find.open")}
+          className={cn(
+            "size-8 items-center justify-center rounded-full border active:bg-secondary",
+            findOpen
+              ? "border-brand/40 bg-brand/10"
+              : "border-border bg-secondary/40",
+          )}
+        >
+          <Ionicons
+            name="search-outline"
+            size={15}
+            color={findOpen ? palette.brand : palette.foreground}
+          />
+        </Pressable>
+
         {canCompact ? (
           <Pressable
             onPress={handleCompact}
@@ -717,6 +794,25 @@ export function ProjectChatView({
         ) : null}
       </View>
 
+      {findOpen ? (
+        <ChatFindBar
+          value={findQuery}
+          onChange={setFindQuery}
+          counter={findCounterState}
+          canStep={findMatches.length > 0}
+          onPrevious={handleFindPrev}
+          onNext={handleFindNext}
+          onClose={handleCloseFind}
+          activeSnippet={activeFindMatch?.snippet ?? null}
+          hasOlderMessages={messagesPageState?.hasMore ?? false}
+          loadingOlder={loadingOlder}
+          onLoadOlder={() => void handleLoadOlder()}
+          showExcludeCheckins
+          excludeCheckins={excludeCheckins}
+          onToggleExcludeCheckins={() => setExcludeCheckins((v) => !v)}
+        />
+      ) : null}
+
       <KeyboardStickyView style={{ flex: 1 }}>
         <ChatMessageList
           messages={visibleMessages}
@@ -724,6 +820,7 @@ export function ProjectChatView({
           hasSessions
           agent={leadAgent}
           agentName={leadAgent?.name}
+          sessionId={sessionId}
           sessionTitle={project.title}
           onPickPrompt={handlePickPrompt}
           onQuickAction={handleQuickAction}
@@ -738,6 +835,8 @@ export function ProjectChatView({
           queuedCount={queuedCount}
           emptyState={emptyState}
           scrollToMessageId={jumpMessageId}
+          scrollToNonce={jumpNonce}
+          highlightedMessageId={activeFindMatch?.messageId ?? null}
           onScrolledToMessage={() => setJumpMessageId(null)}
         />
 
@@ -768,6 +867,8 @@ export function ProjectChatView({
           sending={sending}
           allowStop={pendingTask?.status !== "queued"}
           queueSendEnabled={pendingTask?.supports_queue === true}
+          canSteerWhileSending={pendingTask?.can_supplement === true}
+          defaultReplyMode={runningAgentReply}
           activeAgentSkills={leadAgent?.skills}
           disabled={disabled}
           disabledReason={disabledReason}

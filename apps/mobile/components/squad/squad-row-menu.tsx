@@ -27,6 +27,7 @@ import { squadRowActions, type SquadRowAction } from "@/lib/squad-row-actions";
 import { useTranslation } from "@/lib/i18n/react";
 
 const LABEL_KEY: Record<SquadRowAction, string> = {
+  export: "squads.export.action",
   // Web's `page.archive_action` ("归档" / "Archive"), which is also what the
   // detail page's own archive entry renders — one verb for one action.
   archive: "squads.detail.archive",
@@ -36,6 +37,7 @@ export function SquadRowMenu({
   squad,
   currentRole,
   currentUserId,
+  onExport,
   onArchive,
 }: {
   squad: Squad;
@@ -43,6 +45,8 @@ export function SquadRowMenu({
   currentRole: MemberRole | null | undefined;
   /** Current user's User UUID — the creator half of the gate (MUL-4223). */
   currentUserId: string | null | undefined;
+  /** Open the Export SQUAD.md sheet for this row. */
+  onExport?: (row: Squad) => void;
   /** Open the archive confirm for this row. The menu does not own the dialog:
    *  the screen confirms it through the copy web's `ArchiveSquadDialog` uses. */
   onArchive: (row: Squad) => void;
@@ -53,19 +57,21 @@ export function SquadRowMenu({
   const openMenu = useCallback(() => {
     if (actions.length === 0) return;
     const labels = actions.map((action) => t(LABEL_KEY[action]));
+    const archiveIndex = actions.indexOf("archive");
     ActionSheet.showActionSheetWithOptions(
       {
         title: squad.name,
         options: [...labels, t("common.cancel")],
         cancelButtonIndex: labels.length,
-        destructiveButtonIndex: 0,
+        destructiveButtonIndex: archiveIndex >= 0 ? archiveIndex : undefined,
       },
       (index) => {
         const action = actions[index];
-        if (action === "archive") onArchive(squad);
+        if (action === "export") onExport?.(squad);
+        else if (action === "archive") onArchive(squad);
       },
     );
-  }, [actions, squad, t, onArchive]);
+  }, [actions, squad, t, onExport, onArchive]);
 
   // Not manageable by this viewer — web renders nothing in that cell
   // (`:1020-1022`), and the screen-level `isAdmin || creator` split means a

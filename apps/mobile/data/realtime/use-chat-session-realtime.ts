@@ -95,6 +95,10 @@ export function useChatSessionRealtime(
           if (!isMine(payload)) return;
           promotePendingTaskToRunning(qc, payload);
         }),
+        ws.on("task:running", (payload) => {
+          if (!isMine(payload)) return;
+          promotePendingTaskToRunning(qc, payload);
+        }),
         ws.on("task:cancelled", (payload) => {
           if (!isMine(payload)) return;
           invalidatePendingTask(qc, sessionId);
