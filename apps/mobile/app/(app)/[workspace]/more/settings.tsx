@@ -32,6 +32,7 @@ import {
   type RunningAgentReply,
 } from "@/data/stores/running-agent-reply-store";
 import { workspaceListOptions } from "@/data/queries/workspaces";
+import { twoFactorStatusOptions } from "@/data/queries/two-factor";
 import { useFeatureEnabled } from "@/data/queries/config";
 import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@/lib/billing-capability";
 import { useAuthStore } from "@/data/auth-store";
@@ -71,6 +72,11 @@ export default function SettingsPage() {
   const setCurrentWorkspace = useWorkspaceStore((s) => s.setCurrentWorkspace);
   const clearWorkspace = useWorkspaceStore((s) => s.clear);
   const { data, isLoading, error } = useQuery(workspaceListOptions());
+  const userId = user?.id ?? "";
+  const { data: twoFactorStatus } = useQuery({
+    ...twoFactorStatusOptions(userId),
+    enabled: Boolean(userId),
+  });
   const { preference, setPreference } = useColorScheme();
   const mutedFg = palette.mutedForeground;
   const { t } = useTranslation();
@@ -129,6 +135,10 @@ export default function SettingsPage() {
   const goNotifications = () =>
     router.push(`/${currentSlug}/more/settings/notifications`);
   const goTokens = () => router.push(`/${currentSlug}/more/settings/tokens`);
+  const goSecurity = () =>
+    router.push(`/${currentSlug}/more/settings/security`);
+  const goDeleteAccount = () =>
+    router.push(`/${currentSlug}/more/settings/delete-account`);
   const goIssueSettings = () =>
     router.push(`/${currentSlug}/more/settings/issues`);
   // Settings → Wakeups (MYS-2043): the platform rule's workspace default.
@@ -271,6 +281,32 @@ export default function SettingsPage() {
           icon="key-outline"
           title={t("settings.apiTokens")}
           subtitle={t("settings.apiTokensSub")}
+        />
+        {twoFactorStatus?.available ? (
+          <>
+            <Separator />
+            <NavRow
+              onPress={goSecurity}
+              chevronColor={mutedFg}
+              icon="shield-checkmark-outline"
+              title={t("settings.security.title")}
+              subtitle={
+                twoFactorStatus.enabled
+                  ? t("settings.security.statusOn")
+                  : t("settings.security.statusOff")
+              }
+            />
+          </>
+        ) : null}
+        <Separator />
+        <NavRow
+          onPress={goDeleteAccount}
+          chevronColor={mutedFg}
+          icon="trash-outline"
+          iconColor={palette.destructive}
+          destructive
+          title={t("settings.deleteAccount.title")}
+          subtitle={t("settings.deleteAccount.subtitle")}
         />
       </SectionGroup>
 
@@ -554,6 +590,8 @@ function NavRow({
   onPress,
   leading,
   icon,
+  iconColor,
+  destructive = false,
   prominent = false,
   title,
   subtitle,
@@ -562,6 +600,8 @@ function NavRow({
   onPress: () => void;
   leading?: React.ReactNode;
   icon?: ComponentProps<typeof Ionicons>["name"];
+  iconColor?: string;
+  destructive?: boolean;
   prominent?: boolean;
   title: string;
   subtitle?: string;
@@ -577,13 +617,19 @@ function NavRow({
       )}
     >
       {leading ?? (icon ? (
-        <View className="size-9 shrink-0 items-center justify-center rounded-xl bg-secondary">
-          <Ionicons name={icon} size={18} color={chevronColor} />
+        <View
+          className={cn(
+            "size-9 shrink-0 items-center justify-center rounded-xl",
+            destructive ? "bg-destructive/10" : "bg-secondary",
+          )}
+        >
+          <Ionicons name={icon} size={18} color={iconColor ?? chevronColor} />
         </View>
       ) : null)}
       <View className="min-w-0 flex-1 gap-0.5">
         <Text className={cn(
-          "text-title-sm font-semibold text-foreground",
+          "text-title-sm font-semibold",
+          destructive ? "text-destructive" : "text-foreground",
           prominent && "text-title",
         )}>{title}</Text>
         {subtitle ? (

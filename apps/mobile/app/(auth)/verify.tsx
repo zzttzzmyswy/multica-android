@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { MulticaLogo } from "@/components/brand/multica-logo";
 import { ServerUnreachableNotice } from "@/components/ui/server-unreachable-notice";
 import { useAuthStore } from "@/data/auth-store";
+import { useTwoFactorChallengeStore } from "@/data/stores/two-factor-challenge-store";
 import {
   getDisplayBaseUrl,
   getServerResetTarget,
@@ -16,6 +17,7 @@ import {
   resetApiBaseUrl,
 } from "@/data/server-config";
 import { classifyError, isConnectionError, mapAuthError } from "@/lib/auth-error";
+import { twoFactorChallengeFromError } from "@/lib/two-factor-errors";
 import { keyboardBehavior } from "@/lib/keyboard";
 import { safeNextPath } from "@/lib/auth-next-path";
 import { useTranslation } from "@/lib/i18n/react";
@@ -97,6 +99,22 @@ export default function Verify() {
       // must not stay on the stack behind a live session.
       router.replace(nextTarget ?? "/");
     } catch (err) {
+      const challenge = twoFactorChallengeFromError(err);
+      if (challenge) {
+        // First step succeeded; store the challenge strictly in memory (never
+        // in URL params) and advance to the second-step verification screen.
+        otpRef.current?.clear();
+        setCode("");
+        useTwoFactorChallengeStore.getState().setPending({
+          challenge: challenge.challenge,
+          methods: challenge.methods,
+          expiresIn: challenge.expiresIn,
+          email,
+          next: nextTarget,
+        });
+        router.replace("/(auth)/two-factor");
+        return;
+      }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(mapAuthError(err, t("verify.codeError"), t));
       noteConnectionFailure(err, serverAtSubmit);
