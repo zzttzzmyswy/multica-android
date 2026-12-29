@@ -211,8 +211,11 @@ describe("zh bundles agree on the chat surface", () => {
     //
     // +1 in iteration 325: `chat.worklog.stageWaitingLocalDirectory`, taken
     // verbatim from views' `status_pill.stages.waiting_local_directory`.
+    //
+    // +15 in iteration 326: three-tier Chat failure recovery guidance strings
+    // (`chat.failure.body.*`) ported verbatim from views' `message_list.failure.*`.
     const shared = [...mobileBySource.keys()].filter((source) => viewsBySource.has(source));
-    expect(shared.length).toBe(60);
+    expect(shared.length).toBe(75);
   });
 });
 

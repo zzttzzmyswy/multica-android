@@ -28,12 +28,18 @@ interface ChatSessionPickerState {
   selectRequest: { id: string | null; nonce: number } | null;
   requestSelect: (id: string | null) => void;
   consumeSelect: () => void;
+  /** One-shot request from the session sheet's pinned-agents bar to jump to a
+   *  new chat (or latest session) with a specific agent. */
+  agentRequest: { agentId: string; nonce: number } | null;
+  requestPickAgent: (agentId: string) => void;
+  consumePickAgent: () => void;
   reset: () => void;
 }
 
 const INITIAL = {
   activeSessionId: null,
   selectRequest: null,
+  agentRequest: null,
 } as const;
 
 export const useChatSessionPickerStore = create<ChatSessionPickerState>(
@@ -43,6 +49,14 @@ export const useChatSessionPickerStore = create<ChatSessionPickerState>(
     requestSelect: (id) =>
       set({ selectRequest: { id, nonce: (get().selectRequest?.nonce ?? 0) + 1 } }),
     consumeSelect: () => set({ selectRequest: null }),
+    requestPickAgent: (agentId) =>
+      set({
+        agentRequest: {
+          agentId,
+          nonce: (get().agentRequest?.nonce ?? 0) + 1,
+        },
+      }),
+    consumePickAgent: () => set({ agentRequest: null }),
     reset: () => set({ ...INITIAL }),
   }),
 );

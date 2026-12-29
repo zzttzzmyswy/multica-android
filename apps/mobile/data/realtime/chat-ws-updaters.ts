@@ -30,8 +30,11 @@ import type {
   ChatMessage,
   ChatPendingTask,
   ChatQuickActionsPayload,
+  ChatQuotedMessage,
   ChatSession,
   ChatSessionDeletedPayload,
+  ChatWakeup,
+  ChatWakeupChangedPayload,
   SendChatMessageResponse,
   TaskMessagePayload,
   TaskQueuedPayload,
@@ -349,6 +352,7 @@ export function seedAcceptedPendingTask(
     created_at: string;
     message_id?: string;
     content?: string;
+    quoted_message?: ChatQuotedMessage;
     optimistic_task_id?: string;
     supports_queue?: boolean;
     queued?: boolean;
@@ -363,6 +367,9 @@ export function seedAcceptedPendingTask(
         created_at: payload.created_at,
         ...(payload.message_id ? { message_id: payload.message_id } : {}),
         ...(payload.content !== undefined ? { content: payload.content } : {}),
+        ...(payload.quoted_message
+          ? { quoted_message: payload.quoted_message }
+          : {}),
       };
       let next: ChatPendingTask;
       if (
@@ -408,6 +415,7 @@ export function reconcileAcceptedChatSend(
     optimistic_message_id: string;
     optimistic_task_id: string;
     content: string;
+    quoted_message?: ChatQuotedMessage;
     result: SendChatMessageResponse;
   },
 ) {
@@ -420,6 +428,9 @@ export function reconcileAcceptedChatSend(
             id: result.message_id,
             task_id: result.message_task_id ?? result.task_id,
             created_at: result.message_created_at ?? result.created_at,
+            ...(payload.quoted_message
+              ? { quoted_message: payload.quoted_message }
+              : {}),
           }
         : message,
     ),
@@ -437,12 +448,58 @@ export function reconcileAcceptedChatSend(
       created_at: result.created_at,
       message_id: result.message_id,
       content: payload.content,
+      quoted_message: payload.quoted_message,
       optimistic_task_id: payload.optimistic_task_id,
       supports_queue: result.supports_queue,
       queued: result.queued,
     });
   }
   qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+}
+
+// =====================================================
+// Chat wakeups (v0.17.4)
+// =====================================================
+
+/**
+ * Apply `chat:wakeup_changed`: refreshes the session's wakeup strip/sheet and
+ * the caller's cross-conversation wakeup cache. When the wakeup started a turn
+ * (`task_id` set), also refreshes the session's transcript and pending task.
+ */
+export function applyChatWakeupChangedToCache(
+  qc: QueryClient,
+  wsId: string | null,
+  payload: ChatWakeupChangedPayload,
+) {
+  if (!payload.chat_session_id) return;
+  qc.invalidateQueries({ queryKey: chatKeys.wakeups(payload.chat_session_id) });
+  if (wsId) {
+    qc.invalidateQueries({ queryKey: chatKeys.myWakeups(wsId) });
+  }
+  if (payload.task_id) {
+    qc.invalidateQueries({
+      queryKey: chatKeys.messages(payload.chat_session_id),
+    });
+    qc.invalidateQueries({
+      queryKey: chatKeys.pendingTask(payload.chat_session_id),
+    });
+  }
+}
+
+/**
+ * When a conversation has wakeups with an attached report turn (`last_task_id`),
+ * refresh its wakeup cache on task lifecycle transitions so `last_task_status`
+ * (waiting / running / failed / completed) updates live without extra traffic
+ * for conversations that have no wakeups.
+ */
+export function refreshWakeupTurnsIfPresent(
+  qc: QueryClient,
+  sessionId: string,
+) {
+  const cached = qc.getQueryData<ChatWakeup[]>(chatKeys.wakeups(sessionId));
+  if (cached?.some((w) => w.last_task_id)) {
+    qc.invalidateQueries({ queryKey: chatKeys.wakeups(sessionId) });
+  }
 }
 
 // =====================================================

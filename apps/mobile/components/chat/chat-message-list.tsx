@@ -58,6 +58,7 @@ import type {
   ChatMessage,
   ChatPendingTask,
   ChatQuickAction,
+  ChatWakeup,
   TaskMessagePayload,
 } from "@multica/core/types";
 import type { AgentAvailability } from "@multica/core/agents";
@@ -67,7 +68,15 @@ import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/lib/markdown";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
-import { failureReasonLabel } from "@/lib/failure-reason-label";
+import {
+  formatRawErrorForDisplay,
+  latestRetryableFailureId,
+  resolveChatFailureMeta,
+} from "@/lib/chat-failure";
+import {
+  includeWakeupDividerMessages,
+  resolveWakeupDividerReason,
+} from "@/lib/chat-wakeup-timing";
 import { stripChatQuickActionsProtocol } from "@/lib/chat-quick-actions";
 import { onboardingOpeningMessageId } from "@/lib/chat-onboarding";
 import { formatElapsedMs } from "@/lib/format-elapsed";
@@ -83,6 +92,7 @@ import { LongPressView } from "@/components/ui/long-press-view";
 import { ChatEmptyState } from "./chat-empty-state";
 import { OnboardingStarterCards } from "./onboarding-starter-cards";
 import { ChatThinkingStream } from "./chat-thinking-stream";
+import { QuotedMessageLine } from "./chat-quote";
 import { splitTurnWorkLog } from "@/lib/chat-thinking-steps";
 import { isSteeredMessageId } from "@/lib/chat-worklog-memory";
 // Reuse the comment thread's standalone attachment list — same design web
@@ -90,6 +100,7 @@ import { isSteeredMessageId } from "@/lib/chat-worklog-memory";
 // referenced inline in the message content, with same-file dedup.
 import { CommentAttachmentList } from "@/components/issue/comment-attachment-list";
 import { useTranslation } from "@/lib/i18n/react";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import {
   AT_BOTTOM_SLACK_PX,
   nextFabVisibility,
@@ -170,6 +181,24 @@ interface Props {
   highlightedMessageId?: string | null;
   /** Fired once `scrollToMessageId` has been dispatched to the list. */
   onScrolledToMessage?: () => void;
+  /** Conversation wakeups used to label `message_kind === "wakeup"` dividers. */
+  wakeups?: readonly ChatWakeup[];
+  /** Quote a delivered message into the composer (absent on read-only chats). */
+  onQuoteMessage?: (message: ChatMessage) => void;
+  /** Jump to the original message when tapping a quoted summary line. */
+  onJumpToMessage?: (messageId: string) => void;
+  /** Pause autoscroll-to-bottom while paginating backwards to reveal a quoted message. */
+  pauseAutoscrollToBottom?: boolean;
+  /** Retry callback for the latest failed/stopped turn. */
+  onRetryFailedMessage?: (message: ChatMessage) => Promise<void> | void;
+  /** Navigate to the active agent's settings page (`action` recovery tier). */
+  onOpenAgentSettings?: (agentId: string) => void;
+  /** Start a fresh chat session (`context_overflow` recovery tier). */
+  onStartNewChat?: () => void;
+  /** Project chat reuses its canonical session with a fresh model context instead of spawning a new chat. */
+  freshContextMode?: "new_chat" | "project";
+  /** Optional quick pinned-agent capsules rendered inside empty state. */
+  emptyStateHeader?: ReactNode;
 }
 
 export const ChatMessageList = memo(function ChatMessageList({
@@ -199,19 +228,42 @@ export const ChatMessageList = memo(function ChatMessageList({
   scrollToNonce = 0,
   highlightedMessageId = null,
   onScrolledToMessage,
+  wakeups,
+  onQuoteMessage,
+  onJumpToMessage,
+  pauseAutoscrollToBottom = false,
+  onRetryFailedMessage,
+  onOpenAgentSettings,
+  onStartNewChat,
+  freshContextMode = "new_chat",
+  emptyStateHeader,
 }: Props) {
   // Selection controls the Android Done toolbar and iOS tap-to-dismiss
   // responder. When null, the Pressable stays disabled and every tap
   // passes through to the list cells / bubble long-press wrappers normally.
   const selectingId = useChatSelectStore((s) => s.selectingId);
 
-  // Filter out system-triggered prompt turns (`wakeup`, `project_checkin`,
-  // `project_kickoff`) whose content is withheld so they never render as
-  // empty user bubbles.
-  const messages = useMemo(
+  // Filter out withheld system turns (`project_checkin`, `project_kickoff`)
+  // via `filterVisibleChatMessages`, while re-inserting `wakeup` rows so they
+  // render as lightweight wakeup trigger dividers instead of empty bubbles.
+  const filteredVisible = useMemo(
     () => filterVisibleChatMessages(allMessages),
     [allMessages],
   );
+  const messages = useMemo(
+    () => includeWakeupDividerMessages(allMessages, filteredVisible),
+    [allMessages, filteredVisible],
+  );
+  const wakeupById = useMemo(() => {
+    const map = new Map<string, ChatWakeup>();
+    for (const w of wakeups ?? []) map.set(w.id, w);
+    return map;
+  }, [wakeups]);
+  const latestFailureId = useMemo(
+    () => latestRetryableFailureId(messages),
+    [messages],
+  );
+  const isTurnRunning = Boolean(pendingTask?.task_id);
 
   // Every image in this session, in message order (MUL-5752), so tapping one
   // opens the lightbox at its position and a swipe walks the rest.
@@ -345,8 +397,11 @@ export const ChatMessageList = memo(function ChatMessageList({
     ({ item }: { item: ChatMessage }) => (
       <MessageRow
         message={item}
+        agentId={agent?.id ?? null}
+        agentName={agentName}
         sessionId={sessionId}
         sessionTitle={sessionTitle}
+        wakeup={item.wakeup_id ? wakeupById.get(item.wakeup_id) : undefined}
         onQuickAction={onQuickAction}
         quickActionsDisabled={quickActionsDisabled}
         onRegenerateQuickActions={onRegenerateQuickActions}
@@ -354,11 +409,26 @@ export const ChatMessageList = memo(function ChatMessageList({
         quickActionsPending={quickActionsPendingMessageId === item.id}
         showStarterCards={item.id === starterCardsMessageId}
         isHighlighted={highlightedMessageId === item.id}
+        onQuoteMessage={onQuoteMessage}
+        onJumpToMessage={onJumpToMessage}
+        onRetryFailedMessage={
+          onRetryFailedMessage &&
+          !isTurnRunning &&
+          item.id === latestFailureId
+            ? onRetryFailedMessage
+            : undefined
+        }
+        onOpenAgentSettings={onOpenAgentSettings}
+        onStartNewChat={onStartNewChat}
+        freshContextMode={freshContextMode}
       />
     ),
     [
+      agent?.id,
+      agentName,
       sessionId,
       sessionTitle,
+      wakeupById,
       onQuickAction,
       quickActionsDisabled,
       onRegenerateQuickActions,
@@ -366,6 +436,14 @@ export const ChatMessageList = memo(function ChatMessageList({
       quickActionsPendingMessageId,
       starterCardsMessageId,
       highlightedMessageId,
+      onQuoteMessage,
+      onJumpToMessage,
+      onRetryFailedMessage,
+      isTurnRunning,
+      latestFailureId,
+      onOpenAgentSettings,
+      onStartNewChat,
+      freshContextMode,
     ],
   );
 
@@ -400,6 +478,7 @@ export const ChatMessageList = memo(function ChatMessageList({
         agentName={agentName}
         onPickPrompt={onPickPrompt}
         onCustomizeStarters={onCustomizeStarters}
+        topSlot={emptyStateHeader}
       />
     );
   }
@@ -439,15 +518,17 @@ export const ChatMessageList = memo(function ChatMessageList({
       data={messages}
       keyExtractor={(m) => m.id}
       renderItem={renderItem}
-      // Mixed cell types (user / assistant / failure / project_notice)
+      // Mixed cell types (user / assistant / failure / project_notice / wakeup)
       // — telling FlashList v2 apart means the recycler never reuses a
-      // notice or failure slot for a normal bubble.
+      // notice, wakeup divider, or failure slot for a normal bubble.
       getItemType={(item) =>
         item.message_kind === "project_notice"
           ? "project_notice"
-          : item.failure_reason
-            ? "failure"
-            : item.role
+          : item.message_kind === "wakeup"
+            ? "wakeup"
+            : item.failure_reason
+              ? "failure"
+              : item.role
       }
       ItemSeparatorComponent={MessageSeparator}
       onScroll={handleChatScroll}
@@ -501,12 +582,17 @@ export const ChatMessageList = memo(function ChatMessageList({
       }}
       // Chat behavior: initial render at the bottom; when new messages
       // arrive AND the user is within 20% of the bottom, auto-scroll.
-      // Reading history (further than 20% up) is preserved. This single
-      // prop replaces the entire FlatList-era guard ref dance.
-      maintainVisibleContentPosition={{
-        autoscrollToBottomThreshold: 0.2,
-        startRenderingFromBottom: true,
-      }}
+      // Reading history (further than 20% up) is preserved. Pause bottom
+      // anchoring while jumping backwards to a quoted message so loading
+      // older pages never bounces back to the tail.
+      maintainVisibleContentPosition={
+        pauseAutoscrollToBottom
+          ? { startRenderingFromBottom: true }
+          : {
+              autoscrollToBottomThreshold: 0.2,
+              startRenderingFromBottom: true,
+            }
+      }
       // On iOS a user-initiated scroll exits message text-selection mode —
       // matches iMessage's behavior where scrolling implicitly commits /
       // dismisses the selection caret. Hooks both drag-start and the
@@ -592,8 +678,11 @@ function OlderMessagesHeader({
 
 const MessageRow = memo(function MessageRow({
   message,
+  agentId,
+  agentName,
   sessionId,
   sessionTitle,
+  wakeup,
   onQuickAction,
   quickActionsDisabled,
   onRegenerateQuickActions,
@@ -601,10 +690,19 @@ const MessageRow = memo(function MessageRow({
   quickActionsPending,
   showStarterCards,
   isHighlighted,
+  onQuoteMessage,
+  onJumpToMessage,
+  onRetryFailedMessage,
+  onOpenAgentSettings,
+  onStartNewChat,
+  freshContextMode = "new_chat",
 }: {
   message: ChatMessage;
+  agentId?: string | null;
+  agentName?: string;
   sessionId?: string | null;
   sessionTitle?: string;
+  wakeup?: ChatWakeup;
   onQuickAction?: (action: ChatQuickAction) => void | Promise<unknown>;
   quickActionsDisabled: boolean;
   onRegenerateQuickActions?: (message: ChatMessage) => void | Promise<unknown>;
@@ -614,6 +712,12 @@ const MessageRow = memo(function MessageRow({
    *  turn's chips (web chat-message-list.tsx:606, MUL-5765). */
   showStarterCards: boolean;
   isHighlighted: boolean;
+  onQuoteMessage?: (message: ChatMessage) => void;
+  onJumpToMessage?: (messageId: string) => void;
+  onRetryFailedMessage?: (message: ChatMessage) => Promise<void> | void;
+  onOpenAgentSettings?: (agentId: string) => void;
+  onStartNewChat?: () => void;
+  freshContextMode?: "new_chat" | "project";
 }) {
   const { t } = useTranslation();
   const chatSource = { kind: "chat", name: sessionTitle } as const;
@@ -622,7 +726,9 @@ const MessageRow = memo(function MessageRow({
   const isSelecting = useChatSelectStore(
     (s) => s.selectingId === message.id,
   );
-  const longPress = useChatMessageLongPress(message);
+  const longPress = useChatMessageLongPress(message, {
+    onQuote: onQuoteMessage,
+  });
 
   if (message.message_kind === "project_notice") {
     return (
@@ -639,17 +745,31 @@ const MessageRow = memo(function MessageRow({
     );
   }
 
+  if (message.message_kind === "wakeup") {
+    return (
+      <ChatWakeupDivider
+        message={message}
+        wakeup={wakeup}
+        isHighlighted={isHighlighted}
+      />
+    );
+  }
+
   if (isFailure) {
     return (
       <FailureBubble
         message={message}
+        agentId={agentId}
         sessionId={sessionId}
-        reasonLabel={failureReasonLabel(message.failure_reason, t)}
         rawError={message.content}
         elapsedMs={message.elapsed_ms ?? null}
         isSelecting={isSelecting}
         isHighlighted={isHighlighted}
         longPress={longPress}
+        onRetry={onRetryFailedMessage}
+        onOpenAgentSettings={onOpenAgentSettings}
+        onStartNewChat={onStartNewChat}
+        freshContextMode={freshContextMode}
       />
     );
   }
@@ -661,6 +781,15 @@ const MessageRow = memo(function MessageRow({
         <Text className="px-1 text-micro text-muted-foreground">
           {t("chat.steer.badge")}
         </Text>
+      ) : null}
+      {isUser && message.quoted_message ? (
+        <QuotedMessageLine
+          quoted={message.quoted_message}
+          agentName={agentName}
+          onJump={onJumpToMessage}
+          align="end"
+          className="px-1"
+        />
       ) : null}
       <View
         className={cn(
@@ -1056,29 +1185,121 @@ function ElapsedCaption({
   );
 }
 
+function ChatWakeupDivider({
+  message,
+  wakeup,
+  isHighlighted,
+}: {
+  message: ChatMessage;
+  wakeup?: ChatWakeup;
+  isHighlighted: boolean;
+}) {
+  const { t } = useTranslation();
+  const palette = useThemePalette();
+  const reasonKey = resolveWakeupDividerReason(message, wakeup);
+  const reason = t(`chat.wakeup.divider.${reasonKey}`);
+  const title = wakeup?.title?.trim();
+
+  return (
+    <View
+      className={cn(
+        "flex-row items-center gap-2 rounded-lg px-2 py-1.5",
+        isHighlighted && "bg-brand/10",
+      )}
+    >
+      <View className="h-px flex-1 bg-border" />
+      <Ionicons name="alarm-outline" size={13} color={palette.brand} />
+      <Text
+        numberOfLines={1}
+        className="max-w-[78%] shrink text-caption text-muted-foreground"
+      >
+        {title ? `${reason} · ${title}` : reason}
+      </Text>
+      <View className="h-px flex-1 bg-border" />
+    </View>
+  );
+}
+
 function FailureBubble({
   message,
+  agentId,
   sessionId,
-  reasonLabel,
   rawError,
   elapsedMs,
   isSelecting,
   isHighlighted,
   longPress,
+  onRetry,
+  onOpenAgentSettings,
+  onStartNewChat,
+  freshContextMode = "new_chat",
 }: {
   message: ChatMessage;
+  agentId?: string | null;
   sessionId?: string | null;
-  reasonLabel: string;
   rawError: string;
   elapsedMs: number | null;
   isSelecting: boolean;
   isHighlighted: boolean;
   longPress: ReturnType<typeof useChatMessageLongPress>;
+  onRetry?: (message: ChatMessage) => Promise<void> | void;
+  onOpenAgentSettings?: (agentId: string) => void;
+  onStartNewChat?: () => void;
+  freshContextMode?: "new_chat" | "project";
 }) {
   const { t } = useTranslation();
-  const hasRawError = rawError.trim().length > 0;
-  const { timeline, turnSplit } = usePersistedTurnWorkLog(message.task_id);
+  const palette = useThemePalette();
+  const [retrying, setRetrying] = useState(false);
+
+  const meta = useMemo(
+    () => resolveChatFailureMeta(message.failure_reason),
+    [message.failure_reason],
+  );
+  const cleanedRawError = useMemo(
+    () => formatRawErrorForDisplay(rawError),
+    [rawError],
+  );
+  const hasRawError = cleanedRawError.length > 0;
+  const { turnSplit } = usePersistedTurnWorkLog(message.task_id);
   const hasWorkLog = turnSplit.workLogItems.length > 0;
+
+  const isStopped = meta.category === "stopped";
+  const isActionNeeded = meta.category === "action";
+  const isInPlaceFreshContext =
+    meta.recovery === "new_chat" && freshContextMode === "project";
+
+  const title = t(`chat.failure.title.${meta.copyKey}`);
+  const guidance = isInPlaceFreshContext
+    ? t("chat.failure.projectFreshContextGuidance")
+    : t(`chat.failure.body.${meta.copyKey}`);
+
+  const handleRetry = useCallback(async () => {
+    if (!onRetry || retrying) return;
+    setRetrying(true);
+    try {
+      await onRetry(message);
+    } finally {
+      setRetrying(false);
+    }
+  }, [onRetry, retrying, message]);
+
+  const hasPrimaryAgentSettings =
+    meta.recovery === "agent_settings" &&
+    Boolean(agentId && onOpenAgentSettings);
+  const hasPrimaryNewChat =
+    meta.recovery === "new_chat" &&
+    !isInPlaceFreshContext &&
+    Boolean(onStartNewChat);
+  const hasPrimaryRetry =
+    (meta.recovery === "retry" || isInPlaceFreshContext) && Boolean(onRetry);
+  const hasSecondaryRetry =
+    !hasPrimaryRetry && meta.allowSecondaryRetry && Boolean(onRetry);
+
+  const retryLabel = isInPlaceFreshContext
+    ? t("chat.failure.retryFreshContext")
+    : isStopped
+      ? t("chat.failure.resend")
+      : t("chat.failure.retry");
 
   // Failed/interrupted turns preserve preface prose outside WorkLog and render
   // produced WorkLog chronologically ABOVE the failure card (MUL-11779).
@@ -1108,55 +1329,236 @@ function FailureBubble({
           interrupted
         />
       ) : null}
-      <View className="self-start max-w-[85%]">
+
+      {isStopped ? (
         <View
           className={cn(
-            "rounded-2xl border-2 bg-destructive/10 px-3.5 py-2 transition-colors",
+            "self-start max-w-[92%] flex-row flex-wrap items-center gap-2 rounded-xl border bg-surface-1 px-3 py-2",
             isHighlighted
               ? "border-brand"
               : isSelecting || longPress.isPressed
                 ? "border-primary/30"
-                : "border-destructive/30",
+                : "border-border",
           )}
         >
-          <Text className="text-caption font-semibold text-destructive">
-            {reasonLabel}
+          <Ionicons
+            name="stop-circle-outline"
+            size={15}
+            color={palette.mutedForeground}
+          />
+          <Text className="text-caption font-medium text-muted-foreground">
+            {t("chat.failure.stoppedLabel")}
           </Text>
-          {hasRawError ? (
-            <Collapsible>
-              <CollapsibleTrigger asChild>
-                <View
-                  accessibilityRole="button"
-                  accessibilityLabel={t("a11y.showErrorDetails")}
-                  className="mt-1 flex-row items-center gap-1 active:opacity-70"
-                >
+          {elapsedMs != null && !hasWorkLog ? (
+            <Text className="text-caption tabular-nums text-muted-foreground/80">
+              · {formatElapsedMs(elapsedMs)}
+            </Text>
+          ) : null}
+          {onRetry ? (
+            <Pressable
+              onPress={() => void handleRetry()}
+              disabled={retrying}
+              accessibilityRole="button"
+              accessibilityLabel={retryLabel}
+              className="min-h-7 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 py-1 active:opacity-70"
+            >
+              {retrying ? (
+                <ActivityIndicator size="small" color={palette.foreground} />
+              ) : (
+                <>
                   <Ionicons
-                    name="chevron-forward"
+                    name="refresh"
                     size={12}
-                    className="text-muted-foreground"
+                    color={palette.foreground}
                   />
-                  <Text className="text-caption text-muted-foreground">
-                    {t("a11y.showDetails")}
+                  <Text className="text-caption font-medium text-foreground">
+                    {retryLabel}
                   </Text>
-                </View>
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <View className="mt-1 rounded bg-muted/40 px-2 py-1.5">
-                  <Text
-                    className="text-caption text-muted-foreground"
-                    selectable={isSelecting}
-                  >
-                    {rawError}
-                  </Text>
-                </View>
-              </CollapsibleContent>
-            </Collapsible>
+                </>
+              )}
+            </Pressable>
           ) : null}
         </View>
-        {elapsedMs != null && !hasWorkLog ? (
-          <ElapsedCaption variant="failed" elapsedMs={elapsedMs} />
-        ) : null}
-      </View>
+      ) : (
+        <View className="self-start w-full max-w-[92%]">
+          <View
+            className={cn(
+              "rounded-2xl border px-3.5 py-3 gap-2",
+              isHighlighted
+                ? "border-brand"
+                : isSelecting || longPress.isPressed
+                  ? "border-primary/40"
+                  : isActionNeeded
+                    ? "border-amber-500/35 bg-amber-500/10"
+                    : "border-destructive/35 bg-destructive/10",
+            )}
+          >
+            <View className="flex-row items-center gap-2">
+              <View
+                className={cn(
+                  "size-6 items-center justify-center rounded-lg",
+                  isActionNeeded ? "bg-amber-500/15" : "bg-destructive/15",
+                )}
+              >
+                <Ionicons
+                  name={
+                    isActionNeeded
+                      ? "warning-outline"
+                      : "alert-circle-outline"
+                  }
+                  size={15}
+                  color={isActionNeeded ? "#d97706" : palette.destructive}
+                />
+              </View>
+              <Text
+                className={cn(
+                  "min-w-0 flex-1 text-body font-semibold",
+                  isActionNeeded ? "text-foreground" : "text-destructive",
+                )}
+              >
+                {title}
+              </Text>
+            </View>
+
+            <Text className="text-caption leading-5 text-muted-foreground">
+              {guidance}
+            </Text>
+
+            {hasPrimaryAgentSettings ||
+            hasPrimaryNewChat ||
+            hasPrimaryRetry ||
+            hasSecondaryRetry ? (
+              <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+                {hasPrimaryAgentSettings && agentId && onOpenAgentSettings ? (
+                  <Pressable
+                    onPress={() => onOpenAgentSettings(agentId)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("chat.failure.openAgentSettings")}
+                    className="min-h-9 flex-row items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 active:opacity-80"
+                  >
+                    <Ionicons
+                      name="settings-outline"
+                      size={14}
+                      color={palette.primaryForeground}
+                    />
+                    <Text className="text-caption font-semibold text-primary-foreground">
+                      {t("chat.failure.openAgentSettings")}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {hasPrimaryNewChat && onStartNewChat ? (
+                  <Pressable
+                    onPress={onStartNewChat}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("chat.failure.startNewChat")}
+                    className="min-h-9 flex-row items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 active:opacity-80"
+                  >
+                    <Ionicons
+                      name="add-circle-outline"
+                      size={14}
+                      color={palette.primaryForeground}
+                    />
+                    <Text className="text-caption font-semibold text-primary-foreground">
+                      {t("chat.failure.startNewChat")}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {hasPrimaryRetry ? (
+                  <Pressable
+                    onPress={() => void handleRetry()}
+                    disabled={retrying}
+                    accessibilityRole="button"
+                    accessibilityLabel={retryLabel}
+                    className="min-h-9 flex-row items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 active:opacity-80"
+                  >
+                    {retrying ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={palette.primaryForeground}
+                      />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="refresh"
+                          size={14}
+                          color={palette.primaryForeground}
+                        />
+                        <Text className="text-caption font-semibold text-primary-foreground">
+                          {retryLabel}
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                ) : null}
+
+                {hasSecondaryRetry ? (
+                  <Pressable
+                    onPress={() => void handleRetry()}
+                    disabled={retrying}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("chat.failure.retry")}
+                    className="min-h-9 flex-row items-center gap-1.5 rounded-xl border border-border bg-background px-3 py-1.5 active:opacity-70"
+                  >
+                    {retrying ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={palette.foreground}
+                      />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="refresh"
+                          size={13}
+                          color={palette.foreground}
+                        />
+                        <Text className="text-caption font-medium text-foreground">
+                          {t("chat.failure.retry")}
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {hasRawError ? (
+              <Collapsible>
+                <CollapsibleTrigger asChild>
+                  <View
+                    accessibilityRole="button"
+                    accessibilityLabel={t("a11y.showErrorDetails")}
+                    className="flex-row items-center gap-1 pt-0.5 active:opacity-70"
+                  >
+                    <Ionicons
+                      name="chevron-forward"
+                      size={12}
+                      color={palette.mutedForeground}
+                    />
+                    <Text className="text-caption text-muted-foreground">
+                      {t("a11y.showDetails")}
+                    </Text>
+                  </View>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <View className="mt-1.5 rounded-lg bg-muted/50 px-2.5 py-2">
+                    <Text
+                      className="text-caption text-muted-foreground"
+                      selectable={isSelecting}
+                    >
+                      {cleanedRawError}
+                    </Text>
+                  </View>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : null}
+          </View>
+          {elapsedMs != null && !hasWorkLog ? (
+            <ElapsedCaption variant="failed" elapsedMs={elapsedMs} />
+          ) : null}
+        </View>
+      )}
     </View>
   );
   if (isSelecting) return body;

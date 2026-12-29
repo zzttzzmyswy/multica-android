@@ -26,6 +26,7 @@
  * offered the same three suggestions in the same words. The surrounding
  * empty-state copy keeps its own `empty_state.*` lineage from web.
  */
+import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Text } from "@/components/ui/text";
@@ -55,6 +56,8 @@ interface Props {
    *  backend capability), so this component stays presentational and a reader
    *  never gets a row that leads somewhere they cannot write. */
   onCustomizeStarters?: (() => void) | null;
+  /** Optional top quick-launch bar (e.g. pinned Chat agents). */
+  topSlot?: ReactNode;
 }
 
 export function ChatEmptyState({
@@ -63,6 +66,7 @@ export function ChatEmptyState({
   agentName,
   onPickPrompt,
   onCustomizeStarters = null,
+  topSlot = null,
 }: Props) {
   const { t } = useTranslation();
 
@@ -70,27 +74,30 @@ export function ChatEmptyState({
   // prompts here would presume the user already knows what chat is for.
   if (!hasSessions) {
     return (
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="grow justify-center"
-        keyboardShouldPersistTaps="handled"
-      >
-        <EmptyState
-          icon="chatbubble-ellipses-outline"
-          title={t("chat.emptyFirstTitle")}
-          description={
-            <>
-              {t("chat.emptyFirstIntro")}
-              <Text className="text-body font-semibold text-foreground">{t("chat.emptyFirstStrong")}</Text>
-              {t("chat.emptyFirstOutro")}
-            </>
-          }
+      <View className="flex-1">
+        {topSlot ? <View className="pt-3">{topSlot}</View> : null}
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="grow justify-center"
+          keyboardShouldPersistTaps="handled"
         >
-          <Text className="text-center text-body text-muted-foreground">
-            {t("chat.emptyFirstLine")}
-          </Text>
-        </EmptyState>
-      </ScrollView>
+          <EmptyState
+            icon="chatbubble-ellipses-outline"
+            title={t("chat.emptyFirstTitle")}
+            description={
+              <>
+                {t("chat.emptyFirstIntro")}
+                <Text className="text-body font-semibold text-foreground">{t("chat.emptyFirstStrong")}</Text>
+                {t("chat.emptyFirstOutro")}
+              </>
+            }
+          >
+            <Text className="text-center text-body text-muted-foreground">
+              {t("chat.emptyFirstLine")}
+            </Text>
+          </EmptyState>
+        </ScrollView>
+      </View>
     );
   }
 
@@ -106,36 +113,39 @@ export function ChatEmptyState({
     fallbackConversationStarters(t),
   );
   return (
-    <ScrollView
-      className="flex-1"
-      contentContainerClassName="grow justify-center"
-      keyboardShouldPersistTaps="handled"
-    >
-      <EmptyState
-        icon="chatbubble-ellipses-outline"
-        title={title}
-        description={t("chat.tryAsking")}
+    <View className="flex-1">
+      {topSlot ? <View className="pt-3">{topSlot}</View> : null}
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="grow justify-center"
+        keyboardShouldPersistTaps="handled"
       >
-        <View className="w-full max-w-xs">
-          <ConversationStarterList
-            starters={starters}
-            icons={isFallback ? STARTER_ICONS : undefined}
-            onPick={onPickPrompt}
-          />
-        </View>
-        {onCustomizeStarters ? (
-          <Button
-            variant="ghost"
-            onPress={onCustomizeStarters}
-            className="h-auto px-2 py-1"
-            accessibilityLabel={t("chat.customizeStarters")}
-          >
-            <Text className="text-caption text-muted-foreground">
-              {t("chat.customizeStarters")}
-            </Text>
-          </Button>
-        ) : null}
-      </EmptyState>
-    </ScrollView>
+        <EmptyState
+          icon="chatbubble-ellipses-outline"
+          title={title}
+          description={t("chat.tryAsking")}
+        >
+          <View className="w-full max-w-xs">
+            <ConversationStarterList
+              starters={starters}
+              icons={isFallback ? STARTER_ICONS : undefined}
+              onPick={onPickPrompt}
+            />
+          </View>
+          {onCustomizeStarters ? (
+            <Button
+              variant="ghost"
+              onPress={onCustomizeStarters}
+              className="h-auto px-2 py-1"
+              accessibilityLabel={t("chat.customizeStarters")}
+            >
+              <Text className="text-caption text-muted-foreground">
+                {t("chat.customizeStarters")}
+              </Text>
+            </Button>
+          ) : null}
+        </EmptyState>
+      </ScrollView>
+    </View>
   );
 }

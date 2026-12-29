@@ -13,9 +13,11 @@
  * targets a session id known only inside the chat screen.
  */
 import type { QueryClient } from "@tanstack/react-query";
+import type { ChatWakeupChangedPayload } from "@multica/core/types";
 import { chatKeys } from "@/data/queries/chat";
 import type { WSClient } from "@/data/realtime/ws-client";
 import {
+  applyChatWakeupChangedToCache,
   dropSessionFromList,
   patchSessionListAfterUpdate,
   type ChatSessionUpdatedPayload,
@@ -116,10 +118,23 @@ export function planChatSessionsSubscriptions(
     ws.on("chat:session_deleted", (payload) => {
       dropSessionFromList(qc, wsId, payload);
     }),
+    // A chat wakeup changed (created / updated / ended / fired a report turn).
+    // Refresh the conversation's wakeup list, the workspace-wide my-wakeups
+    // cache, and when a report turn started, the session list & pending-task
+    // aggregate as well (mirrors web use-realtime-sync.ts:2549-2561).
+    ws.on("chat:wakeup_changed", (p) => {
+      const payload = p as ChatWakeupChangedPayload;
+      applyChatWakeupChangedToCache(qc, wsId, payload);
+      if (payload.task_id) {
+        invalidatePendingTasks();
+        invalidateSessions();
+      }
+    }),
     // Reconnect: we may have missed events while disconnected.
     ws.onReconnect(() => {
       invalidateSessions();
       invalidatePendingTasks();
+      qc.invalidateQueries({ queryKey: chatKeys.myWakeups(wsId) });
     }),
   ];
 }

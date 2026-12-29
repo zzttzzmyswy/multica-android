@@ -199,6 +199,7 @@ export type {
   ChatSession,
   ChatLastMessage,
   ChatPinnedAgent,
+  ChatQuotedMessage,
   ChatMessage,
   ChatQuickAction,
   ChatQuickActionsPendingState,
@@ -207,6 +208,7 @@ export type {
   ChatPendingTask,
   ChatQueuedTask,
   PrioritizeQueuedChatTaskResponse,
+  ReorderQueuedChatTasksResponse,
   PendingChatTaskItem,
   PendingChatTasksResponse,
   HasPendingChatTasksResponse,
@@ -216,6 +218,12 @@ export type {
   CancelTaskResponse,
   ChatDraftRestore,
   ChatDraftRestoresResponse,
+  ChatWakeupKind,
+  ChatWakeupTiming,
+  ChatWakeupStatus,
+  ChatWakeupIssueProgress,
+  ChatWakeupProgress,
+  ChatWakeup,
 } from "./chat";
 export type { StorageAdapter } from "./storage";
 export type {

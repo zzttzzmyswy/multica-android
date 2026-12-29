@@ -153,6 +153,11 @@ import type {
   PinnedItemType,
   PendingChatTasksResponse,
   PrioritizeQueuedChatTaskResponse,
+  ReorderQueuedChatTasksResponse,
+  ChatPinnedAgent,
+  ChatQueuedTask,
+  ChatWakeup,
+  ChatWakeupTiming,
   Project,
   ProjectResource,
   Reaction,
@@ -377,11 +382,16 @@ import {
   AnswerCommentQuestionResponseSchema,
   ChatMessageListSchema,
   ChatMessagesPageSchema,
+  ChatPinnedAgentListSchema,
+  ChatPinnedAgentSchema,
+  ChatQueuedTaskSchema,
+  ChatWakeupListSchema,
   CommentSchema,
   ChatPendingTaskSchema,
   ChatSessionListSchema,
   ChatSessionSchema,
   PrioritizeQueuedChatTaskResponseSchema,
+  ReorderQueuedChatTasksResponseSchema,
   ChildIssuesResponseSchema,
   IssueDuplicatesResponseSchema,
   IssueTreeResponseSchema,
@@ -417,7 +427,12 @@ import {
   EMPTY_CHAT_MESSAGE_LIST,
   EMPTY_CHAT_MESSAGES_PAGE,
   EMPTY_CHAT_PENDING_TASK,
+  EMPTY_CHAT_PINNED_AGENT,
+  EMPTY_CHAT_PINNED_AGENT_LIST,
+  EMPTY_CHAT_QUEUED_TASK,
   EMPTY_CHAT_SESSION_LIST,
+  EMPTY_CHAT_WAKEUP_LIST,
+  EMPTY_REORDER_QUEUED_CHAT_TASKS_RESPONSE,
   EMPTY_CHILD_ISSUES_RESPONSE,
   EMPTY_COMMENT,
   EMPTY_ANSWER_COMMENT_QUESTION_RESPONSE,
@@ -6447,7 +6462,11 @@ class ApiClient {
   async sendChatMessage(
     sessionId: string,
     content: string,
-    opts?: { attachmentIds?: string[]; queue?: boolean },
+    opts?: {
+      attachmentIds?: string[];
+      queue?: boolean;
+      quotedMessageId?: string;
+    },
   ): Promise<SendChatMessageResponse> {
     // Strict parse — we need task_id + created_at to anchor the optimistic
     // WorkLog timer. `steer: opts?.queue !== true` mirrors upstream v0.17.4:
@@ -6457,12 +6476,16 @@ class ApiClient {
       content: string;
       attachment_ids?: string[];
       steer: boolean;
+      quoted_message_id?: string;
     } = {
       content,
       steer: opts?.queue !== true,
     };
     if (opts?.attachmentIds && opts.attachmentIds.length > 0) {
       body.attachment_ids = opts.attachmentIds;
+    }
+    if (opts?.quotedMessageId && opts.quotedMessageId.trim().length > 0) {
+      body.quoted_message_id = opts.quotedMessageId;
     }
     const raw = await this.fetch<unknown>(
       `/api/chat/sessions/${sessionId}/messages`,
@@ -6684,9 +6707,185 @@ class ApiClient {
     );
   }
 
+  /** 就地修改排队消息正文而不覆盖 Composer 草稿（web `updateQueuedChatTask`，MUL-11734）。 */
+  async updateQueuedChatTask(
+    sessionId: string,
+    taskId: string,
+    content: string,
+  ): Promise<ChatQueuedTask> {
+    const raw = await this.fetch<unknown>(
+      `/api/chat/sessions/${sessionId}/queued-tasks/${taskId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ content }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      ChatQueuedTaskSchema,
+      EMPTY_CHAT_QUEUED_TASK,
+      { endpoint: "PATCH /api/chat/sessions/:id/queued-tasks/:taskId" },
+    );
+  }
+
+  /** 按 task_ids 顺序调整排队任务顺序（web `reorderQueuedChatTasks`，MUL-11734）。 */
+  async reorderQueuedChatTasks(
+    sessionId: string,
+    taskIds: string[],
+  ): Promise<ReorderQueuedChatTasksResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/chat/sessions/${sessionId}/queued-tasks/reorder`,
+      {
+        method: "POST",
+        body: JSON.stringify({ task_ids: taskIds }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      ReorderQueuedChatTasksResponseSchema,
+      EMPTY_REORDER_QUEUED_CHAT_TASKS_RESPONSE,
+      { endpoint: "POST /api/chat/sessions/:id/queued-tasks/reorder" },
+    );
+  }
+
   /** 清空会话当前排队任务（web `clearQueuedChatTasks`，client.ts:2872）。 */
   async clearQueuedChatTasks(sessionId: string): Promise<void> {
     await this.fetch<void>(`/api/chat/sessions/${sessionId}/queued-tasks`, {
+      method: "DELETE",
+    });
+  }
+
+  // --- Chat Wakeups (v0.17.4) ---
+
+  /** 列出当前聊天会话的定时跟进 / 条件唤醒；旧服务端 404 降级为空数组。 */
+  async listChatSessionWakeups(
+    sessionId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ChatWakeup[]> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>(
+        `/api/chat/sessions/${sessionId}/wakeups`,
+        { signal: opts?.signal },
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return [];
+      throw err;
+    }
+    return parseWithFallback(
+      raw,
+      ChatWakeupListSchema,
+      EMPTY_CHAT_WAKEUP_LIST,
+      { endpoint: "GET /api/chat/sessions/:id/wakeups" },
+    );
+  }
+
+  /** 列出当前用户在工作区内所有对话的唤醒；旧服务端 404 降级为空数组。 */
+  async listMyChatWakeups(opts?: { signal?: AbortSignal }): Promise<ChatWakeup[]> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>("/api/chat/my-wakeups", {
+        signal: opts?.signal,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return [];
+      throw err;
+    }
+    return parseWithFallback(
+      raw,
+      ChatWakeupListSchema,
+      EMPTY_CHAT_WAKEUP_LIST,
+      { endpoint: "GET /api/chat/my-wakeups" },
+    );
+  }
+
+  /** 调整活跃唤醒的触发时机 / 周期 / 截止时间。 */
+  async rescheduleChatWakeup(
+    sessionId: string,
+    wakeupId: string,
+    timing: ChatWakeupTiming,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${sessionId}/wakeups/${wakeupId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(timing),
+      },
+    );
+  }
+
+  /** 取消活跃唤醒。 */
+  async cancelChatWakeup(sessionId: string, wakeupId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${sessionId}/wakeups/${wakeupId}/cancel`,
+      { method: "POST" },
+    );
+  }
+
+  /** 在允许窗口内撤销刚刚取消的唤醒。 */
+  async restoreChatWakeup(sessionId: string, wakeupId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${sessionId}/wakeups/${wakeupId}/restore`,
+      { method: "POST" },
+    );
+  }
+
+  /** 重试报告轮次失败的唤醒。 */
+  async retryChatWakeup(sessionId: string, wakeupId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${sessionId}/wakeups/${wakeupId}/retry`,
+      { method: "POST" },
+    );
+  }
+
+  /** 立即触发活跃唤醒。 */
+  async fireChatWakeup(sessionId: string, wakeupId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/chat/sessions/${sessionId}/wakeups/${wakeupId}/fire`,
+      { method: "POST" },
+    );
+  }
+
+  // --- Chat Pinned Agents (v0.17.4) ---
+
+  /** 列出当前用户在工作区内置顶的快捷聊天智能体；旧服务端 404 降级为空数组。 */
+  async listChatPinnedAgents(
+    opts?: { signal?: AbortSignal },
+  ): Promise<ChatPinnedAgent[]> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>("/api/chat/pinned-agents", {
+        signal: opts?.signal,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return [];
+      throw err;
+    }
+    return parseWithFallback(
+      raw,
+      ChatPinnedAgentListSchema,
+      EMPTY_CHAT_PINNED_AGENT_LIST,
+      { endpoint: "GET /api/chat/pinned-agents" },
+    );
+  }
+
+  /** 置顶智能体到聊天快捷栏。 */
+  async pinChatAgent(agentId: string): Promise<ChatPinnedAgent> {
+    const raw = await this.fetch<unknown>("/api/chat/pinned-agents", {
+      method: "POST",
+      body: JSON.stringify({ agent_id: agentId }),
+    });
+    return parseWithFallback(
+      raw,
+      ChatPinnedAgentSchema,
+      EMPTY_CHAT_PINNED_AGENT,
+      { endpoint: "POST /api/chat/pinned-agents" },
+    );
+  }
+
+  /** 取消置顶智能体。 */
+  async unpinChatAgent(agentId: string): Promise<void> {
+    await this.fetch<void>(`/api/chat/pinned-agents/${agentId}`, {
       method: "DELETE",
     });
   }

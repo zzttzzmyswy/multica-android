@@ -21,48 +21,65 @@ import * as Haptics from "expo-haptics";
 import { ActionSheet } from "@/lib/action-sheet";
 import type { ChatMessage } from "@multica/core/types";
 import { useChatSelectStore } from "@/data/chat-select-store";
+import { isQuotableChatMessage } from "@/lib/chat-quote";
 import { useTranslation } from "@/lib/i18n/react";
+
+export interface ChatMessageLongPressOptions {
+  /** Quote this message in the composer. Absent when chat is read-only/disabled. */
+  onQuote?: (message: ChatMessage) => void;
+}
 
 export function useChatMessageLongPress(
   message: ChatMessage,
+  options?: ChatMessageLongPressOptions,
 ): { onLongPress: () => void; isPressed: boolean } {
   const [isPressed, setIsPressed] = useState(false);
   const { t } = useTranslation();
+  const onQuote = options?.onQuote;
 
   const onLongPress = useCallback(() => {
     const hasContent = !!message.content;
+    const canQuote = Boolean(onQuote && isQuotableChatMessage(message));
+    if (!hasContent && !canQuote) return;
 
     Haptics.selectionAsync().catch(() => {});
     setIsPressed(true);
 
     type Action =
+      | { kind: "quote" }
       | { kind: "copy" }
       | { kind: "select" }
       | { kind: "cancel" };
 
-    const options: string[] = [];
+    const sheetOptions: string[] = [];
     const actions: Action[] = [];
     const push = (label: string, action: Action) => {
-      options.push(label);
+      sheetOptions.push(label);
       actions.push(action);
     };
 
+    if (canQuote) {
+      push(t("chat.quote.reply"), { kind: "quote" });
+    }
     if (hasContent) {
       push(t("menu.copy"), { kind: "copy" });
       push(t("menu.selectText"), { kind: "select" });
     }
     push(t("menu.cancel"), { kind: "cancel" });
 
-    const cancelButtonIndex = options.length - 1;
+    const cancelButtonIndex = sheetOptions.length - 1;
 
     ActionSheet.showActionSheetWithOptions(
-      { options, cancelButtonIndex },
+      { options: sheetOptions, cancelButtonIndex },
       (i) => {
         setIsPressed(false);
         const action = actions[i];
         if (!action || action.kind === "cancel") return;
 
         switch (action.kind) {
+          case "quote":
+            onQuote?.(message);
+            return;
           case "copy":
             if (message.content) {
               Clipboard.setStringAsync(message.content);
@@ -77,7 +94,7 @@ export function useChatMessageLongPress(
         }
       },
     );
-  }, [message, t]);
+  }, [message, onQuote, t]);
 
   return { onLongPress, isPressed };
 }

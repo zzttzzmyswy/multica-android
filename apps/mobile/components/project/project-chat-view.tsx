@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useFocusEffect, useIsFocused } from "@react-navigation/native";
+import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -27,6 +28,7 @@ import type {
   ChatPendingTask,
   ChatQueuedTask,
   ChatQuickAction,
+  ChatQuotedMessage,
   Project,
 } from "@multica/core/types";
 import {
@@ -43,6 +45,7 @@ import { memberListOptions } from "@/data/queries/members";
 import {
   chatKeys,
   chatMessagesOptions,
+  chatWakeupsOptions,
   loadOlderChatMessages,
   pendingChatTaskOptions,
   syncChatSessionQueries,
@@ -50,6 +53,7 @@ import {
 } from "@/data/queries/chat";
 import { projectKeys } from "@/data/queries/projects";
 import { useMarkChatSessionRead } from "@/data/mutations/chat";
+import { useRetryChatWakeup } from "@/data/mutations/chat-wakeups";
 import { useCompactProjectChat } from "@/data/mutations/projects";
 import { useChatDraftsStore } from "@/data/stores/chat-drafts-store";
 import { useChatSelectStore } from "@/data/chat-select-store";
@@ -68,8 +72,20 @@ import { ChatFindBar } from "@/components/chat/chat-find-bar";
 import { canAssignAgent } from "@/lib/can-assign-agent";
 import { EMPTY_CHAT_MESSAGES_PAGE_STATE } from "@/lib/chat-message-page";
 import { didPendingTaskFinish, isPendingTaskActive } from "@/lib/chat-task-polling";
-import { queueEditDraftText, reconcileQueueCancellation } from "@/lib/chat-queue";
+import {
+  applyQueuedTasksReorder,
+  applyQueuedTaskUpdate,
+  queueEditDraftText,
+  reconcileQueueCancellation,
+  reorderQueuedTaskIds,
+} from "@/lib/chat-queue";
 import { clearChatQueue } from "@/lib/chat-queue-clear";
+import { findRetryTargetForFailure } from "@/lib/chat-failure";
+import {
+  isQuotedMessageUnavailableError,
+  loadOlderUntilMessageFound,
+  toQuotedMessage,
+} from "@/lib/chat-quote";
 import { planCancelRestore } from "@/lib/chat-draft-restore";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
 import {
@@ -94,6 +110,8 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { ChatMessageList } from "@/components/chat/chat-message-list";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatQueue } from "@/components/chat/chat-queue";
+import { ChatWakeupsStrip } from "@/components/chat/chat-wakeups-strip";
+import { ChatWakeupsSheet } from "@/components/chat/chat-wakeups-sheet";
 import { OfflineBanner } from "@/components/chat/offline-banner";
 import { RuntimeRequiredBanner } from "@/components/chat/runtime-required-banner";
 import { ProjectRunningAgentsPill } from "@/components/project/project-running-agents-pill";
@@ -118,11 +136,24 @@ export function ProjectChatView({
   const palette = useThemePalette();
   const qc = useQueryClient();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const userId = useAuthStore((s) => s.user?.id ?? null);
 
   const [checkinSheetOpen, setCheckinSheetOpen] = useState(false);
+  const [wakeupsSheetOpen, setWakeupsSheetOpen] = useState(false);
   const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
+  const [quoteHighlightedId, setQuoteHighlightedId] = useState<string | null>(
+    null,
+  );
+  const [jumpingToQuote, setJumpingToQuote] = useState(false);
+  const [composerExpandTrigger, setComposerExpandTrigger] = useState<
+    string | null
+  >(null);
+  const quoteJumpAttemptRef = useRef(0);
+  const quoteHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [excludeCheckins, setExcludeCheckins] = useState(false);
@@ -137,6 +168,8 @@ export function ProjectChatView({
     chatMessagesOptions(sessionId),
   );
   const { data: pendingTask } = useQuery(pendingChatTaskOptions(sessionId));
+  const { data: wakeups = [] } = useQuery(chatWakeupsOptions(sessionId));
+  const retryWakeup = useRetryChatWakeup();
   const { data: liveTaskMessages = [] } = useQuery({
     ...taskMessagesOptions(pendingTask?.task_id),
     refetchInterval: isPendingTaskActive(pendingTask) ? 2_000 : false,
@@ -271,8 +304,13 @@ export function ProjectChatView({
   // Isolated per-project draft key (`project-workbench:<projectId>`).
   const draftKey = projectChatDraftKey(project.id);
   const draft = useChatDraftsStore((s) => s.drafts[draftKey] ?? "");
+  const quotedMessage = useChatDraftsStore(
+    (s) => s.quotedMessages[draftKey] ?? null,
+  );
   const setDraft = useChatDraftsStore((s) => s.setDraft);
   const clearDraft = useChatDraftsStore((s) => s.clearDraft);
+  const setQuotedMessage = useChatDraftsStore((s) => s.setQuotedMessage);
+  const clearQuotedMessage = useChatDraftsStore((s) => s.clearQuotedMessage);
 
   // Resync cached messages & pending task on mount / session switch and reset in-session search.
   useEffect(() => {
@@ -282,7 +320,23 @@ export function ProjectChatView({
     setExcludeCheckins(false);
     setFindActiveIndex(0);
     setJumpMessageId(null);
+    setWakeupsSheetOpen(false);
+    quoteJumpAttemptRef.current += 1;
+    setJumpingToQuote(false);
+    setQuoteHighlightedId(null);
+    if (quoteHighlightTimerRef.current) {
+      clearTimeout(quoteHighlightTimerRef.current);
+      quoteHighlightTimerRef.current = null;
+    }
   }, [qc, sessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (quoteHighlightTimerRef.current) {
+        clearTimeout(quoteHighlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useFocusEffect(
     useCallback(() => () => useChatSelectStore.getState().clear(), []),
@@ -337,7 +391,11 @@ export function ProjectChatView({
     async (
       content: string,
       attachmentIds: string[] = [],
-      options: { clearDraft?: boolean; queue?: boolean } = {},
+      options: {
+        clearDraft?: boolean;
+        queue?: boolean;
+        quotedMessage?: ChatQuotedMessage | null;
+      } = {},
     ) => {
       if (!leadAgent || isArchived || isAgentArchived) return;
       if (accessRevoked) {
@@ -352,6 +410,11 @@ export function ProjectChatView({
         return;
       }
 
+      const effectiveQuote =
+        options.quotedMessage !== undefined
+          ? options.quotedMessage
+          : quotedMessage;
+
       const sentAt = new Date().toISOString();
       const optimistic: ChatMessage = {
         id: `optimistic-${Date.now()}`,
@@ -360,6 +423,7 @@ export function ProjectChatView({
         content,
         task_id: null,
         created_at: sentAt,
+        ...(effectiveQuote ? { quoted_message: effectiveQuote } : {}),
       };
       const optimisticTaskId = `optimistic-${optimistic.id}`;
 
@@ -377,6 +441,7 @@ export function ProjectChatView({
               created_at: sentAt,
               message_id: optimistic.id,
               content,
+              ...(effectiveQuote ? { quoted_message: effectiveQuote } : {}),
             },
             Boolean(old?.task_id),
           ),
@@ -386,16 +451,19 @@ export function ProjectChatView({
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
           queue: options.queue,
+          quotedMessageId: effectiveQuote?.id,
         });
         reconcileAcceptedChatSend(qc, {
           chat_session_id: sessionId,
           optimistic_message_id: optimistic.id,
           optimistic_task_id: optimisticTaskId,
           content,
+          quoted_message: effectiveQuote ?? undefined,
           result,
         });
         if (options.clearDraft !== false) {
           clearDraft(draftKey);
+          clearQuotedMessage(draftKey);
         }
       } catch (err) {
         qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
@@ -405,6 +473,25 @@ export function ProjectChatView({
           chatKeys.pendingTask(sessionId),
           (old) => removePendingChatTask(old, optimisticTaskId),
         );
+        if (isQuotedMessageUnavailableError(err)) {
+          Alert.alert(
+            t("chat.quote.sendFailedTitle"),
+            t("chat.quote.sendFailedToast"),
+            [
+              { text: t("common.cancel"), style: "cancel" },
+              {
+                text: t("chat.quote.clearAndResend"),
+                onPress: () => {
+                  clearQuotedMessage(draftKey);
+                  void handleSend(content, attachmentIds, {
+                    ...options,
+                    quotedMessage: null,
+                  }).catch(() => {});
+                },
+              },
+            ],
+          );
+        }
         throw err;
       }
     },
@@ -414,9 +501,11 @@ export function ProjectChatView({
       isAgentArchived,
       accessRevoked,
       runtimeBound,
+      quotedMessage,
       sessionId,
       qc,
       clearDraft,
+      clearQuotedMessage,
       draftKey,
       t,
     ],
@@ -424,8 +513,93 @@ export function ProjectChatView({
 
   const handleQuickAction = useCallback(
     (action: ChatQuickAction) =>
-      handleSend(action.prompt, [], { clearDraft: false }),
+      handleSend(action.prompt, [], { clearDraft: false, quotedMessage: null }),
     [handleSend],
+  );
+
+  const handleQuoteMessage = useCallback(
+    (message: ChatMessage) => {
+      setQuotedMessage(draftKey, toQuotedMessage(message));
+      setComposerExpandTrigger(`quote:${message.id}:${Date.now()}`);
+    },
+    [draftKey, setQuotedMessage],
+  );
+
+  const handleClearQuotedMessage = useCallback(() => {
+    clearQuotedMessage(draftKey);
+  }, [draftKey, clearQuotedMessage]);
+
+  const handleJumpToQuotedMessage = useCallback(
+    async (messageId: string) => {
+      const attempt = ++quoteJumpAttemptRef.current;
+      setJumpingToQuote(true);
+      try {
+        const found = await loadOlderUntilMessageFound({
+          messageId,
+          getMessages: () =>
+            qc.getQueryData<ChatMessage[]>(chatKeys.messages(sessionId)) ?? [],
+          hasMore: () =>
+            (
+              qc.getQueryData<typeof EMPTY_CHAT_MESSAGES_PAGE_STATE>(
+                chatKeys.messagesPage(sessionId),
+              ) ?? EMPTY_CHAT_MESSAGES_PAGE_STATE
+            ).hasMore,
+          loadOlder: () => loadOlderChatMessages(qc, sessionId),
+          isAborted: () => quoteJumpAttemptRef.current !== attempt,
+        });
+        if (quoteJumpAttemptRef.current !== attempt) return;
+        if (!found) {
+          Alert.alert(t("chat.quote.unavailable"));
+          return;
+        }
+        setJumpMessageId(messageId);
+        setJumpNonce((n) => n + 1);
+        setQuoteHighlightedId(messageId);
+        if (quoteHighlightTimerRef.current) {
+          clearTimeout(quoteHighlightTimerRef.current);
+        }
+        quoteHighlightTimerRef.current = setTimeout(() => {
+          setQuoteHighlightedId((curr) => (curr === messageId ? null : curr));
+        }, 2_400);
+      } finally {
+        if (quoteJumpAttemptRef.current === attempt) {
+          setJumpingToQuote(false);
+        }
+      }
+    },
+    [qc, sessionId, t],
+  );
+
+  const handleRetryFailedMessage = useCallback(
+    async (failedMessage: ChatMessage) => {
+      const target = findRetryTargetForFailure(messages, failedMessage);
+      if (!target) return;
+      if (target.kind === "wakeup") {
+        await retryWakeup.mutateAsync({
+          sessionId,
+          wakeupId: target.wakeupId,
+        });
+        return;
+      }
+      await handleSend(target.content, target.attachmentIds, {
+        clearDraft: false,
+        quotedMessage: target.quotedMessageId
+          ? { id: target.quotedMessageId }
+          : null,
+      });
+    },
+    [messages, retryWakeup, sessionId, handleSend],
+  );
+
+  const handleOpenAgentSettings = useCallback(
+    (agentId: string) => {
+      if (!wsSlug) return;
+      router.push({
+        pathname: "/[workspace]/more/agents/[id]",
+        params: { workspace: wsSlug, id: agentId },
+      });
+    },
+    [wsSlug],
   );
 
   const handlePickPrompt = useCallback(
@@ -546,6 +720,45 @@ export function ProjectChatView({
       );
     },
     [sessionId, patchPending, qc],
+  );
+
+  const handleQueueUpdate = useCallback(
+    async (task: ChatQueuedTask, content: string): Promise<boolean> => {
+      try {
+        const updated = await api.updateQueuedChatTask(
+          sessionId,
+          task.task_id,
+          content,
+        );
+        if (!updated.task_id) {
+          throw new Error("invalid update queued task response");
+        }
+        patchPending((old) => applyQueuedTaskUpdate(old, updated));
+        return true;
+      } finally {
+        invalidatePendingTask(qc, sessionId);
+      }
+    },
+    [sessionId, patchPending, qc],
+  );
+
+  const handleQueueMove = useCallback(
+    async (task: ChatQueuedTask, direction: "up" | "down"): Promise<void> => {
+      const currentTasks = filteredPendingTask?.queued_tasks ?? [];
+      const nextIds = reorderQueuedTaskIds(
+        currentTasks,
+        task.task_id,
+        direction,
+      );
+      if (!nextIds) return;
+      try {
+        const res = await api.reorderQueuedChatTasks(sessionId, nextIds);
+        patchPending((old) => applyQueuedTasksReorder(old, res.queued_tasks));
+      } finally {
+        invalidatePendingTask(qc, sessionId);
+      }
+    },
+    [filteredPendingTask?.queued_tasks, sessionId, patchPending, qc],
   );
 
   const handleQueueClear = useCallback(async () => {
@@ -836,18 +1049,42 @@ export function ProjectChatView({
           emptyState={emptyState}
           scrollToMessageId={jumpMessageId}
           scrollToNonce={jumpNonce}
-          highlightedMessageId={activeFindMatch?.messageId ?? null}
+          highlightedMessageId={
+            activeFindMatch?.messageId ?? quoteHighlightedId
+          }
           onScrolledToMessage={() => setJumpMessageId(null)}
+          wakeups={wakeups}
+          onQuoteMessage={
+            !disabled && memberRole !== "guest" ? handleQuoteMessage : undefined
+          }
+          onJumpToMessage={(id) => void handleJumpToQuotedMessage(id)}
+          pauseAutoscrollToBottom={jumpingToQuote}
+          onRetryFailedMessage={
+            !disabled ? handleRetryFailedMessage : undefined
+          }
+          onOpenAgentSettings={handleOpenAgentSettings}
+          freshContextMode="project"
         />
 
         <ProjectRunningAgentsPill projectId={project.id} visible={isFocused} />
 
+        <ChatWakeupsStrip
+          sessionId={sessionId}
+          wakeups={wakeups}
+          onOpenSheet={() => setWakeupsSheetOpen(true)}
+        />
+
         <ChatQueue
           pendingTask={filteredPendingTask}
+          wakeups={wakeups}
+          agentName={leadAgent?.name}
           onSendNow={handleQueueSendNow}
           onEdit={handleQueueEdit}
+          onUpdate={handleQueueUpdate}
+          onMove={handleQueueMove}
           onRemove={handleQueueRemove}
           onClear={handleQueueClear}
+          onJumpToQuotedMessage={(id) => void handleJumpToQuotedMessage(id)}
         />
 
         {!isArchived && runtimeBound ? (
@@ -872,8 +1109,20 @@ export function ProjectChatView({
           activeAgentSkills={leadAgent?.skills}
           disabled={disabled}
           disabledReason={disabledReason}
+          quotedMessage={quotedMessage}
+          agentName={leadAgent?.name}
+          onClearQuotedMessage={handleClearQuotedMessage}
+          onPressQuotedPreview={(id) => void handleJumpToQuotedMessage(id)}
+          expandTrigger={composerExpandTrigger}
         />
       </KeyboardStickyView>
+
+      <ChatWakeupsSheet
+        visible={wakeupsSheetOpen}
+        sessionId={sessionId}
+        wakeups={wakeups}
+        onClose={() => setWakeupsSheetOpen(false)}
+      />
 
       <ProjectCheckinSheet
         visible={checkinSheetOpen}
