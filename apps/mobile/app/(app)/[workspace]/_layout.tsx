@@ -817,6 +817,20 @@ export default function WorkspaceLayout() {
           name="more/settings/tokens"
           options={{ title: t("screen.tokens"), headerBackTitle: t("screen.settings") }}
         />
+        <Stack.Screen
+          name="more/settings/security"
+          options={{
+            title: t("screen.security"),
+            headerBackTitle: t("screen.settings"),
+          }}
+        />
+        <Stack.Screen
+          name="more/settings/delete-account"
+          options={{
+            title: t("screen.deleteAccount"),
+            headerBackTitle: t("screen.settings"),
+          }}
+        />
         {/* Appearance → text size and line spacing (iteration 296). Its own
             push screen because a phone cannot show a segmented size control,
             a leading control and a live sample at once. */}

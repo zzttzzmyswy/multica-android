@@ -263,6 +263,12 @@ import type {
   CreateDocFolderRequest,
   CreateDocCommentRequest,
   SearchDocsResponse,
+  AccountDeletionPreflight,
+  TwoFactorPasskey,
+  TwoFactorSetupAuthorization,
+  TwoFactorStatus,
+  TwoFactorTotpSetup,
+  TwoFactorVerification,
 } from "@multica/core/types";
 import type {
   CloudRuntimeNode,
@@ -633,7 +639,18 @@ import {
   EMPTY_MIKA_BOOTSTRAP,
   RefreshSessionResponseSchema,
   EMPTY_REFRESH_SESSION_RESPONSE,
+  AccountDeletionPreflightSchema,
+  EMPTY_ACCOUNT_DELETION_PREFLIGHT,
+  TwoFactorPasskeySchema,
+  TwoFactorStatusSchema,
+  TWO_FACTOR_UNAVAILABLE,
+  TWO_FACTOR_TURNED_OFF,
+  TwoFactorTotpSetupSchema,
+  TwoFactorRecoveryCodesSchema,
+  TwoFactorNewRecoveryCodesSchema,
+  TwoFactorLoginResponseSchema,
 } from "./schemas";
+import { ApiError, apiErrorCode, parseRetryAfterMs } from "./api-error";
 import {
   DocCommentListSchema,
   DocCommentSchema,
@@ -803,24 +820,12 @@ function dingTalkGroupSearch(params: ListDingTalkGroupsParams): string {
   return encoded ? `?${encoded}` : "";
 }
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly body?: unknown;
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
+export { ApiError, apiErrorCode, parseRetryAfterMs };
 
-/** Extract the server's structured `code` field from an `ApiError`, if present. */
-export function apiErrorCode(error: unknown): string | undefined {
-  if (!(error instanceof ApiError)) return undefined;
-  const body = error.body;
-  if (!body || typeof body !== "object") return undefined;
-  const code = (body as { code?: unknown }).code;
-  return typeof code === "string" ? code : undefined;
+function twoFactorSetupBody(authorization: TwoFactorSetupAuthorization) {
+  return "emailCode" in authorization
+    ? { email_code: authorization.emailCode }
+    : authorization;
 }
 
 /** Thrown by getAttachmentTextContent when the server refuses to inline a
@@ -1113,6 +1118,10 @@ class ApiClient {
           (bodyRecord && typeof bodyRecord.error === "string" ? bodyRecord.error : null) ??
           (res.statusText ? `${res.status} ${res.statusText}` : `HTTP ${res.status}`);
 
+        const retryAfterMs = parseRetryAfterMs(
+          res.headers?.get?.("Retry-After") ?? null,
+        );
+
         const level = res.status === 404 ? "warn" : "error";
         console[level](`[api] ← ${res.status} ${path}`, {
           rid,
@@ -1120,7 +1129,7 @@ class ApiClient {
           error: message,
         });
 
-        throw new ApiError(message, res.status, body);
+        throw new ApiError(message, res.status, body, retryAfterMs);
       }
 
       console.log(`[api] ← ${res.status} ${path}`, {
@@ -1233,6 +1242,179 @@ class ApiClient {
     return this.fetch<LoginResponse>("/auth/verify-code", {
       method: "POST",
       body: JSON.stringify({ email, code }),
+    });
+  }
+
+  /**
+   * Second step of sign-in when `verifyCode` rejected with 403
+   * `two_factor_required`. Rejects malformed answers instead of signing in as
+   * an empty user.
+   */
+  async verifyTwoFactorLogin(
+    data: { challenge: string } & TwoFactorVerification,
+  ): Promise<LoginResponse> {
+    const raw = await this.fetch<unknown>("/auth/two-factor", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    const parsed = TwoFactorLoginResponseSchema.safeParse(raw);
+    if (!parsed.success || !parsed.data.user.id) {
+      throw new Error("Invalid sign-in response");
+    }
+    return parsed.data as LoginResponse;
+  }
+
+  // --- Two-step verification settings (`/api/me/two-factor/*`, MUL-11964) ---
+
+  async getTwoFactorStatus(opts?: {
+    signal?: AbortSignal;
+  }): Promise<TwoFactorStatus> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>("/api/me/two-factor", {
+        signal: opts?.signal,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return TWO_FACTOR_UNAVAILABLE;
+      }
+      throw err;
+    }
+    return parseWithFallback(raw, TwoFactorStatusSchema, TWO_FACTOR_UNAVAILABLE, {
+      endpoint: "GET /api/me/two-factor",
+    });
+  }
+
+  async sendTwoFactorEmailCode(): Promise<void> {
+    await this.fetch<unknown>("/api/me/two-factor/email-code", {
+      method: "POST",
+    });
+  }
+
+  async setupTwoFactorTotp(
+    authorization: TwoFactorSetupAuthorization,
+  ): Promise<TwoFactorTotpSetup> {
+    const raw = await this.fetch<unknown>("/api/me/two-factor/totp/setup", {
+      method: "POST",
+      body: JSON.stringify(twoFactorSetupBody(authorization)),
+    });
+    const parsed = TwoFactorTotpSetupSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Invalid two-step verification setup response");
+    }
+    return parsed.data;
+  }
+
+  async confirmTwoFactorTotp(code: string): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/me/two-factor/totp/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    const parsed = TwoFactorNewRecoveryCodesSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Invalid recovery codes response");
+    }
+    return parsed.data.recovery_codes;
+  }
+
+  async removeTwoFactorTotp(
+    proof: TwoFactorVerification,
+  ): Promise<TwoFactorStatus | null> {
+    const raw = await this.fetch<unknown>("/api/me/two-factor/totp/remove", {
+      method: "POST",
+      body: JSON.stringify(proof),
+    });
+    const parsed = TwoFactorStatusSchema.safeParse(raw);
+    return parsed.success ? parsed.data : null;
+  }
+
+  async renameTwoFactorPasskey(
+    id: string,
+    name: string,
+  ): Promise<TwoFactorPasskey> {
+    const raw = await this.fetch<unknown>(
+      `/api/me/two-factor/passkeys/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      },
+    );
+    const parsed = TwoFactorPasskeySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Invalid passkey response");
+    }
+    return parsed.data;
+  }
+
+  async removeTwoFactorPasskey(
+    id: string,
+    proof: TwoFactorVerification,
+  ): Promise<TwoFactorStatus | null> {
+    const raw = await this.fetch<unknown>(
+      `/api/me/two-factor/passkeys/${encodeURIComponent(id)}/remove`,
+      {
+        method: "POST",
+        body: JSON.stringify(proof),
+      },
+    );
+    const parsed = TwoFactorStatusSchema.safeParse(raw);
+    return parsed.success ? parsed.data : null;
+  }
+
+  async regenerateTwoFactorRecoveryCodes(
+    data: TwoFactorVerification,
+  ): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/me/two-factor/recovery-codes", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    const parsed = TwoFactorRecoveryCodesSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Invalid recovery codes response");
+    }
+    return parsed.data.recovery_codes;
+  }
+
+  async disableTwoFactor(
+    data: TwoFactorVerification,
+  ): Promise<TwoFactorStatus> {
+    const raw = await this.fetch<unknown>("/api/me/two-factor/disable", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, TwoFactorStatusSchema, TWO_FACTOR_TURNED_OFF, {
+      endpoint: "POST /api/me/two-factor/disable",
+    });
+  }
+
+  // --- Self-service account deletion (`/api/me/deletion/*`, MUL-10578) ---
+
+  async getAccountDeletionPreflight(opts?: {
+    signal?: AbortSignal;
+  }): Promise<AccountDeletionPreflight> {
+    return this.fetchValidated(
+      "/api/me/deletion/preflight",
+      AccountDeletionPreflightSchema,
+      EMPTY_ACCOUNT_DELETION_PREFLIGHT,
+      { signal: opts?.signal, endpoint: "GET /api/me/deletion/preflight" },
+    );
+  }
+
+  async sendAccountDeletionCode(email: string): Promise<void> {
+    await this.fetch<unknown>("/api/me/deletion/code", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async deleteAccount(data: {
+    email: string;
+    code: string;
+    workspace_ids_to_delete: string[];
+  }): Promise<void> {
+    await this.fetch<unknown>("/api/me/deletion", {
+      method: "POST",
+      body: JSON.stringify(data),
     });
   }
 

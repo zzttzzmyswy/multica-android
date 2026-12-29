@@ -150,6 +150,13 @@ import type {
   WorkspaceWakeupPage,
   WorkspaceSystemWakeup,
   WorkspaceWorkingAgent,
+  AccountDeletionBlocker,
+  AccountDeletionPreflight,
+  AccountDeletionWorkspace,
+  TwoFactorChallenge,
+  TwoFactorPasskey,
+  TwoFactorStatus,
+  TwoFactorTotpSetup,
 } from "@multica/core/types";
 import type { CloudRuntimeNode } from "@multica/core/runtimes";
 import type { RenewalResponse as RefreshSessionResponse } from "@/lib/session-renewal-policy";
@@ -4799,3 +4806,206 @@ export const EMPTY_REFRESH_SESSION_RESPONSE: RefreshSessionResponse = {
   renewed: false,
   check_again_in_seconds: 0,
 };
+
+// ---------------------------------------------------------------------------
+// Account deletion (`/api/me/deletion/*`, MUL-10578).
+// Mirrors packages/core/api/schemas.ts:3853-3920.
+// Unknown blocker kinds pass through as strings and still block. A preflight
+// that fails to parse falls back to "cannot delete" so an irreversible action
+// degrades safely.
+// ---------------------------------------------------------------------------
+
+export const AccountDeletionWorkspaceSchema: z.ZodType<AccountDeletionWorkspace> =
+  z
+    .object({
+      id: z.string(),
+      name: z.string().default(""),
+      slug: z.string().default(""),
+      role: z.string().default(""),
+      member_count: z.number().default(0),
+    })
+    .loose();
+
+export const AccountDeletionBlockerSchema: z.ZodType<AccountDeletionBlocker> = z
+  .object({
+    kind: z.string(),
+    workspace: AccountDeletionWorkspaceSchema.nullable().default(null),
+  })
+  .loose();
+
+export const AccountDeletionPreflightSchema: z.ZodType<AccountDeletionPreflight> =
+  z
+    .object({
+      email: z.string().default(""),
+      can_delete: z.boolean(),
+      blockers: z.array(AccountDeletionBlockerSchema).default([]),
+      workspaces_to_delete: z.array(AccountDeletionWorkspaceSchema).default([]),
+      workspaces_to_leave: z.array(AccountDeletionWorkspaceSchema).default([]),
+    })
+    .loose()
+    // A server that reports a blocker never allows deletion, whatever can_delete says.
+    .transform((p) => ({
+      ...p,
+      can_delete: p.can_delete && p.blockers.length === 0,
+    }));
+
+export const EMPTY_ACCOUNT_DELETION_PREFLIGHT: AccountDeletionPreflight = {
+  email: "",
+  can_delete: false,
+  blockers: [],
+  workspaces_to_delete: [],
+  workspaces_to_leave: [],
+};
+
+const AccountDeletionBlockedBodySchema = z
+  .object({
+    code: z.literal("account_deletion_blocked"),
+    blockers: z.array(AccountDeletionBlockerSchema).default([]),
+  })
+  .loose();
+
+const AccountDeletionChangedBodySchema = z
+  .object({
+    code: z.literal("account_deletion_changed"),
+    preflight: AccountDeletionPreflightSchema,
+  })
+  .loose();
+
+/**
+ * Current preflight carried by a 409 `account_deletion_changed` from
+ * `POST /api/me/deletion`. Null for any other error body.
+ */
+export function parseAccountDeletionChanged(
+  body: unknown,
+): AccountDeletionPreflight | null {
+  const result = AccountDeletionChangedBodySchema.safeParse(body);
+  return result.success ? result.data.preflight : null;
+}
+
+/**
+ * Blockers carried by a 409 `account_deletion_blocked` from
+ * `POST /api/me/deletion/code` or `POST /api/me/deletion`, or null otherwise.
+ */
+export function parseAccountDeletionBlockers(
+  body: unknown,
+): AccountDeletionBlocker[] | null {
+  const result = AccountDeletionBlockedBodySchema.safeParse(body);
+  return result.success ? result.data.blockers : null;
+}
+
+// ---------------------------------------------------------------------------
+// Two-step verification (`/auth/two-factor`, `/api/me/two-factor/*`, MUL-11964).
+// Mirrors packages/core/api/schemas.ts:3922-4066.
+// ---------------------------------------------------------------------------
+
+export const TwoFactorPasskeySchema: z.ZodType<TwoFactorPasskey> = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().catch(""),
+    created_at: z.string().catch(""),
+    last_used_at: z.string().nullable().catch(null),
+  })
+  .loose();
+
+// Older servers without passkey fields omit totp_available/totp_enabled/
+// totp_enabled_at/passkeys_available/passkeys; derive TOTP fields from
+// available/enabled/enabled_at just like web.
+export const TwoFactorStatusSchema: z.ZodType<TwoFactorStatus> = z
+  .object({
+    available: z.boolean(),
+    enabled: z.boolean().default(false),
+    enabled_at: z.string().nullable().default(null),
+    recovery_codes_remaining: z.number().int().nonnegative().catch(0),
+    totp_available: z.boolean().optional(),
+    totp_enabled: z.boolean().optional(),
+    totp_enabled_at: z.string().nullable().optional(),
+    passkeys_available: z.boolean().catch(false).default(false),
+    passkeys: z.array(TwoFactorPasskeySchema).catch([]).default([]),
+  })
+  .loose()
+  .transform((status) => ({
+    ...status,
+    totp_available: status.totp_available ?? status.available,
+    totp_enabled: status.totp_enabled ?? status.enabled,
+    totp_enabled_at:
+      status.totp_enabled_at === undefined
+        ? status.enabled_at
+        : status.totp_enabled_at,
+  }));
+
+/** Feature off, or a server without 2FA endpoints: hide settings entry. */
+export const TWO_FACTOR_UNAVAILABLE: TwoFactorStatus = {
+  available: false,
+  enabled: false,
+  enabled_at: null,
+  recovery_codes_remaining: 0,
+  totp_available: false,
+  totp_enabled: false,
+  totp_enabled_at: null,
+  passkeys_available: false,
+  passkeys: [],
+};
+
+/** Fallback after a 2xx disable whose body could not be parsed. */
+export const TWO_FACTOR_TURNED_OFF: TwoFactorStatus = {
+  available: true,
+  enabled: false,
+  enabled_at: null,
+  recovery_codes_remaining: 0,
+  totp_available: true,
+  totp_enabled: false,
+  totp_enabled_at: null,
+  passkeys_available: false,
+  passkeys: [],
+};
+
+export const TwoFactorTotpSetupSchema: z.ZodType<TwoFactorTotpSetup> = z
+  .object({
+    secret: z.string().min(1),
+    otpauth_url: z.string().min(1),
+    expires_in: z.number().positive().catch(900),
+  })
+  .loose();
+
+export const TwoFactorRecoveryCodesSchema = z
+  .object({
+    recovery_codes: z.array(z.string().min(1)).min(1),
+  })
+  .loose();
+
+export const TwoFactorNewRecoveryCodesSchema = z
+  .object({
+    recovery_codes: z.array(z.string().min(1)).default([]),
+  })
+  .loose();
+
+export const TwoFactorLoginResponseSchema = z
+  .object({
+    token: z.string().min(1),
+    user: UserSchema,
+  })
+  .loose();
+
+const TWO_FACTOR_DEFAULT_METHODS = ["totp", "recovery_code"];
+
+const TwoFactorRequiredBodySchema = z
+  .object({
+    code: z.literal("two_factor_required"),
+    challenge: z.string().min(1),
+    methods: z.array(z.string()).catch(TWO_FACTOR_DEFAULT_METHODS),
+    expires_in: z.number().positive().nullable().catch(null),
+  })
+  .loose();
+
+/**
+ * Challenge carried by a 403 `two_factor_required` from `POST /auth/verify-code`
+ * or `POST /auth/google`. Null for any other error body.
+ */
+export function parseTwoFactorRequired(
+  body: unknown,
+): TwoFactorChallenge | null {
+  const result = TwoFactorRequiredBodySchema.safeParse(body);
+  if (!result.success) return null;
+  const { challenge, methods, expires_in } = result.data;
+  return { challenge, methods, expiresIn: expires_in };
+}

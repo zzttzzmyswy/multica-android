@@ -11,10 +11,15 @@
  */
 import { create } from "zustand";
 import { resetAllRegisteredDrafts } from "@multica/core/drafts";
-import type { User, Workspace } from "@multica/core/types";
+import type {
+  TwoFactorVerification,
+  User,
+  Workspace,
+} from "@multica/core/types";
 import { api, ApiError } from "./api";
 import { clearToken, getToken, setToken } from "./secure-storage";
 import { useWorkspaceStore } from "./workspace-store";
+import { useTwoFactorChallengeStore } from "./stores/two-factor-challenge-store";
 import { getDisplayBaseUrl } from "./server-config";
 import {
   clearDiskCache,
@@ -35,6 +40,9 @@ interface AuthState {
   initialize: (opts?: AuthInitializeOptions) => Promise<void>;
   sendCode: (email: string) => Promise<void>;
   verifyCode: (email: string, code: string) => Promise<User>;
+  verifyTwoFactorLogin: (
+    data: { challenge: string } & TwoFactorVerification,
+  ) => Promise<User>;
   logout: () => Promise<void>;
   /** Overwrite the in-memory user — call after PATCH /api/me so name/avatar
    *  edits land without a refetch. Server response is the source of truth. */
@@ -127,12 +135,25 @@ export const useAuthStore = create<AuthState>((set) => ({
     await setToken(token);
     api.setToken(token);
     set({ user });
+    useTwoFactorChallengeStore.getState().clear();
+    const baseUrl = getDisplayBaseUrl();
+    if (baseUrl) writeSessionSnapshot(baseUrl, { user });
+    return user;
+  },
+
+  verifyTwoFactorLogin: async (data) => {
+    const { token, user } = await api.verifyTwoFactorLogin(data);
+    await setToken(token);
+    api.setToken(token);
+    set({ user });
+    useTwoFactorChallengeStore.getState().clear();
     const baseUrl = getDisplayBaseUrl();
     if (baseUrl) writeSessionSnapshot(baseUrl, { user });
     return user;
   },
 
   logout: async () => {
+    useTwoFactorChallengeStore.getState().clear();
     await clearToken();
     void clearNativeNotificationSession();
     clearDiskCache();
