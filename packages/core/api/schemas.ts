@@ -1962,6 +1962,15 @@ export const AgentTaskListSchema = z.array(AgentTaskSchema);
 // Task cancellation (`POST /api/tasks/:id/cancel`) is consumed directly by
 // chat recovery. Its optional message payload must be well-formed before the
 // UI deletes a message from cache or restores text into the input.
+// A malformed quote only drops the quote line, never the message carrying it.
+const CoreChatQuotedMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(["user", "assistant"]).optional().catch(undefined),
+  content: z.string().optional().catch(undefined),
+  attachment_name: z.string().optional().catch(undefined),
+  unavailable: z.boolean().optional().catch(undefined),
+}).loose().optional().catch(undefined);
+
 const CancelledChatMessageSchema = z.object({
   chat_session_id: z.string(),
   message_id: z.string(),
@@ -1970,6 +1979,7 @@ const CancelledChatMessageSchema = z.object({
   // Attachments detached from the deleted message so a restored draft can
   // re-bind them on re-send. Absent on servers that predate the field.
   attachments: z.array(AttachmentSchema).optional(),
+  quoted_message: CoreChatQuotedMessageSchema,
 }).loose();
 
 export const CancelTaskResponseSchema = AgentTaskSchema.extend({
@@ -1989,6 +1999,7 @@ const ChatDraftRestoreSchema = z.object({
   task_id: z.string().optional(),
   content: z.string().default(""),
   attachments: z.array(AttachmentSchema).optional(),
+  quoted_message: CoreChatQuotedMessageSchema,
   created_at: z.string().optional(),
 }).loose();
 

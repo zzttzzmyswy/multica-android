@@ -53,6 +53,7 @@ import type {
   ChatPendingTask,
   ChatQueuedTask,
   ChatQuickAction,
+  ChatQuotedMessage,
 } from "@multica/core/types";
 import {
   enqueuePendingChatTask,
@@ -69,7 +70,9 @@ import { runtimeListOptions } from "@/data/queries/runtimes";
 import {
   chatKeys,
   chatMessagesOptions,
+  chatPinnedAgentsOptions,
   chatSessionsOptions,
+  chatWakeupsOptions,
   loadOlderChatMessages,
   pendingChatTaskOptions,
   sortChatSessions,
@@ -85,6 +88,11 @@ import {
   useMarkChatSessionRead,
   useRegenerateChatQuickActions,
 } from "@/data/mutations/chat";
+import { useRetryChatWakeup } from "@/data/mutations/chat-wakeups";
+import {
+  usePinChatAgent,
+  useUnpinChatAgent,
+} from "@/data/mutations/chat-pinned-agents";
 import { EMPTY_CHAT_MESSAGES_PAGE_STATE } from "@/lib/chat-message-page";
 import type { ChatQuickActionsPendingState } from "@/lib/chat-quick-actions";
 import { useQuickActionsPendingTimeout } from "@/lib/use-quick-actions-pending-timeout";
@@ -110,8 +118,25 @@ import { canAssignAgent } from "@/lib/can-assign-agent";
 import { useWorkspaceAgentAvailability } from "@/lib/workspace-agent-availability";
 import { didPendingTaskFinish, isPendingTaskActive } from "@/lib/chat-task-polling";
 import { useAgentPresence } from "@/lib/use-agent-presence";
-import { queueEditDraftText, reconcileQueueCancellation } from "@/lib/chat-queue";
+import {
+  applyQueuedTasksReorder,
+  applyQueuedTaskUpdate,
+  queueEditDraftText,
+  reconcileQueueCancellation,
+  reorderQueuedTaskIds,
+} from "@/lib/chat-queue";
 import { clearChatQueue } from "@/lib/chat-queue-clear";
+import { findRetryTargetForFailure } from "@/lib/chat-failure";
+import {
+  isQuotedMessageUnavailableError,
+  loadOlderUntilMessageFound,
+  toQuotedMessage,
+} from "@/lib/chat-quote";
+import {
+  canManagePinnedAgents,
+  findLatestSessionForAgent,
+  partitionPinnedAgents,
+} from "@/lib/chat-pinned-agents";
 import { planCancelRestore } from "@/lib/chat-draft-restore";
 import { useChatDraftRestore } from "@/lib/use-chat-draft-restore";
 import { Header } from "@/components/ui/header";
@@ -122,6 +147,9 @@ import { useChatSessionActions } from "@/components/chat/session-actions";
 import { ChatMessageList } from "@/components/chat/chat-message-list";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatQueue } from "@/components/chat/chat-queue";
+import { ChatWakeupsStrip } from "@/components/chat/chat-wakeups-strip";
+import { ChatWakeupsSheet } from "@/components/chat/chat-wakeups-sheet";
+import { PinnedAgentsBar } from "@/components/chat/pinned-agents-bar";
 import { AgentPickerSheet } from "@/components/chat/agent-picker-sheet";
 import { NoAgentBanner } from "@/components/chat/no-agent-banner";
 import { AgentsUnavailableBanner } from "@/components/chat/agents-unavailable-banner";
@@ -161,11 +189,17 @@ export default function ChatTab() {
     session?: string;
   }>();
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [wakeupsSheetOpen, setWakeupsSheetOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [scrollToMessageId, setScrollToMessageId] = useState<string | null>(null);
   const [scrollToNonce, setScrollToNonce] = useState(0);
+  const [quoteHighlightedId, setQuoteHighlightedId] = useState<string | null>(null);
+  const [jumpingToQuote, setJumpingToQuote] = useState(false);
+  const [composerExpandTrigger, setComposerExpandTrigger] = useState<string | null>(null);
+  const quoteJumpAttemptRef = useRef(0);
+  const quoteHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runningAgentReply = useMobileRunningAgentReplyStore(
     (s) => s.runningAgentReply,
   );
@@ -183,6 +217,8 @@ export default function ChatTab() {
   );
   const selectRequest = useChatSessionPickerStore((s) => s.selectRequest);
   const consumeSelect = useChatSessionPickerStore((s) => s.consumeSelect);
+  const agentRequest = useChatSessionPickerStore((s) => s.agentRequest);
+  const consumePickAgent = useChatSessionPickerStore((s) => s.consumePickAgent);
   useEffect(() => {
     setStoreActiveSessionId(activeSessionId);
   }, [activeSessionId, setStoreActiveSessionId]);
@@ -192,6 +228,7 @@ export default function ChatTab() {
   const { data: agents = [] } = useQuery(agentListAllOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: runtimes = [] } = useQuery(runtimeListOptions(wsId));
+  const { data: pinnedAgents = [] } = useQuery(chatPinnedAgentsOptions(wsId));
 
   // ── Auto-hydrate active session on first Chat tab entry ────────────────
   // Mobile-only deviation from web: web's chat-window opens to an empty
@@ -235,6 +272,11 @@ export default function ChatTab() {
   );
   const { data: pendingTask } = useQuery(
     pendingChatTaskOptions(activeSessionId),
+  );
+  const { data: wakeups = [] } = useQuery(chatWakeupsOptions(activeSessionId));
+  const activeWakeupCount = useMemo(
+    () => wakeups.filter((w) => w.status === "active").length,
+    [wakeups],
   );
 
   // ── Windowed history (C1) ──────────────────────────────────────────────
@@ -384,6 +426,26 @@ export default function ChatTab() {
       ),
     [agents, userId, memberRole],
   );
+  const canPinAgents = canManagePinnedAgents(memberRole);
+  const { pinned: pinnedAvailableAgents } = useMemo(
+    () => partitionPinnedAgents(availableAgents, pinnedAgents),
+    [availableAgents, pinnedAgents],
+  );
+  const pinAgent = usePinChatAgent();
+  const unpinAgent = useUnpinChatAgent();
+  const retryWakeup = useRetryChatWakeup();
+
+  const handleTogglePinAgent = useCallback(
+    (agentId: string, currentlyPinned: boolean) => {
+      if (!canPinAgents) return;
+      if (currentlyPinned) {
+        unpinAgent.mutate(agentId);
+      } else {
+        pinAgent.mutate(agentId);
+      }
+    },
+    [canPinAgents, pinAgent, unpinAgent],
+  );
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -467,8 +529,13 @@ export default function ChatTab() {
   // ── Drafts ─────────────────────────────────────────────────────────────
   const draftKey = activeSessionId ?? DRAFT_NEW_SESSION;
   const draft = useChatDraftsStore((s) => s.drafts[draftKey] ?? "");
+  const quotedMessage = useChatDraftsStore(
+    (s) => s.quotedMessages[draftKey] ?? null,
+  );
   const setDraft = useChatDraftsStore((s) => s.setDraft);
   const clearDraft = useChatDraftsStore((s) => s.clearDraft);
+  const setQuotedMessage = useChatDraftsStore((s) => s.setQuotedMessage);
+  const clearQuotedMessage = useChatDraftsStore((s) => s.clearQuotedMessage);
   const promoteNewDraft = useChatDraftsStore((s) => s.promoteNewDraft);
 
   // ── Cancelled-prompt restoration (#5219) ───────────────────────────────
@@ -504,13 +571,29 @@ export default function ChatTab() {
     useChatSelectStore.getState().clear();
   }, [activeSessionId]);
 
-  // Reset in-session search state when switching sessions.
+  // Reset in-session search, wakeup sheet, and quote jump state on session switch.
   useEffect(() => {
     setFindOpen(false);
     setFindQuery("");
     setFindActiveIndex(0);
     setScrollToMessageId(null);
+    setWakeupsSheetOpen(false);
+    quoteJumpAttemptRef.current += 1;
+    setJumpingToQuote(false);
+    setQuoteHighlightedId(null);
+    if (quoteHighlightTimerRef.current) {
+      clearTimeout(quoteHighlightTimerRef.current);
+      quoteHighlightTimerRef.current = null;
+    }
   }, [activeSessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (quoteHighlightTimerRef.current) {
+        clearTimeout(quoteHighlightTimerRef.current);
+      }
+    };
+  }, []);
 
   // ── Auto markRead while viewing a session with unread state ──────────
   const isFocused = useIsFocused();
@@ -555,7 +638,11 @@ export default function ChatTab() {
     async (
       content: string,
       attachmentIds: string[] = [],
-      options: { clearDraft?: boolean; queue?: boolean } = {},
+      options: {
+        clearDraft?: boolean;
+        queue?: boolean;
+        quotedMessage?: ChatQuotedMessage | null;
+      } = {},
     ) => {
       if (!currentAgent) return;
       if (sessionAgentArchived) return;
@@ -571,6 +658,11 @@ export default function ChatTab() {
       const sessionId = await ensureSession(content);
       if (!sessionId) return;
 
+      const effectiveQuote =
+        options.quotedMessage !== undefined
+          ? options.quotedMessage
+          : quotedMessage;
+
       const sentAt = new Date().toISOString();
       const optimistic: ChatMessage = {
         id: `optimistic-${Date.now()}`,
@@ -579,6 +671,7 @@ export default function ChatTab() {
         content,
         task_id: null,
         created_at: sentAt,
+        ...(effectiveQuote ? { quoted_message: effectiveQuote } : {}),
       };
       const optimisticTaskId = `optimistic-${optimistic.id}`;
       qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
@@ -595,6 +688,7 @@ export default function ChatTab() {
               created_at: sentAt,
               message_id: optimistic.id,
               content,
+              ...(effectiveQuote ? { quoted_message: effectiveQuote } : {}),
             },
             Boolean(old?.task_id),
           ),
@@ -608,16 +702,19 @@ export default function ChatTab() {
         const result = await api.sendChatMessage(sessionId, content, {
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
           queue: options.queue,
+          quotedMessageId: effectiveQuote?.id,
         });
         reconcileAcceptedChatSend(qc, {
           chat_session_id: sessionId,
           optimistic_message_id: optimistic.id,
           optimistic_task_id: optimisticTaskId,
           content,
+          quoted_message: effectiveQuote ?? undefined,
           result,
         });
         if (options.clearDraft !== false) {
           clearDraft(sessionId);
+          clearQuotedMessage(sessionId);
         }
       } catch (err) {
         qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) =>
@@ -627,6 +724,26 @@ export default function ChatTab() {
           chatKeys.pendingTask(sessionId),
           (old) => removePendingChatTask(old, optimisticTaskId),
         );
+        if (isQuotedMessageUnavailableError(err)) {
+          Alert.alert(
+            t("chat.quote.sendFailedTitle"),
+            t("chat.quote.sendFailedToast"),
+            [
+              { text: t("common.cancel"), style: "cancel" },
+              {
+                text: t("chat.quote.clearAndResend"),
+                onPress: () => {
+                  clearQuotedMessage(sessionId);
+                  clearQuotedMessage(draftKey);
+                  void handleSend(content, attachmentIds, {
+                    ...options,
+                    quotedMessage: null,
+                  }).catch(() => {});
+                },
+              },
+            ],
+          );
+        }
         throw err;
       }
     },
@@ -636,9 +753,12 @@ export default function ChatTab() {
       runtimeBound,
       sessionAgentArchived,
       ensureSession,
+      quotedMessage,
       qc,
       promoteNewDraft,
       clearDraft,
+      clearQuotedMessage,
+      draftKey,
       t,
     ],
   );
@@ -646,9 +766,109 @@ export default function ChatTab() {
   // ── Quick-action follow-up (stable ref — feeds FlashList cells) ──────
   const handleQuickAction = useCallback(
     (action: ChatQuickAction) =>
-      handleSend(action.prompt, [], { clearDraft: false }),
+      handleSend(action.prompt, [], { clearDraft: false, quotedMessage: null }),
     [handleSend],
   );
+
+  // ── Quote reply + jump to original ─────────────────────────────────────
+  const handleQuoteMessage = useCallback(
+    (message: ChatMessage) => {
+      setQuotedMessage(draftKey, toQuotedMessage(message));
+      setComposerExpandTrigger(`quote:${message.id}:${Date.now()}`);
+    },
+    [draftKey, setQuotedMessage],
+  );
+
+  const handleClearQuotedMessage = useCallback(() => {
+    clearQuotedMessage(draftKey);
+  }, [draftKey, clearQuotedMessage]);
+
+  const handleJumpToQuotedMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeSessionId) return;
+      const attempt = ++quoteJumpAttemptRef.current;
+      const sessionId = activeSessionId;
+      // Pause autoscroll-to-bottom before loading older pages so the list
+      // does not bounce back to the tail while history prepends.
+      setJumpingToQuote(true);
+      try {
+        const found = await loadOlderUntilMessageFound({
+          messageId,
+          getMessages: () =>
+            qc.getQueryData<ChatMessage[]>(chatKeys.messages(sessionId)) ?? [],
+          hasMore: () =>
+            (
+              qc.getQueryData<typeof EMPTY_CHAT_MESSAGES_PAGE_STATE>(
+                chatKeys.messagesPage(sessionId),
+              ) ?? EMPTY_CHAT_MESSAGES_PAGE_STATE
+            ).hasMore,
+          loadOlder: () => loadOlderChatMessages(qc, sessionId),
+          isAborted: () => quoteJumpAttemptRef.current !== attempt,
+        });
+        if (quoteJumpAttemptRef.current !== attempt) return;
+        if (!found) {
+          Alert.alert(t("chat.quote.unavailable"));
+          return;
+        }
+        setScrollToMessageId(messageId);
+        setScrollToNonce((n) => n + 1);
+        setQuoteHighlightedId(messageId);
+        if (quoteHighlightTimerRef.current) {
+          clearTimeout(quoteHighlightTimerRef.current);
+        }
+        quoteHighlightTimerRef.current = setTimeout(() => {
+          setQuoteHighlightedId((curr) => (curr === messageId ? null : curr));
+        }, 2_400);
+      } finally {
+        if (quoteJumpAttemptRef.current === attempt) {
+          setJumpingToQuote(false);
+        }
+      }
+    },
+    [activeSessionId, qc, t],
+  );
+
+  // ── Three-tier failure recovery callbacks ──────────────────────────────
+  const handleRetryFailedMessage = useCallback(
+    async (failedMessage: ChatMessage) => {
+      if (!activeSessionId) return;
+      const target = findRetryTargetForFailure(messages, failedMessage);
+      if (!target) return;
+      if (target.kind === "wakeup") {
+        await retryWakeup.mutateAsync({
+          sessionId: activeSessionId,
+          wakeupId: target.wakeupId,
+        });
+        return;
+      }
+      const quoted = target.quotedMessageId
+        ? { id: target.quotedMessageId }
+        : null;
+      await handleSend(target.content, target.attachmentIds, {
+        clearDraft: false,
+        quotedMessage: quoted,
+      });
+    },
+    [activeSessionId, messages, retryWakeup, handleSend],
+  );
+
+  const handleOpenAgentSettings = useCallback(
+    (agentId: string) => {
+      if (!wsSlug) return;
+      router.push({
+        pathname: "/[workspace]/more/agents/[id]",
+        params: { workspace: wsSlug, id: agentId },
+      });
+    },
+    [wsSlug],
+  );
+
+  const handleStartNewChatWithCurrentAgent = useCallback(() => {
+    if (currentAgent) {
+      setSelectedAgentId(currentAgent.id);
+    }
+    setActiveSessionId(null);
+  }, [currentAgent]);
 
   // Stable ref — passing an inline arrow would force ChatMessageList to
   // re-render every bubble on every keystroke (draft → ChatTab re-render).
@@ -812,6 +1032,49 @@ export default function ChatTab() {
     [activeSessionId, patchPending, qc],
   );
 
+  const handleQueueUpdate = useCallback(
+    async (task: ChatQueuedTask, content: string): Promise<boolean> => {
+      if (!activeSessionId) return false;
+      const sessionId = activeSessionId;
+      try {
+        const updated = await api.updateQueuedChatTask(
+          sessionId,
+          task.task_id,
+          content,
+        );
+        if (!updated.task_id) {
+          throw new Error("invalid update queued task response");
+        }
+        patchPending((old) => applyQueuedTaskUpdate(old, updated));
+        return true;
+      } finally {
+        invalidatePendingTask(qc, sessionId);
+      }
+    },
+    [activeSessionId, patchPending, qc],
+  );
+
+  const handleQueueMove = useCallback(
+    async (task: ChatQueuedTask, direction: "up" | "down"): Promise<void> => {
+      if (!activeSessionId) return;
+      const sessionId = activeSessionId;
+      const currentTasks = pendingTask?.queued_tasks ?? [];
+      const nextIds = reorderQueuedTaskIds(
+        currentTasks,
+        task.task_id,
+        direction,
+      );
+      if (!nextIds) return;
+      try {
+        const res = await api.reorderQueuedChatTasks(sessionId, nextIds);
+        patchPending((old) => applyQueuedTasksReorder(old, res.queued_tasks));
+      } finally {
+        invalidatePendingTask(qc, sessionId);
+      }
+    },
+    [activeSessionId, pendingTask?.queued_tasks, patchPending, qc],
+  );
+
   const handleQueueClear = useCallback(async () => {
     if (!activeSessionId) return;
     // 清空不只发生在 pendingTask 缓存里：被滤掉的排队气泡本体仍在 messages
@@ -835,6 +1098,22 @@ export default function ChatTab() {
     setSelectedAgentId(agent.id);
     setActiveSessionId(null);
   }, []);
+
+  // Tapping a pinned agent capsule jumps straight to its latest active thread
+  // when one exists, or opens a fresh conversation with that agent.
+  const handleSelectPinnedAgent = useCallback(
+    (agent: Agent) => {
+      const latest = findLatestSessionForAgent(sessions, agent.id);
+      if (latest) {
+        setSelectedAgentId(null);
+        setActiveSessionId(latest.id);
+      } else {
+        setSelectedAgentId(agent.id);
+        setActiveSessionId(null);
+      }
+    },
+    [sessions],
+  );
 
   // Apply an `?session=<id>` deep link (e.g. tapping a chat reply notification)
   // once per distinct id so the notification lands straight on that conversation.
@@ -879,6 +1158,14 @@ export default function ChatTab() {
     setActiveSessionId(selectRequest.id);
     consumeSelect();
   }, [selectRequest, consumeSelect]);
+
+  // Apply a pinned-agent quick-launch pick from the chat-sessions route.
+  useEffect(() => {
+    if (!agentRequest) return;
+    setSelectedAgentId(agentRequest.agentId);
+    setActiveSessionId(null);
+    consumePickAgent();
+  }, [agentRequest, consumePickAgent]);
 
   // ⋯ menu on the active session — rename / pin / archive / delete via the
   // shared session-actions sheet (clears the active session on delete).
@@ -938,6 +1225,9 @@ export default function ChatTab() {
             <ChatSessionActions
               showFind={!!activeSessionId}
               onFindPress={() => setFindOpen((prev) => !prev)}
+              wakeupCount={activeSessionId ? wakeups.length : 0}
+              activeWakeupCount={activeSessionId ? activeWakeupCount : 0}
+              onWakeupsPress={() => setWakeupsSheetOpen(true)}
               showMore={!!activeSession}
               onMorePress={handleSessionMenu}
               onNewPress={handleNewChat}
@@ -991,8 +1281,32 @@ export default function ChatTab() {
           quickActionsPendingMessageId={quickActionsPending?.message_id ?? null}
           scrollToMessageId={scrollToMessageId}
           scrollToNonce={scrollToNonce}
-          highlightedMessageId={activeFindMatch?.messageId ?? null}
+          highlightedMessageId={
+            activeFindMatch?.messageId ?? quoteHighlightedId
+          }
           onScrolledToMessage={() => setScrollToMessageId(null)}
+          wakeups={wakeups}
+          onQuoteMessage={
+            !disabled && activeSessionId && memberRole !== "guest"
+              ? handleQuoteMessage
+              : undefined
+          }
+          onJumpToMessage={(id) => void handleJumpToQuotedMessage(id)}
+          pauseAutoscrollToBottom={jumpingToQuote}
+          onRetryFailedMessage={
+            !disabled ? handleRetryFailedMessage : undefined
+          }
+          onOpenAgentSettings={handleOpenAgentSettings}
+          onStartNewChat={handleStartNewChatWithCurrentAgent}
+          emptyStateHeader={
+            pinnedAvailableAgents.length > 0 ? (
+              <PinnedAgentsBar
+                agents={pinnedAvailableAgents}
+                activeAgentId={currentAgent?.id ?? null}
+                onSelectAgent={handleSelectPinnedAgent}
+              />
+            ) : null
+          }
         />
         {/* Banner slot — web's precedence (`chat-window.tsx`): no-agent >
             archived agent > runtime required > offline. `NoAgentBanner` is
@@ -1011,12 +1325,22 @@ export default function ChatTab() {
           <RuntimeRequiredBanner agentName={currentAgent.name} />
         ) : null}
         <KeyboardStickyView offset={{ closed: 0, opened: 0 }}>
+          <ChatWakeupsStrip
+            sessionId={activeSessionId}
+            wakeups={wakeups}
+            onOpenSheet={() => setWakeupsSheetOpen(true)}
+          />
           <ChatQueue
             pendingTask={pendingTask}
+            wakeups={wakeups}
+            agentName={currentAgent?.name}
             onSendNow={handleQueueSendNow}
             onEdit={handleQueueEdit}
+            onUpdate={handleQueueUpdate}
+            onMove={handleQueueMove}
             onRemove={handleQueueRemove}
             onClear={handleQueueClear}
+            onJumpToQuotedMessage={(id) => void handleJumpToQuotedMessage(id)}
           />
           <ChatComposer
             value={draft}
@@ -1047,14 +1371,29 @@ export default function ChatTab() {
             restoreRequest={restoreDraftRequest}
             restoreReady={restoreApplication === "apply"}
             onRestoreApplied={confirmRestoreApplied}
+            quotedMessage={quotedMessage}
+            agentName={currentAgent?.name}
+            onClearQuotedMessage={handleClearQuotedMessage}
+            onPressQuotedPreview={(id) => void handleJumpToQuotedMessage(id)}
+            expandTrigger={composerExpandTrigger}
           />
         </KeyboardStickyView>
       </View>
+
+      <ChatWakeupsSheet
+        visible={wakeupsSheetOpen}
+        sessionId={activeSessionId}
+        wakeups={wakeups}
+        onClose={() => setWakeupsSheetOpen(false)}
+      />
 
       <AgentPickerSheet
         visible={agentPickerOpen}
         agents={availableAgents}
         currentAgentId={currentAgent?.id ?? null}
+        pinnedAgents={pinnedAgents}
+        canPinAgents={canPinAgents}
+        onTogglePin={handleTogglePinAgent}
         onPick={handlePickAgent}
         onClose={() => setAgentPickerOpen(false)}
       />

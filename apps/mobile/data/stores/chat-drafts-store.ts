@@ -10,20 +10,28 @@
  *   - DRAFT_NEW_SESSION sentinel for the not-yet-created new-chat input
  */
 import { create } from "zustand";
+import type { ChatQuotedMessage } from "@multica/core/types";
 
 export const DRAFT_NEW_SESSION = "__new__";
 
 interface ChatDraftsState {
   drafts: Record<string, string>;
+  quotedMessages: Record<string, ChatQuotedMessage>;
   setDraft: (sessionId: string, text: string) => void;
   clearDraft: (sessionId: string) => void;
-  /** Move the `__new__` draft onto a freshly-created session id without
-   *  the user seeing an empty input on the first frame after send. */
+  setQuotedMessage: (
+    sessionId: string,
+    quoted: ChatQuotedMessage | null,
+  ) => void;
+  clearQuotedMessage: (sessionId: string) => void;
+  /** Move the `__new__` draft (and any quote) onto a freshly-created session
+   *  id without the user seeing an empty input on the first frame after send. */
   promoteNewDraft: (newSessionId: string) => void;
 }
 
 export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
   drafts: {},
+  quotedMessages: {},
   setDraft: (sessionId, text) => {
     const current = get().drafts;
     // Skip the set when the value is identical — Zustand would still emit
@@ -46,12 +54,36 @@ export const useChatDraftsStore = create<ChatDraftsState>((set, get) => ({
     delete next[sessionId];
     set({ drafts: next });
   },
+  setQuotedMessage: (sessionId, quoted) => {
+    const current = get().quotedMessages;
+    if (!quoted) {
+      if (!(sessionId in current)) return;
+      const next = { ...current };
+      delete next[sessionId];
+      set({ quotedMessages: next });
+      return;
+    }
+    if (current[sessionId]?.id === quoted.id) return;
+    set({ quotedMessages: { ...current, [sessionId]: quoted } });
+  },
+  clearQuotedMessage: (sessionId) => {
+    const current = get().quotedMessages;
+    if (!(sessionId in current)) return;
+    const next = { ...current };
+    delete next[sessionId];
+    set({ quotedMessages: next });
+  },
   promoteNewDraft: (newSessionId) => {
-    const current = get().drafts;
-    const pending = current[DRAFT_NEW_SESSION];
-    if (!pending) return;
-    const next = { ...current, [newSessionId]: pending };
-    delete next[DRAFT_NEW_SESSION];
-    set({ drafts: next });
+    const { drafts, quotedMessages } = get();
+    const pendingDraft = drafts[DRAFT_NEW_SESSION];
+    const pendingQuote = quotedMessages[DRAFT_NEW_SESSION];
+    if (!pendingDraft && !pendingQuote) return;
+    const nextDrafts = pendingDraft ? { ...drafts, [newSessionId]: pendingDraft } : drafts;
+    if (pendingDraft) delete nextDrafts[DRAFT_NEW_SESSION];
+    const nextQuotes = pendingQuote
+      ? { ...quotedMessages, [newSessionId]: pendingQuote }
+      : quotedMessages;
+    if (pendingQuote) delete nextQuotes[DRAFT_NEW_SESSION];
+    set({ drafts: nextDrafts, quotedMessages: nextQuotes });
   },
 }));

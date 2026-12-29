@@ -36,6 +36,10 @@ const ISSUE_ENTITY_PATTERN = /\b(sub-?)?issues?\b/i;
  */
 const PROBLEM_SENSE_KEYS = [
   "agents.new.ai.description", // "will ask focused questions"
+  // Chat failure recovery copy ported verbatim from views (`message_list.failure.*`):
+  // "Something went wrong" / "connection problem" — the problem sense, never the issue entity.
+  "chat.failure.body.fallback",
+  "chat.failure.body.skill_bundle_unavailable",
   // Agent Question Cards (MUL-7067, MUL-11760): literal questions asked by an agent, never the issue entity.
   "comment.question.alreadyAnswered",
   "comment.question.alreadyDismissed",

@@ -26,7 +26,11 @@ import type {
   ChatMessage,
   ChatLastMessage,
   ChatPendingTask,
+  ChatPinnedAgent,
+  ChatQueuedTask,
+  ChatQuotedMessage,
   ChatSession,
+  ChatWakeup,
   Comment,
   CommentTriggerOutcome,
   CommentTriggerPreview,
@@ -71,6 +75,7 @@ import type {
   PersonalAccessToken,
   PendingChatTasksResponse,
   PrioritizeQueuedChatTaskResponse,
+  ReorderQueuedChatTasksResponse,
   Project,
   ProjectActivityEntry,
   ProjectActivityPage,
@@ -1259,6 +1264,22 @@ export const ChatSessionListSchema = z.array(ChatSessionSchema).default([]);
 
 export const EMPTY_CHAT_SESSION_LIST: ChatSession[] = [];
 
+/**
+ * Lenient quote preview schema: a malformed quote only drops the quote line,
+ * never the message or queued task carrying it (web schemas.ts:1245-1251).
+ */
+export const ChatQuotedMessageSchema: z.ZodType<ChatQuotedMessage | undefined> = z
+  .object({
+    id: z.string().min(1),
+    role: z.enum(["user", "assistant"]).optional().catch(undefined),
+    content: z.string().optional().catch(undefined),
+    attachment_name: z.string().optional().catch(undefined),
+    unavailable: z.boolean().optional().catch(undefined),
+  })
+  .loose()
+  .optional()
+  .catch(undefined);
+
 // `attachments` carried for parity rendering only — v1 doesn't author them on
 // mobile. AttachmentSchema is reused as-is.
 export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
@@ -1270,12 +1291,14 @@ export const ChatMessageSchema: z.ZodType<ChatMessage> = z.object({
   role: z.enum(["user", "assistant"]).catch("assistant"),
   content: z.string().default(""),
   task_id: z.string().nullable().default(null),
+  input_task_id: z.string().nullish().catch(undefined),
   created_at: z.string().default(""),
   attachments: z.array(AttachmentSchema).optional(),
+  quoted_message: ChatQuotedMessageSchema,
   failure_reason: z.string().nullable().optional(),
   elapsed_ms: z.number().nullable().optional(),
   message_kind: z.enum(CHAT_MESSAGE_KINDS).catch("message").optional(),
-  wakeup_id: z.string().nullable().optional().catch(undefined),
+  wakeup_id: z.string().nullish().catch(undefined),
   // One malformed optional suggestion must not erase an otherwise valid
   // conversation. The server validates these too; this is mixed-version and
   // corrupted-cache defense at the mobile boundary.
@@ -1345,15 +1368,23 @@ export const EMPTY_CHAT_MESSAGES_PAGE: ChatMessagesPage = {
   next_cursor: null,
 };
 
-const ChatQueuedTaskSchema = z.object({
+export const ChatQueuedTaskSchema: z.ZodType<ChatQueuedTask> = z.object({
+  queue_after_task_id: z.string().optional().catch(undefined),
   task_id: z.string(),
   status: z.string().default("queued"),
   created_at: z.string().default(""),
   message_id: z.string().optional(),
   message_kind: z.enum(CHAT_MESSAGE_KINDS).catch("message").optional(),
   content: z.string().optional(),
+  quoted_message: ChatQuotedMessageSchema,
   wakeup_id: z.string().optional().catch(undefined),
 }).loose();
+
+export const EMPTY_CHAT_QUEUED_TASK: ChatQueuedTask = {
+  task_id: "",
+  status: "queued",
+  created_at: "",
+};
 
 const ChatQueuedTasksSchema = z.array(z.unknown()).transform((tasks) =>
   tasks.flatMap((task) => {
@@ -1388,6 +1419,100 @@ export const PrioritizeQueuedChatTaskResponseSchema:
 
 export const EMPTY_PRIORITIZE_QUEUED_CHAT_TASK_RESPONSE:
   PrioritizeQueuedChatTaskResponse = { task_id: "" };
+
+/** Mirrors web's ReorderQueuedChatTasksResponseSchema (packages/core/api/schemas.ts:3290). */
+export const ReorderQueuedChatTasksResponseSchema:
+  z.ZodType<ReorderQueuedChatTasksResponse> = z.object({
+    queued_tasks: ChatQueuedTasksSchema,
+  }).loose();
+
+export const EMPTY_REORDER_QUEUED_CHAT_TASKS_RESPONSE:
+  ReorderQueuedChatTasksResponse = { queued_tasks: [] };
+
+/**
+ * Chat wakeup row schema — single malformed row drops cleanly rather than
+ * failing the conversation's wakeup strip or sheet (web schemas.ts:3203-3256).
+ */
+export const ChatWakeupSchema: z.ZodType<ChatWakeup> = z.object({
+  id: z.string().min(1),
+  chat_session_id: z.string().min(1),
+  chat_session_title: z.string().optional().catch(undefined),
+  project_id: z.string().nullable().optional().catch(undefined),
+  project_title: z.string().optional().catch(undefined),
+  is_project_main: z.boolean().optional().catch(undefined),
+  agent_id: z.string().default(""),
+  title: z.string().default(""),
+  instruction: z.string().default(""),
+  kind: z.enum(["condition", "at", "check"]),
+  condition: z.record(z.string(), z.unknown()).nullish().catch(undefined),
+  progress: z
+    .object({
+      ready: z.number().default(0),
+      total: z.number().default(0),
+      items: z
+        .array(
+          z.object({
+            issue_id: z.string(),
+            identifier: z.string(),
+            title: z.string().default(""),
+            status: z.string().default(""),
+            satisfied: z.boolean().default(false),
+            blocked: z.boolean().optional(),
+          }).loose(),
+        )
+        .default([]),
+    })
+    .loose()
+    .nullish()
+    .catch(undefined),
+  interval_seconds: z.number().nullable().default(null),
+  fire_at: z.string().nullable().default(null),
+  next_eval_at: z.string().default(""),
+  expires_at: z.string().default(""),
+  status: z.enum(["active", "fired", "expired", "cancelled", "failed"]),
+  end_reason: z.string().nullable().default(null),
+  ended_at: z.string().nullable().default(null),
+  check_count: z.number().default(0),
+  last_check_note: z.string().nullable().default(null),
+  last_checked_at: z.string().nullable().default(null),
+  last_task_id: z.string().nullable().default(null),
+  last_task_status: z.string().optional().catch(undefined),
+  last_fired_at: z.string().nullable().default(null),
+  last_error: z.string().nullable().default(null),
+  source_message_id: z.string().nullable().default(null),
+  source_task_id: z.string().nullable().default(null),
+  created_at: z.string().default(""),
+  updated_at: z.string().default(""),
+}).loose();
+
+export const ChatWakeupListSchema = z.array(z.unknown()).transform((rows) =>
+  rows.flatMap((row) => {
+    const parsed = ChatWakeupSchema.safeParse(row);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
+export const EMPTY_CHAT_WAKEUP_LIST: ChatWakeup[] = [];
+
+/** Per-user pinned quick-agent entry (`GET/POST /api/chat/pinned-agents`). */
+export const ChatPinnedAgentSchema: z.ZodType<ChatPinnedAgent> = z.object({
+  agent_id: z.string().min(1),
+  position: z.number().default(0),
+}).loose();
+
+export const EMPTY_CHAT_PINNED_AGENT: ChatPinnedAgent = {
+  agent_id: "",
+  position: 0,
+};
+
+export const ChatPinnedAgentListSchema = z.array(z.unknown()).transform((rows) =>
+  rows.flatMap((row) => {
+    const parsed = ChatPinnedAgentSchema.safeParse(row);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
+export const EMPTY_CHAT_PINNED_AGENT_LIST: ChatPinnedAgent[] = [];
 
 /** Aggregate of in-flight chat tasks for the current user in this workspace
  *  (GET /api/chat/pending-tasks) — the IM list's "typing…" indicator source.

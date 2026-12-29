@@ -52,6 +52,7 @@ import type {
 
 import type { ActorProfileType } from "../../data/stores/actor-profile-store";
 import { CONTENT_LEADINGS } from "../type-appearance";
+import { CHAT_FAILURE_COPY_KEYS } from "../chat-failure";
 import type { ActorIssuesRelation } from "../actor-issues";
 import type { AutopilotTemplateId } from "../autopilot-templates";
 import type { RunNowBlockedKey } from "../autopilot-run-toast";
@@ -505,7 +506,63 @@ export const ENVIRONMENT_STATE_KEYS = [
   "preparing",
 ] as const;
 
+export const CHAT_WAKEUP_KIND_KEYS = ["condition", "at", "check"] as const;
+
+export const CHAT_WAKEUP_STATUS_KEYS = [
+  "active",
+  "fired",
+  "expired",
+  "cancelled",
+  "failed",
+  "silent_dismissed",
+] as const;
+
+export const CHAT_WAKEUP_REPORT_KEYS = ["waiting", "running", "failed"] as const;
+
+export const CHAT_WAKEUP_FAILURE_KEYS = [
+  "permission_revoked",
+  "access_lost",
+  "dispatch_failed",
+] as const;
+
+export const CHAT_WAKEUP_DIVIDER_KEYS = [
+  "manual",
+  "condition",
+  "at",
+  "check",
+  "expired",
+  "generic",
+] as const;
+
 export const DYNAMIC_FAMILIES: Record<string, readonly string[]> = {
+  "chat.failure.title.<key>": prefixed(
+    "chat.failure.title.",
+    CHAT_FAILURE_COPY_KEYS,
+  ),
+  "chat.failure.body.<key>": prefixed(
+    "chat.failure.body.",
+    CHAT_FAILURE_COPY_KEYS,
+  ),
+  "chat.wakeup.kind.<kind>": prefixed(
+    "chat.wakeup.kind.",
+    CHAT_WAKEUP_KIND_KEYS,
+  ),
+  "chat.wakeup.status.<status>": prefixed(
+    "chat.wakeup.status.",
+    CHAT_WAKEUP_STATUS_KEYS,
+  ),
+  "chat.wakeup.report.<state>": prefixed(
+    "chat.wakeup.report.",
+    CHAT_WAKEUP_REPORT_KEYS,
+  ),
+  "chat.wakeup.failure.<reason>": prefixed(
+    "chat.wakeup.failure.",
+    CHAT_WAKEUP_FAILURE_KEYS,
+  ),
+  "chat.wakeup.divider.<reason>": prefixed(
+    "chat.wakeup.divider.",
+    CHAT_WAKEUP_DIVIDER_KEYS,
+  ),
   "settings.appearance.leading.<step>": prefixed(
     "settings.appearance.leading.",
     CONTENT_LEADING_KEYS,

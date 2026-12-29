@@ -28,17 +28,23 @@
  *                                  pendingTask
  */
 import { useQueryClient } from "@tanstack/react-query";
-import type { ChatCancelFinalizedPayload } from "@multica/core/types";
+import type {
+  ChatCancelFinalizedPayload,
+  ChatWakeupChangedPayload,
+} from "@multica/core/types";
 import { chatKeys } from "@/data/queries/chat";
 import { useAuthStore } from "@/data/auth-store";
+import { useWorkspaceStore } from "@/data/workspace-store";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   appendTaskMessage,
   applyChatCancelFinalizedToCache,
   applyChatDoneToCache,
   applyChatQuickActionsToCache,
+  applyChatWakeupChangedToCache,
   invalidatePendingTask,
   promotePendingTaskToRunning,
+  refreshWakeupTurnsIfPresent,
   seedPendingTaskFromQueued,
 } from "./chat-ws-updaters";
 
@@ -48,6 +54,7 @@ export function useChatSessionRealtime(
 ) {
   const qc = useQueryClient();
   const userId = useAuthStore((s) => s.user?.id);
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
 
   useWSSubscriptions(
     (ws) => {
@@ -59,6 +66,7 @@ export function useChatSessionRealtime(
       const invalidateMine = () => {
         qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
         qc.invalidateQueries({ queryKey: chatKeys.pendingTask(sessionId) });
+        qc.invalidateQueries({ queryKey: chatKeys.wakeups(sessionId) });
         // A `chat:cancel_finalized` broadcast missed while disconnected is
         // exactly what the durable draft-restore rows exist for (#5219) —
         // re-pull them so a mounted composer recovers the prompt without a
@@ -98,11 +106,13 @@ export function useChatSessionRealtime(
         ws.on("task:running", (payload) => {
           if (!isMine(payload)) return;
           promotePendingTaskToRunning(qc, payload);
+          refreshWakeupTurnsIfPresent(qc, sessionId);
         }),
         ws.on("task:cancelled", (payload) => {
           if (!isMine(payload)) return;
           invalidatePendingTask(qc, sessionId);
           qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+          refreshWakeupTurnsIfPresent(qc, sessionId);
         }),
         // Deferred cancellation outcome (#5219): the server settles the
         // empty/non-empty judgment only after the daemon acked its transcript
@@ -118,9 +128,18 @@ export function useChatSessionRealtime(
             userId,
           );
         }),
+        ws.on("chat:wakeup_changed", (payload) => {
+          if (!isMine(payload)) return;
+          applyChatWakeupChangedToCache(
+            qc,
+            wsId,
+            payload as ChatWakeupChangedPayload,
+          );
+        }),
         ws.on("task:completed", (payload) => {
           if (!isMine(payload)) return;
           invalidatePendingTask(qc, sessionId);
+          refreshWakeupTurnsIfPresent(qc, sessionId);
         }),
         ws.on("task:failed", (payload) => {
           if (!isMine(payload)) return;
@@ -128,6 +147,7 @@ export function useChatSessionRealtime(
           // and recover any queued successor from the authoritative endpoint.
           invalidatePendingTask(qc, sessionId);
           qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+          refreshWakeupTurnsIfPresent(qc, sessionId);
         }),
         ws.on("chat:session_deleted", (payload) => {
           if (!isMine(payload)) return;
@@ -146,6 +166,6 @@ export function useChatSessionRealtime(
         ws.onReconnect(invalidateMine),
       ];
     },
-    [sessionId, qc, onSessionDeleted, userId],
+    [sessionId, qc, onSessionDeleted, userId, wsId],
   );
 }

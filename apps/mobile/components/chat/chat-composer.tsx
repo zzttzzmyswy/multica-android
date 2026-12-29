@@ -34,6 +34,7 @@ import { useCallback } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
+import type { ChatQuotedMessage } from "@multica/core/types";
 import type { ChatSkillInput } from "@/lib/slash-command";
 import {
   resolveCanSteerDraft,
@@ -42,6 +43,7 @@ import {
 import { MessageComposer } from "@/components/composer/message-composer";
 import type { RestoreRequest } from "@/components/composer/message-composer";
 import { ChatProjectContextRow } from "@/components/chat/chat-project-context-row";
+import { ChatQuoteBar } from "@/components/chat/chat-quote";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTranslation } from "@/lib/i18n/react";
 import { motionDuration, useAppearanceA11y } from "@/lib/appearance-a11y-runtime";
@@ -99,6 +101,16 @@ interface Props {
   restoreReady?: boolean;
   /** Fired after the restored text + chips are actually written. */
   onRestoreApplied?: () => void;
+  /** Earlier message the user is replying to (MUL-12061). */
+  quotedMessage?: ChatQuotedMessage | null;
+  /** Display name of the conversation's agent for the quote bar. */
+  agentName?: string;
+  /** Clears only the quoted target while preserving the draft body. */
+  onClearQuotedMessage?: () => void;
+  /** Optional tap handler on the quote preview bar to scroll to the original. */
+  onPressQuotedPreview?: (messageId: string) => void;
+  /** Auto-expand and focus the composer when a quote reply is picked. */
+  expandTrigger?: string | null;
 }
 
 const IS_IOS = process.env.EXPO_OS === "ios";
@@ -123,6 +135,11 @@ export function ChatComposer({
   restoreRequest,
   restoreReady = false,
   onRestoreApplied,
+  quotedMessage = null,
+  agentName,
+  onClearQuotedMessage,
+  onPressQuotedPreview,
+  expandTrigger = null,
 }: Props) {
   const { t } = useTranslation();
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
@@ -164,10 +181,19 @@ export function ChatComposer({
           disabled={projectContextDisabled}
         />
       ) : null}
+      {quotedMessage && onClearQuotedMessage ? (
+        <ChatQuoteBar
+          quoted={quotedMessage}
+          agentName={agentName}
+          onClear={onClearQuotedMessage}
+          onPressPreview={onPressQuotedPreview}
+        />
+      ) : null}
       <MessageComposer
         value={value}
         onChangeText={onChangeText}
         onSubmit={onSubmit}
+        expandTrigger={expandTrigger}
         mentionPickerPath={{
           pathname: "/[workspace]/mention-picker",
           params: { workspace: wsSlug ?? "", mode: "chat" },

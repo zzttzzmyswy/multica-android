@@ -127,12 +127,33 @@ export interface HasPendingChatTasksResponse {
   has_pending: boolean;
 }
 
+/**
+ * The earlier message of the same chat a user message replies to, as a preview.
+ * The server resolves the full original for the agent from `id` alone.
+ */
+export interface ChatQuotedMessage {
+  id: string;
+  role?: "user" | "assistant";
+  /** Start of the original text; empty for an attachment-only message. */
+  content?: string;
+  /** Name of the original's first attachment. */
+  attachment_name?: string;
+  /** The original no longer exists. */
+  unavailable?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   chat_session_id: string;
   role: "user" | "assistant";
   content: string;
   task_id: string | null;
+  /**
+   * Input-owner task ID when this assistant message came from an auto-retry
+   * attempt whose own `task_id` differs from the original user / wakeup /
+   * check-in input row's `task_id`. Absent when identical or on older servers.
+   */
+  input_task_id?: string | null;
   created_at: string;
   /**
    * Attachments linked to this message via the attachment table's
@@ -142,6 +163,8 @@ export interface ChatMessage {
    * here is stable and the source of truth for click-time download.
    */
   attachments?: import("./attachment").Attachment[];
+  /** Set on a user message that replies to an earlier message. */
+  quoted_message?: ChatQuotedMessage;
   /**
    * When set, this is an assistant message synthesized by the server's
    * FailTask fallback (mirrors the issue path's failure system comment).
@@ -237,6 +260,8 @@ export interface CancelledChatMessage {
    * re-bind them on re-send. Absent on servers that predate the field.
    */
   attachments?: import("./attachment").Attachment[];
+  /** The message the restored draft replies to. */
+  quoted_message?: ChatQuotedMessage;
 }
 
 export interface CancelTaskResponse extends AgentTask {
@@ -262,6 +287,8 @@ export interface ChatDraftRestore {
    * re-bind them on re-send.
    */
   attachments?: import("./attachment").Attachment[];
+  /** The message the restored draft replies to. */
+  quoted_message?: ChatQuotedMessage;
   created_at?: string;
 }
 
@@ -279,12 +306,16 @@ export interface ChatDraftRestoresResponse {
  * so the timer survives refresh / reopen without "resetting to 0s".
  */
 export interface ChatQueuedTask {
+  /** Automatic queue batch, scoped to the turn it must not overtake. */
+  queue_after_task_id?: string;
   task_id: string;
   status: string;
   created_at: string;
   message_id?: string;
   message_kind?: ChatMessageKind;
   content?: string;
+  /** The message this follow-up replies to. */
+  quoted_message?: ChatQuotedMessage;
   /** Set when a chat wakeup started this turn; `content` is then empty. */
   wakeup_id?: string;
 }
@@ -293,6 +324,10 @@ export interface PrioritizeQueuedChatTaskResponse {
   task_id: string;
   /** Server-authoritative task to stop after the selected task is prioritized. */
   active_task_id?: string;
+}
+
+export interface ReorderQueuedChatTasksResponse {
+  queued_tasks: ChatQueuedTask[];
 }
 
 export interface ChatPendingTask {
@@ -310,4 +345,80 @@ export interface ChatPendingTask {
    * database status `queued` before claim, but is never duplicated here.
    */
   queued_tasks?: ChatQueuedTask[];
+}
+
+export type ChatWakeupKind = "condition" | "at" | "check";
+
+/**
+ * A member's change to an active wakeup's timing (PATCH …/wakeups/{id}). A
+ * reminder takes `at`; a check `interval_seconds` and/or `expires_at`; a
+ * condition `expires_at`. What is left out keeps its current value.
+ */
+export interface ChatWakeupTiming {
+  at?: string;
+  interval_seconds?: number;
+  expires_at?: string;
+}
+
+export type ChatWakeupStatus =
+  | "active"
+  | "fired"
+  | "expired"
+  | "cancelled"
+  | "failed";
+
+export interface ChatWakeupIssueProgress {
+  issue_id: string;
+  identifier: string;
+  title: string;
+  status: string;
+  satisfied: boolean;
+  blocked?: boolean;
+}
+
+export interface ChatWakeupProgress {
+  ready: number;
+  total: number;
+  items: ChatWakeupIssueProgress[];
+}
+
+/**
+ * A promise an agent made in a chat to come back and report: when a condition
+ * holds ("condition"), at a time ("at"), or on periodic checks ("check"). Every
+ * wakeup ends; `expires_at` is its deadline, and the agent comes back once more
+ * when the deadline passes first.
+ */
+export interface ChatWakeup {
+  id: string;
+  chat_session_id: string;
+  /** Only on the cross-conversation list. */
+  chat_session_title?: string;
+  project_id?: string | null;
+  project_title?: string;
+  is_project_main?: boolean;
+  agent_id: string;
+  title: string;
+  instruction: string;
+  kind: ChatWakeupKind;
+  condition?: Record<string, unknown> | null;
+  progress?: ChatWakeupProgress | null;
+  interval_seconds: number | null;
+  fire_at: string | null;
+  next_eval_at: string;
+  expires_at: string;
+  status: ChatWakeupStatus;
+  end_reason: string | null;
+  ended_at: string | null;
+  check_count: number;
+  last_check_note: string | null;
+  last_checked_at: string | null;
+  last_task_id: string | null;
+  last_task_status?: string;
+  last_fired_at: string | null;
+  last_error: string | null;
+  source_message_id: string | null;
+  /** The turn that created it; its reply shows the wakeup card. */
+  source_task_id: string | null;
+  created_at: string;
+  updated_at: string;
 }

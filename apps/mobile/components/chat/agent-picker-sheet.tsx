@@ -10,13 +10,15 @@
  *
  * The sheet preserves that order and does not change eligibility.
  */
+import { useMemo } from "react";
 import { Modal, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { Agent } from "@multica/core/types";
+import type { Agent, ChatPinnedAgent } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { cn } from "@/lib/utils";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
+import { partitionPinnedAgents } from "@/lib/chat-pinned-agents";
 import { useTranslation } from "@/lib/i18n/react";
 import { useReducedMotion, useThemePalette } from "@/lib/appearance-a11y-runtime";
 
@@ -30,6 +32,12 @@ interface Props {
   subtitle?: string;
   /** Allow picking an agent without a bound runtime (Project Lead swap guards it separately). */
   allowUnbound?: boolean;
+  /** Per-user pinned quick agents (ordered by position). */
+  pinnedAgents?: readonly ChatPinnedAgent[];
+  /** True when the viewer has write access to pin/unpin (hidden for guests). */
+  canPinAgents?: boolean;
+  /** Toggle pin state for an agent without closing the sheet. */
+  onTogglePin?: (agentId: string, currentlyPinned: boolean) => void;
   onPick: (agent: Agent) => void;
   onClose: () => void;
 }
@@ -41,6 +49,9 @@ export function AgentPickerSheet({
   title,
   subtitle,
   allowUnbound = false,
+  pinnedAgents = [],
+  canPinAgents = false,
+  onTogglePin,
   onPick,
   onClose,
 }: Props) {
@@ -48,6 +59,104 @@ export function AgentPickerSheet({
   const { t } = useTranslation();
   const palette = useThemePalette();
   const needsRuntime = t("picker.needsRuntime");
+  const { pinned, unpinned } = useMemo(
+    () => partitionPinnedAgents(agents, pinnedAgents),
+    [agents, pinnedAgents],
+  );
+  const pinnedIdSet = useMemo(
+    () => new Set(pinned.map((a) => a.id)),
+    [pinned],
+  );
+  const showPinButton = Boolean(canPinAgents && onTogglePin);
+
+  const renderAgentRow = (agent: Agent) => {
+    const selected = agent.id === currentAgentId;
+    const runtimeBound = isAgentRuntimeBound(agent);
+    const rowDisabled = !allowUnbound && !runtimeBound;
+    const isPinned = pinnedIdSet.has(agent.id);
+
+    return (
+      <View
+        key={agent.id}
+        className={cn(
+          "flex-row items-center rounded-xl border border-transparent",
+          selected && "border-primary/30 bg-primary/5",
+        )}
+      >
+        <Pressable
+          accessible
+          accessibilityRole="button"
+          accessibilityState={{ selected, disabled: rowDisabled }}
+          disabled={rowDisabled}
+          onPress={() => {
+            onPick(agent);
+            onClose();
+          }}
+          className={cn(
+            "min-h-12 min-w-0 flex-1 flex-row items-start gap-3 rounded-xl px-3 py-3",
+            !rowDisabled && "active:bg-secondary",
+          )}
+        >
+          <ActorAvatar type="agent" id={agent.id} size={32} showPresence />
+          <View className="min-w-0 flex-1 gap-1">
+            <Text
+              className="text-body font-semibold text-foreground"
+              numberOfLines={2}
+            >
+              {agent.name}
+            </Text>
+            {!runtimeBound ? (
+              <View className="flex-row items-start gap-1.5">
+                <Ionicons
+                  name="server-outline"
+                  size={14}
+                  color={palette.mutedForeground}
+                />
+                <Text className="min-w-0 flex-1 text-caption font-medium text-foreground">
+                  {needsRuntime}
+                </Text>
+              </View>
+            ) : null}
+            {agent.description ? (
+              <Text
+                className="text-caption text-muted-foreground"
+                numberOfLines={2}
+              >
+                {agent.description}
+              </Text>
+            ) : null}
+          </View>
+          {selected ? (
+            <Ionicons
+              name="checkmark-circle"
+              size={18}
+              color={palette.primary}
+            />
+          ) : null}
+        </Pressable>
+        {showPinButton ? (
+          <Pressable
+            onPress={() => onTogglePin?.(agent.id, isPinned)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isPinned
+                ? t("chat.pinnedAgents.unpin")
+                : t("chat.pinnedAgents.pin")
+            }
+            accessibilityState={{ selected: isPinned }}
+            className="size-11 shrink-0 items-center justify-center rounded-xl active:bg-secondary"
+          >
+            <Ionicons
+              name={isPinned ? "star" : "star-outline"}
+              size={18}
+              color={isPinned ? palette.brand : palette.mutedForeground}
+            />
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
     <Modal
@@ -97,59 +206,23 @@ export function AgentPickerSheet({
                   {t("chat.noAgentsEmpty")}
                 </Text>
               </View>
+            ) : pinned.length > 0 ? (
+              <>
+                <Text className="px-3 pb-1 pt-1 text-micro font-semibold uppercase text-muted-foreground">
+                  {t("chat.pinnedAgents.section")}
+                </Text>
+                {pinned.map(renderAgentRow)}
+                {unpinned.length > 0 ? (
+                  <>
+                    <Text className="px-3 pb-1 pt-2.5 text-micro font-semibold uppercase text-muted-foreground">
+                      {t("chat.pinnedAgents.others")}
+                    </Text>
+                    {unpinned.map(renderAgentRow)}
+                  </>
+                ) : null}
+              </>
             ) : (
-              agents.map((agent) => {
-                const selected = agent.id === currentAgentId;
-                const runtimeBound = isAgentRuntimeBound(agent);
-                const rowDisabled = !allowUnbound && !runtimeBound;
-                return (
-                  <Pressable
-                    key={agent.id}
-                    accessible
-                    accessibilityRole="button"
-                    accessibilityState={{ selected, disabled: rowDisabled }}
-                    disabled={rowDisabled}
-                    onPress={() => {
-                      onPick(agent);
-                      onClose();
-                    }}
-                    className={cn(
-                      "min-h-12 flex-row items-start gap-3 rounded-xl border border-transparent px-3 py-3",
-                      !rowDisabled && "active:bg-secondary",
-                      selected && "border-primary/30 bg-primary/5",
-                    )}
-                  >
-                    <ActorAvatar type="agent" id={agent.id} size={32} showPresence />
-                    <View className="min-w-0 flex-1 gap-1">
-                      <Text
-                        className="text-body font-semibold text-foreground"
-                        numberOfLines={2}
-                      >
-                        {agent.name}
-                      </Text>
-                      {!runtimeBound ? (
-                        <View className="flex-row items-start gap-1.5">
-                          <Ionicons name="server-outline" size={14} color={palette.mutedForeground} />
-                          <Text className="min-w-0 flex-1 text-caption font-medium text-foreground">
-                            {needsRuntime}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {agent.description ? (
-                        <Text
-                          className="text-caption text-muted-foreground"
-                          numberOfLines={2}
-                        >
-                          {agent.description}
-                        </Text>
-                      ) : null}
-                    </View>
-                    {selected ? (
-                      <Ionicons name="checkmark-circle" size={18} color={palette.primary} />
-                    ) : null}
-                  </Pressable>
-                );
-              })
+              unpinned.map(renderAgentRow)
             )}
           </ScrollView>
         </View>

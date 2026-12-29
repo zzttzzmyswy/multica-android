@@ -71,6 +71,16 @@ export const chatKeys = {
   draftRestoresAll: () => ["chat", "draft-restores"] as const,
   draftRestores: (sessionId: string) =>
     [...chatKeys.draftRestoresAll(), sessionId] as const,
+  /** Conversation wakeups: active ones plus those that ended recently. */
+  wakeupsAll: () => ["chat", "wakeups"] as const,
+  wakeups: (sessionId: string) =>
+    [...chatKeys.wakeupsAll(), sessionId] as const,
+  /** Caller's wakeups across conversations in this workspace. */
+  myWakeups: (wsId: string | null) =>
+    [...chatKeys.all(wsId), "my-wakeups"] as const,
+  /** Per-user pinned quick-agents for Chat. */
+  pinnedAgents: (wsId: string | null) =>
+    [...chatKeys.all(wsId), "pinned-agents"] as const,
 };
 
 // UUID gate mirrors `packages/core/chat/queries.ts`: optimistic task ids
@@ -308,8 +318,35 @@ export const pendingChatTasksOptions = (wsId: string | null) =>
     staleTime: Infinity,
   });
 
+/** Kept fresh by `chat:wakeup_changed`; countdowns tick client-side. */
+export const chatWakeupsOptions = (sessionId: string | null) =>
+  queryOptions({
+    queryKey: chatKeys.wakeups(sessionId ?? ""),
+    queryFn: ({ signal }) => api.listChatSessionWakeups(sessionId!, { signal }),
+    enabled: !!sessionId,
+    staleTime: Infinity,
+  });
+
+/** Cross-conversation chat wakeups for the caller in this workspace. */
+export const myChatWakeupsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: chatKeys.myWakeups(wsId),
+    queryFn: ({ signal }) => api.listMyChatWakeups({ signal }),
+    enabled: !!wsId,
+    staleTime: Infinity,
+  });
+
+/** Per-user pinned quick agents for Chat picker & quick-launch bar. */
+export const chatPinnedAgentsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: chatKeys.pinnedAgents(wsId),
+    queryFn: ({ signal }) => api.listChatPinnedAgents({ signal }),
+    enabled: !!wsId,
+    staleTime: Infinity,
+  });
+
 /**
- * Resync cached messages and pending task for a session despite
+ * Resync cached messages, pending task, and wakeups for a session despite
  * `staleTime: Infinity` (e.g. re-entering Project Chat after visiting
  * Overview/Progress/Activity or returning from background).
  */
@@ -320,5 +357,6 @@ export async function syncChatSessionQueries(
   await Promise.all([
     qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) }),
     qc.invalidateQueries({ queryKey: chatKeys.pendingTask(sessionId) }),
+    qc.invalidateQueries({ queryKey: chatKeys.wakeups(sessionId) }),
   ]);
 }

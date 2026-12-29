@@ -21,21 +21,31 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import type { ChatSession } from "@multica/core/types";
+import type { Agent, ChatSession } from "@multica/core/types";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import {
+  chatPinnedAgentsOptions,
   chatSessionsOptions,
   pendingChatTasksOptions,
   splitChatSessions,
 } from "@/data/queries/chat";
 import { agentListAllOptions } from "@/data/queries/agents";
+import { memberListOptions } from "@/data/queries/members";
+import { useAuthStore } from "@/data/auth-store";
 import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useChatSessionActions } from "@/components/chat/session-actions";
+import { PinnedAgentsBar } from "@/components/chat/pinned-agents-bar";
 import { useWorkspacePresenceMap } from "@/lib/use-agent-presence";
 import { deriveChatQueueState } from "@/lib/chat-queue-state";
+import { canAssignAgent } from "@/lib/can-assign-agent";
+import { isStoppedFailureReason } from "@/lib/chat-failure";
+import {
+  findLatestSessionForAgent,
+  partitionPinnedAgents,
+} from "@/lib/chat-pinned-agents";
 import {
   formatChatTime,
   resolveSessionAgentName,
@@ -55,6 +65,7 @@ export default function ChatSessionsRoute() {
   const intlLocale = useIntlLocale();
   const muted = palette.mutedForeground;
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const userId = useAuthStore((s) => s.user?.id);
   const sessionsRead = catalogRead(useQuery(chatSessionsOptions(wsId)));
   const sessions = sessionsRead.items;
   const { showActions, renameDialog } = useChatSessionActions();
@@ -63,9 +74,32 @@ export default function ChatSessionsRoute() {
   // Archived-inclusive, so a session whose agent was retired keeps its name
   // instead of degrading to the placeholder.
   const { data: agents = [] } = useQuery(agentListAllOptions(wsId));
+  const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const { data: pinnedAgents = [] } = useQuery(chatPinnedAgentsOptions(wsId));
+  const memberRole = useMemo(
+    () => members.find((m) => m.user_id === userId)?.role,
+    [members, userId],
+  );
+  const pinnedAvailableAgents = useMemo(() => {
+    const usable = agents.filter(
+      (a) => !a.archived_at && canAssignAgent(a, userId, memberRole),
+    );
+    return partitionPinnedAgents(usable, pinnedAgents).pinned;
+  }, [agents, userId, memberRole, pinnedAgents]);
   const agentNameById = new Map(agents.map((a) => [a.id, a.name]));
   const activeSessionId = useChatSessionPickerStore((s) => s.activeSessionId);
   const requestSelect = useChatSessionPickerStore((s) => s.requestSelect);
+  const requestPickAgent = useChatSessionPickerStore((s) => s.requestPickAgent);
+
+  const handleSelectPinnedAgent = (agent: Agent) => {
+    const latest = findLatestSessionForAgent(sessions, agent.id);
+    if (latest) {
+      requestSelect(latest.id);
+    } else {
+      requestPickAgent(agent.id);
+    }
+    router.back();
+  };
 
   // Flat cache split on `status` locally (web parity): active chats fill the
   // default history view, archived chats fill the archived view. Each bucket
@@ -155,7 +189,11 @@ export default function ChatSessionsRoute() {
         </Text>
       );
     } else if (last?.failure_reason) {
-      preview = (
+      preview = isStoppedFailureReason(last.failure_reason) ? (
+        <Text className="text-caption text-muted-foreground" numberOfLines={1}>
+          {t("chat.list.stopped")}
+        </Text>
+      ) : (
         <Text className="text-caption text-destructive" numberOfLines={1}>
           {t("chat.failedToSend")}
         </Text>
@@ -325,6 +363,13 @@ export default function ChatSessionsRoute() {
       <View className="px-4 pt-4 pb-3">
         <Text accessibilityRole="header" className="text-title-sm font-semibold text-foreground">{t("chat.chats")}</Text>
       </View>
+      {pinnedAvailableAgents.length > 0 ? (
+        <PinnedAgentsBar
+          agents={pinnedAvailableAgents}
+          onSelectAgent={handleSelectPinnedAgent}
+          className="pb-3"
+        />
+      ) : null}
       <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
         {sessionsRead.state !== "ready" ? (
           <CatalogStatus
