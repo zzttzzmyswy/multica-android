@@ -28,6 +28,12 @@ import { issueDetailOptions } from "@/data/queries/issues";
 import { projectDetailOptions } from "@/data/queries/projects";
 import { issueViewDetailOptions } from "@/data/queries/issue-views";
 import {
+  appsOverviewOptions,
+  useComposioAvailable,
+  useViewerAppsOverview,
+} from "@/data/queries/connected-apps";
+import { countAppsAttentionBadge } from "@/lib/connected-apps";
+import {
   issueViewContainerKey,
   useActiveIssueViewStore,
 } from "@/data/stores/active-issue-view-store";
@@ -81,6 +87,20 @@ export function WorkspaceHubBody() {
   const offlineRuntimeCount = useMemo(
     () => runtimes.filter((r) => r.status === "offline").length,
     [runtimes],
+  );
+
+  const appsAvailable = useComposioAvailable();
+  const appsOverview = useQuery({
+    ...appsOverviewOptions(wsId),
+    enabled: !!wsId && isFocused && appsAvailable,
+  });
+  const viewerAppsOverview = useViewerAppsOverview(wsId, appsOverview.data);
+  const appsAttentionCount = useMemo(
+    () =>
+      appsAvailable
+        ? countAppsAttentionBadge(viewerAppsOverview, userId)
+        : 0,
+    [appsAvailable, viewerAppsOverview, userId],
   );
 
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
@@ -185,13 +205,18 @@ export function WorkspaceHubBody() {
         ) : null}
 
         {/* 4. Semantic Grouped Sections mirroring Web 1.0 Sidebar & Bottom Toolbar */}
-        {HUB_SECTIONS.map((section) => (
+        {HUB_SECTIONS.map((section) => {
+          const visibleItems = section.items.filter(
+            (item) => item.id !== "apps" || appsAvailable,
+          );
+          if (visibleItems.length === 0) return null;
+          return (
           <View key={section.id} className="gap-1.5">
             <Text className="px-1 text-caption font-semibold uppercase tracking-wider text-muted-foreground">
               {t(section.titleKey)}
             </Text>
             <View className="rounded-2xl border border-border/70 bg-surface-1 overflow-hidden">
-              {section.items.map((item, idx) => (
+              {visibleItems.map((item, idx) => (
                 <View key={item.id}>
                   {idx > 0 ? <View className="h-px bg-border/60 ml-12" /> : null}
                   <HubSectionRow
@@ -199,6 +224,7 @@ export function WorkspaceHubBody() {
                     hasUpdate={hasUpdate}
                     activeDownloads={activeDownloads}
                     offlineRuntimeCount={offlineRuntimeCount}
+                    appsAttentionCount={appsAttentionCount}
                     iconColor={palette.mutedForeground}
                     chevronColor={palette.mutedForeground}
                     onPress={() => navigateTo(item.path)}
@@ -207,7 +233,8 @@ export function WorkspaceHubBody() {
               ))}
             </View>
           </View>
-        ))}
+          );
+        })}
       </View>
     </ScrollView>
   );
@@ -264,6 +291,7 @@ const HubSectionRow = memo(function HubSectionRow({
   hasUpdate,
   activeDownloads,
   offlineRuntimeCount,
+  appsAttentionCount,
   iconColor,
   chevronColor,
   onPress,
@@ -272,6 +300,7 @@ const HubSectionRow = memo(function HubSectionRow({
   hasUpdate: boolean;
   activeDownloads: number;
   offlineRuntimeCount: number;
+  appsAttentionCount: number;
   iconColor: string;
   chevronColor: string;
   onPress: () => void;
@@ -310,6 +339,13 @@ const HubSectionRow = memo(function HubSectionRow({
         <View className="rounded-full bg-amber-500/15 px-2 py-0.5 mr-1">
           <Text className="text-micro font-medium text-amber-600 dark:text-amber-400 tabular-nums">
             {t("hub.runtimeOffline", { count: offlineRuntimeCount })}
+          </Text>
+        </View>
+      ) : null}
+      {entry.badgeKind === "appsAttention" && appsAttentionCount > 0 ? (
+        <View className="min-w-[20px] h-5 rounded-full bg-amber-500/20 px-1.5 items-center justify-center mr-1">
+          <Text className="text-micro font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+            {appsAttentionCount > 99 ? "99+" : appsAttentionCount}
           </Text>
         </View>
       ) : null}

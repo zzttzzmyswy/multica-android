@@ -699,6 +699,7 @@ export default function Inbox() {
           workspace: wsSlug,
           id: item.issue_id,
           highlight: item.details?.comment_id,
+          highlightRequest: item.details?.request_id,
           h: String(Date.now()),
           inbox: "1",
           inboxView: view,

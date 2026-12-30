@@ -15,6 +15,7 @@ import { useProjectsRealtime } from "@/data/realtime/use-projects-realtime";
 import { usePinsRealtime } from "@/data/realtime/use-pins-realtime";
 import { useDocsRealtime } from "@/data/realtime/use-docs-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
+import { useConnectedAppsRealtime } from "@/data/realtime/use-connected-apps-realtime";
 import { useMobileNotifications } from "@/data/realtime/use-mobile-notifications";
 import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefetch";
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
@@ -101,6 +102,7 @@ function RealtimeSubscriptions() {
   // the deliberately-skipped high-frequency events.
   useWorkspacePresencePrefetch();
   usePresenceRealtime();
+  useConnectedAppsRealtime();
   useMobileNotifications();
   return null;
 }
@@ -657,6 +659,13 @@ export default function WorkspaceLayout() {
           }}
         />
         <Stack.Screen
+          name="more/agents/[id]/apps"
+          options={{
+            title: t("screen.apps"),
+            headerBackTitle: t("screen.agents"),
+          }}
+        />
+        <Stack.Screen
           name="more/agents/new"
           options={{ title: t("screen.agents"), headerBackTitle: t("common.back") }}
         />
@@ -756,6 +765,20 @@ export default function WorkspaceLayout() {
           options={{
             title: t("mcp.form.editTitle"),
             headerBackTitle: t("screen.mcpServers"),
+          }}
+        />
+        <Stack.Screen
+          name="more/apps"
+          options={{
+            title: t("screen.apps"),
+            headerBackTitle: t("common.back"),
+          }}
+        />
+        <Stack.Screen
+          name="more/apps/[slug]"
+          options={{
+            title: t("screen.apps"),
+            headerBackTitle: t("screen.apps"),
           }}
         />
         <Stack.Screen

@@ -44,6 +44,10 @@ import {
   workspaceSubscriptionEntitlementsOptions,
   workspaceSubscriptionPricesOptions,
 } from "@/data/queries/workspace-subscriptions";
+import { appCallUsageOptions } from "@/data/queries/connected-apps";
+import { resolveAppCallRow } from "@/lib/connected-apps";
+import { useActorLookup } from "@/data/use-actor-name";
+import { actorNameText } from "@/lib/actor-name-state";
 import {
   useCreateWorkspaceSubscriptionCheckout,
   useCreateWorkspaceSubscriptionPortal,
@@ -123,6 +127,8 @@ export default function BillingScreen() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const user = useAuthStore((s) => s.user);
   const theme = useThemePalette();
+  const { resolveActorName } = useActorLookup();
+  const [appCallsExpanded, setAppCallsExpanded] = useState(false);
 
   const { data: members = [], isFetched: membersFetched } = useQuery(
     memberListOptions(wsId),
@@ -174,6 +180,15 @@ export default function BillingScreen() {
     refetchInterval: isSyncingCheckout ? 2_000 : false,
   });
   const entitlements = entitlementQuery.data;
+  const appCallUsageQuery = useQuery({
+    ...appCallUsageOptions(wsId),
+    enabled: !!wsId && billingEnabled,
+  });
+  const appCallRow = resolveAppCallRow(
+    appCallUsageQuery.data,
+    appCallUsageQuery.isError,
+    entitlements?.limits?.appToolCalls,
+  );
   const screenState = billingScreenState({
     enabled: billingEnabled,
     isPending: entitlementQuery.isPending,
@@ -676,6 +691,122 @@ export default function BillingScreen() {
                 </Text>
               }
             />
+            {appCallRow ? (
+              <>
+                <Separator />
+                {appCallRow.kind === "unavailable" ? (
+                  <InfoRow
+                    label={t("billing.limitsAppCalls")}
+                    description={t("billing.limitsAppCallsUnavailable")}
+                    value={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onPress={() => void appCallUsageQuery.refetch()}
+                      >
+                        <Text>{t("billing.actionRetry")}</Text>
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <View className="gap-2">
+                    <InfoRow
+                      label={t("billing.limitsAppCalls")}
+                      description={
+                        appCallRow.resetAt && formatDate(appCallRow.resetAt, locale)
+                          ? t("billing.limitsAppCallsResets", {
+                              date: formatDate(appCallRow.resetAt, locale) ?? "",
+                            })
+                          : t("billing.limitsAppCallsDescription")
+                      }
+                      value={
+                        <Text
+                          className={cn(
+                            "text-body font-medium tabular-nums",
+                            appCallRow.reached
+                              ? "text-destructive"
+                              : "text-foreground",
+                          )}
+                        >
+                          {new Intl.NumberFormat(locale).format(appCallRow.used)}
+                          {" / "}
+                          {new Intl.NumberFormat(locale).format(appCallRow.limit)}
+                        </Text>
+                      }
+                    />
+                    <View className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                      <View
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            appCallRow.limit > 0
+                              ? Math.round((appCallRow.used / appCallRow.limit) * 100)
+                              : 0,
+                          )}%`,
+                        }}
+                        className={cn(
+                          "h-full rounded-full",
+                          appCallRow.reached ? "bg-destructive" : "bg-primary",
+                        )}
+                      />
+                    </View>
+                    {appCallRow.reached ? (
+                      <Text className="text-caption text-destructive">
+                        {t("billing.limitsAppCallsReached")}
+                      </Text>
+                    ) : null}
+                    {appCallRow.members.length > 0 ? (
+                      <View className="gap-1.5 pt-1">
+                        <Pressable
+                          onPress={() => setAppCallsExpanded((v) => !v)}
+                          className="flex-row items-center gap-1"
+                        >
+                          <Ionicons
+                            name={
+                              appCallsExpanded ? "chevron-down" : "chevron-forward"
+                            }
+                            size={14}
+                            color={theme.mutedForeground}
+                          />
+                          <Text className="text-caption font-medium text-muted-foreground">
+                            {t("billing.limitsAppCallsByMember", {
+                              count: appCallRow.members.length,
+                            })}
+                          </Text>
+                        </Pressable>
+                        {appCallsExpanded ? (
+                          <View className="rounded-lg border border-border/70 bg-background/60 overflow-hidden">
+                            {appCallRow.members.map((m, idx) => (
+                              <View
+                                key={m.userId ?? `system-${idx}`}
+                                className={cn(
+                                  "flex-row items-center justify-between px-3 py-2",
+                                  idx > 0 && "border-t border-border/60",
+                                )}
+                              >
+                                <Text
+                                  className="flex-1 text-caption text-foreground"
+                                  numberOfLines={1}
+                                >
+                                  {m.userId
+                                    ? actorNameText(
+                                        resolveActorName("member", m.userId),
+                                      )
+                                    : t("billing.limitsAppCallsSystem")}
+                                </Text>
+                                <Text className="text-caption font-medium tabular-nums text-muted-foreground">
+                                  {new Intl.NumberFormat(locale).format(m.calls)}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+              </>
+            ) : null}
           </View>
         </Section>
 

@@ -32,6 +32,7 @@ import { AgentDetailActions } from "@/components/agent/agent-detail-actions";
 import { AgentPrimaryActions } from "@/components/agent/agent-primary-actions";
 import { AgentMcpSection } from "@/components/agent/agent-mcp-section";
 import { AgentSkillsSection } from "@/components/agent/agent-skills-section";
+import { AgentAppsSection } from "@/components/agent/agent-apps-section";
 import { AgentAccessPicker } from "@/components/agent/agent-access-picker";
 import { AgentConcurrencyField } from "@/components/agent/agent-concurrency-field";
 import { AgentActivitySection } from "@/components/agent/agent-activity-section";
@@ -467,6 +468,10 @@ export default function AgentDetailPage() {
           {/* Skills — assigned workspace skills + inherited runtime-local
               skills (web skills-tab parity). Archived agents render none. */}
           {!archived ? <AgentSkillsSection agent={agent} runtime={runtime} /> : null}
+
+          {/* Connected Apps — external app authorizations for this agent
+              (web AgentAppsTab parity). Archived agents render none. */}
+          {!archived ? <AgentAppsSection agent={agent} /> : null}
 
           {/* Related Issues — this agent's assigned/created issues (web
               agent-overview-pane Work tab → ActorIssuesPanel). Shown for

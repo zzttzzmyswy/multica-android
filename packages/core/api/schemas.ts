@@ -2746,6 +2746,22 @@ const StripeHostedURLSchema = z.string().url().refine(
 );
 
 
+const WorkspaceEntitlementLimitSchema = z
+  .discriminatedUnion("mode", [
+    z
+      .object({
+        mode: z.literal("limited"),
+        limit: z.number().int().positive(),
+      })
+      .loose(),
+    z.object({ mode: z.literal("unlimited") }).loose(),
+  ])
+  .transform((value) =>
+    value.mode === "limited"
+      ? ({ mode: "limited", limit: value.limit } as const)
+      : ({ mode: "unlimited", limit: null } as const),
+  );
+
 export const WorkspaceSubscriptionEntitlementsSchema = z
   .object({
     workspace_id: z.string(),
@@ -2755,8 +2771,17 @@ export const WorkspaceSubscriptionEntitlementsSchema = z
     // workspace that momentarily reports no human members readable instead of
     // failing the whole snapshot.
     seats: z.number().int().nonnegative(),
-    issue_window: z.number().int().nonnegative().nullable(),
-    autopilot_runs: z.number().int().nonnegative().nullable(),
+    issue_window: z.number().int().nonnegative().nullable().optional().default(null),
+    autopilot_runs: z.number().int().nonnegative().nullable().optional().default(null),
+    limits: z
+      .object({
+        autopilot_runs: WorkspaceEntitlementLimitSchema.nullable().optional().catch(null),
+        storage_bytes: WorkspaceEntitlementLimitSchema.nullable().optional().catch(null),
+        dashboard_history_days: WorkspaceEntitlementLimitSchema.nullable().optional().catch(null),
+        app_tool_calls: WorkspaceEntitlementLimitSchema.nullable().optional().catch(null),
+      })
+      .loose()
+      .optional(),
     current_period_end: z.string().nullable().optional(),
     snapshot_expires_at: z.string().nullable().optional(),
     version: z.number().int().nonnegative(),
@@ -2769,7 +2794,21 @@ export const WorkspaceSubscriptionEntitlementsSchema = z
       status: value.status,
       seats: value.seats,
       issueWindow: value.issue_window,
-      autopilotRuns: value.autopilot_runs,
+      autopilotRuns:
+        value.autopilot_runs ??
+        (value.limits?.autopilot_runs?.mode === "limited"
+          ? value.limits.autopilot_runs.limit
+          : null),
+      ...(value.limits
+        ? {
+            limits: {
+              autopilotRuns: value.limits.autopilot_runs ?? null,
+              storageBytes: value.limits.storage_bytes ?? null,
+              dashboardHistoryDays: value.limits.dashboard_history_days ?? null,
+              appToolCalls: value.limits.app_tool_calls ?? null,
+            },
+          }
+        : {}),
       currentPeriodEnd: value.current_period_end ?? null,
       snapshotExpiresAt: value.snapshot_expires_at ?? null,
       version: value.version,

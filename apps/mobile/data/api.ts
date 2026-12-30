@@ -272,6 +272,31 @@ import type {
   TwoFactorStatus,
   TwoFactorTotpSetup,
   TwoFactorVerification,
+  AppAccountScope,
+  AppActionClass,
+  AppActionPolicy,
+  AppCatalogMode,
+  AppCatalogResponse,
+  AppRequest,
+  AppRequestList,
+  AppRule,
+  AppToolCall,
+  AppsOverview,
+  AgentApp,
+  IssueAppCall,
+  PersonalAppImpact,
+  TeamAppImpact,
+  UpdateAgentAppsRequest,
+  LarkDomainsResponse,
+  LarkRegisterBeginResponse,
+  LarkRegisterPollResponse,
+  LarkManualAppResponse,
+  LarkAuthBeginResponse,
+  LarkAuthPollResponse,
+  ComposioToolkit,
+  ComposioConnectInitResponse,
+  AppCallUsage,
+  WorkspaceFeatures,
 } from "@multica/core/types";
 import type {
   CloudRuntimeNode,
@@ -618,6 +643,38 @@ import {
   RuntimeProfileListSchema,
   EMPTY_RUNTIME_PROFILE_LIST,
   RuntimeUpdateSchema,
+  AppsOverviewSchema,
+  EMPTY_APPS_OVERVIEW,
+  AppCatalogResponseSchema,
+  EMPTY_APP_CATALOG,
+  AppConnectInitSchema,
+  AppSettingsResponseSchema,
+  AppRulesResponseSchema,
+  AppActivityResponseSchema,
+  EMPTY_APP_ACTIVITY,
+  TeamAppImpactSchema,
+  EMPTY_TEAM_APP_IMPACT,
+  PersonalAppImpactSchema,
+  EMPTY_PERSONAL_APP_IMPACT,
+  AgentAppsResponseSchema,
+  EMPTY_AGENT_APPS,
+  AppRequestSchema,
+  AppRequestListSchema,
+  EMPTY_APP_REQUEST_LIST,
+  IssueAppCallsResponseSchema,
+  EMPTY_ISSUE_APP_CALLS,
+  ComposioToolkitListSchema,
+  LarkDomainsResponseSchema,
+  EMPTY_LARK_DOMAINS_RESPONSE,
+  LarkRegisterBeginResponseSchema,
+  LarkRegisterPollResponseSchema,
+  LarkManualAppResponseSchema,
+  LarkAuthBeginResponseSchema,
+  LarkAuthPollResponseSchema,
+  AppCallUsageSchema,
+  EMPTY_APP_CALL_USAGE,
+  WorkspaceFeaturesSchema,
+  EMPTY_WORKSPACE_FEATURES,
   failedRuntimeUpdate,
   PluginCatalogResponseSchema,
   EMPTY_PLUGIN_CATALOG,
@@ -8605,6 +8662,383 @@ class ApiClient {
       DocVersionSchema,
       null,
       { signal: opts?.signal, endpoint: "GET /api/docs/{id}/versions/{number}" },
+    );
+  }
+
+  // ── Connected Apps, Native Lark / Feishu CLI, App Requests & Quota ──────
+
+  async listComposioToolkits(opts?: {
+    signal?: AbortSignal;
+  }): Promise<ComposioToolkit[]> {
+    return this.fetchValidated(
+      "/api/integrations/composio/toolkits",
+      ComposioToolkitListSchema,
+      [],
+      { signal: opts?.signal, endpoint: "GET /api/integrations/composio/toolkits" },
+    );
+  }
+
+  async deleteComposioConnection(connectionId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/integrations/composio/connections/${connectionId}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async getPersonalAppImpact(
+    connectionId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<PersonalAppImpact> {
+    return this.fetchValidated(
+      `/api/integrations/composio/connections/${connectionId}/impact`,
+      PersonalAppImpactSchema,
+      EMPTY_PERSONAL_APP_IMPACT,
+      {
+        signal: opts?.signal,
+        endpoint: "GET /api/integrations/composio/connections/:id/impact",
+      },
+    );
+  }
+
+  async getAppsOverview(opts?: {
+    signal?: AbortSignal;
+  }): Promise<AppsOverview> {
+    return this.fetchValidated(
+      "/api/apps",
+      AppsOverviewSchema,
+      EMPTY_APPS_OVERVIEW,
+      { signal: opts?.signal, endpoint: "GET /api/apps" },
+    );
+  }
+
+  async listAppCatalog(
+    view?: "all",
+    opts?: { signal?: AbortSignal },
+  ): Promise<AppCatalogResponse> {
+    return this.fetchValidated(
+      `/api/apps/catalog${view ? `?view=${view}` : ""}`,
+      AppCatalogResponseSchema,
+      EMPTY_APP_CATALOG,
+      { signal: opts?.signal, endpoint: "GET /api/apps/catalog" },
+    );
+  }
+
+  async connectApp(
+    scope: AppAccountScope,
+    toolkitSlug: string,
+    opts?: string | { returnTo?: string; desktop?: boolean },
+  ): Promise<ComposioConnectInitResponse> {
+    const returnTo = typeof opts === "string" ? opts : opts?.returnTo;
+    const desktop = typeof opts === "object" ? opts?.desktop : undefined;
+    const raw = await this.fetch<unknown>(`/api/apps/${scope}/connect`, {
+      method: "POST",
+      body: JSON.stringify({
+        toolkit_slug: toolkitSlug,
+        ...(returnTo ? { return_to: returnTo } : {}),
+        ...(desktop ? { desktop: true } : {}),
+      }),
+    });
+    const parsed = AppConnectInitSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(`Malformed response from POST /api/apps/${scope}/connect`);
+    }
+    return parsed.data;
+  }
+
+  async disconnectTeamApp(connectionId: string): Promise<void> {
+    await this.fetch<void>(`/api/apps/team/connections/${connectionId}`, {
+      method: "DELETE",
+    });
+  }
+
+  async getTeamAppImpact(
+    toolkitSlug: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<TeamAppImpact> {
+    return this.fetchValidated(
+      `/api/apps/team/impact?toolkit_slug=${encodeURIComponent(toolkitSlug)}`,
+      TeamAppImpactSchema,
+      EMPTY_TEAM_APP_IMPACT,
+      { signal: opts?.signal, endpoint: "GET /api/apps/team/impact" },
+    );
+  }
+
+  async requestTeamApp(toolkitSlug: string, agentId?: string): Promise<void> {
+    await this.fetch<void>("/api/apps/team/requests", {
+      method: "POST",
+      body: JSON.stringify({
+        toolkit_slug: toolkitSlug,
+        ...(agentId ? { agent_id: agentId } : {}),
+      }),
+    });
+  }
+
+  async dismissTeamAppRequests(toolkitSlug: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/apps/team/requests?toolkit_slug=${encodeURIComponent(toolkitSlug)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async updateAppSettings(body: {
+    catalog_mode: AppCatalogMode;
+    allowed_toolkits?: string[];
+  }): Promise<{ catalog_mode: AppCatalogMode; allowed_toolkits: string[] } | null> {
+    return this.fetchValidatedWith(
+      "/api/apps/settings",
+      AppSettingsResponseSchema,
+      null,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+      { endpoint: "PUT /api/apps/settings" },
+    );
+  }
+
+  async updateAppRules(
+    toolkitSlug: string,
+    scope: AppAccountScope,
+    rules: { action_class: AppActionClass; policy: AppActionPolicy }[],
+  ): Promise<{ rules: AppRule[] } | null> {
+    return this.fetchValidatedWith(
+      `/api/apps/rules?toolkit_slug=${encodeURIComponent(toolkitSlug)}&scope=${scope}`,
+      AppRulesResponseSchema,
+      null,
+      {
+        method: "PUT",
+        body: JSON.stringify({ rules }),
+      },
+      { endpoint: "PUT /api/apps/rules" },
+    );
+  }
+
+  async listAppActivity(
+    toolkitSlug: string,
+    scope: AppAccountScope,
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ calls: AppToolCall[] }> {
+    return this.fetchValidated(
+      `/api/apps/activity?toolkit_slug=${encodeURIComponent(toolkitSlug)}&scope=${scope}`,
+      AppActivityResponseSchema,
+      EMPTY_APP_ACTIVITY,
+      { signal: opts?.signal, endpoint: "GET /api/apps/activity" },
+    );
+  }
+
+  // Native Lark / Feishu CLI app connect flow (MUL-11014)
+  async getLarkAppDomains(opts?: {
+    signal?: AbortSignal;
+  }): Promise<LarkDomainsResponse> {
+    return this.fetchValidated(
+      "/api/apps/lark/domains",
+      LarkDomainsResponseSchema,
+      EMPTY_LARK_DOMAINS_RESPONSE,
+      { signal: opts?.signal, endpoint: "GET /api/apps/lark/domains" },
+    );
+  }
+
+  async beginLarkAppRegister(
+    scope: AppAccountScope,
+    brand: "feishu" | "lark",
+  ): Promise<LarkRegisterBeginResponse> {
+    const raw = await this.fetch<unknown>("/api/apps/lark/register/begin", {
+      method: "POST",
+      body: JSON.stringify({ scope, brand }),
+    });
+    const parsed = LarkRegisterBeginResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Malformed response from POST /api/apps/lark/register/begin");
+    }
+    return parsed.data;
+  }
+
+  async pollLarkAppRegister(
+    scope: AppAccountScope,
+    sessionToken: string,
+  ): Promise<LarkRegisterPollResponse> {
+    const raw = await this.fetch<unknown>("/api/apps/lark/register/poll", {
+      method: "POST",
+      body: JSON.stringify({ scope, session_token: sessionToken }),
+    });
+    const parsed = LarkRegisterPollResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Malformed response from POST /api/apps/lark/register/poll");
+    }
+    return parsed.data;
+  }
+
+  async saveLarkManualApp(
+    scope: AppAccountScope,
+    brand: "feishu" | "lark",
+    appId: string,
+    appSecret: string,
+  ): Promise<LarkManualAppResponse> {
+    const raw = await this.fetch<unknown>("/api/apps/lark/manual-app", {
+      method: "POST",
+      body: JSON.stringify({
+        scope,
+        brand,
+        app_id: appId,
+        app_secret: appSecret,
+      }),
+    });
+    const parsed = LarkManualAppResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Malformed response from POST /api/apps/lark/manual-app");
+    }
+    return parsed.data;
+  }
+
+  async beginLarkAppAuth(
+    scope: AppAccountScope,
+    options?: {
+      domains?: string[];
+      scopes?: string[];
+      replaceScopes?: boolean;
+    },
+  ): Promise<LarkAuthBeginResponse> {
+    const raw = await this.fetch<unknown>("/api/apps/lark/auth/begin", {
+      method: "POST",
+      body: JSON.stringify({
+        scope,
+        ...(options?.domains ? { domains: options.domains } : {}),
+        ...(options?.scopes ? { scopes: options.scopes } : {}),
+        ...(options?.replaceScopes ? { replace_scopes: true } : {}),
+      }),
+    });
+    const parsed = LarkAuthBeginResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Malformed response from POST /api/apps/lark/auth/begin");
+    }
+    return parsed.data;
+  }
+
+  async pollLarkAppAuth(
+    scope: AppAccountScope,
+    sessionToken: string,
+  ): Promise<LarkAuthPollResponse> {
+    const raw = await this.fetch<unknown>("/api/apps/lark/auth/poll", {
+      method: "POST",
+      body: JSON.stringify({ scope, session_token: sessionToken }),
+    });
+    const parsed = LarkAuthPollResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error("Malformed response from POST /api/apps/lark/auth/poll");
+    }
+    return parsed.data;
+  }
+
+  async listAgentApps(
+    agentId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ apps: AgentApp[] }> {
+    return this.fetchValidated(
+      `/api/agents/${agentId}/apps`,
+      AgentAppsResponseSchema,
+      EMPTY_AGENT_APPS,
+      { signal: opts?.signal, endpoint: "GET /api/agents/:id/apps" },
+    );
+  }
+
+  async updateAgentApps(
+    agentId: string,
+    body: UpdateAgentAppsRequest,
+  ): Promise<{ apps: AgentApp[] } | null> {
+    return this.fetchValidatedWith(
+      `/api/agents/${agentId}/apps`,
+      AgentAppsResponseSchema,
+      null,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+      { endpoint: "PUT /api/agents/:id/apps" },
+    );
+  }
+
+  async listIssueAppCalls(
+    issueId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ calls: IssueAppCall[] }> {
+    return this.fetchValidated(
+      `/api/app-calls?issue_id=${encodeURIComponent(issueId)}`,
+      IssueAppCallsResponseSchema,
+      EMPTY_ISSUE_APP_CALLS,
+      { signal: opts?.signal, endpoint: "GET /api/app-calls" },
+    );
+  }
+
+  async listAppRequests(
+    params: { issueId?: string; chatSessionId?: string; before?: string } = {},
+    opts?: { signal?: AbortSignal },
+  ): Promise<AppRequestList> {
+    const qs = new URLSearchParams();
+    if (params.issueId) qs.set("issue_id", params.issueId);
+    if (params.chatSessionId) qs.set("chat_session_id", params.chatSessionId);
+    if (params.before) qs.set("before", params.before);
+    const query = qs.toString();
+    return this.fetchValidated(
+      `/api/app-requests${query ? `?${query}` : ""}`,
+      AppRequestListSchema,
+      EMPTY_APP_REQUEST_LIST,
+      { signal: opts?.signal, endpoint: "GET /api/app-requests" },
+    );
+  }
+
+  async approveAppRequest(
+    requestId: string,
+    args?: Record<string, unknown>,
+  ): Promise<AppRequest | null> {
+    return this.fetchValidatedWith(
+      `/api/app-requests/${requestId}/approve`,
+      AppRequestSchema,
+      null,
+      {
+        method: "POST",
+        body: JSON.stringify(args ? { arguments: args } : {}),
+      },
+      { endpoint: "POST /api/app-requests/:id/approve" },
+    );
+  }
+
+  async rejectAppRequest(
+    requestId: string,
+    reason?: string,
+  ): Promise<AppRequest | null> {
+    return this.fetchValidatedWith(
+      `/api/app-requests/${requestId}/reject`,
+      AppRequestSchema,
+      null,
+      {
+        method: "POST",
+        body: JSON.stringify(reason ? { reason } : {}),
+      },
+      { endpoint: "POST /api/app-requests/:id/reject" },
+    );
+  }
+
+  async getAppCallUsage(
+    workspaceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<AppCallUsage> {
+    return this.fetchValidated(
+      `/api/workspaces/${workspaceId}/app-call-usage`,
+      AppCallUsageSchema,
+      EMPTY_APP_CALL_USAGE,
+      { signal: opts?.signal, endpoint: "GET /api/workspaces/:id/app-call-usage" },
+    );
+  }
+
+  async getWorkspaceFeatures(
+    workspaceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<WorkspaceFeatures> {
+    return this.fetchValidated(
+      `/api/workspaces/${workspaceId}/features`,
+      WorkspaceFeaturesSchema,
+      EMPTY_WORKSPACE_FEATURES,
+      { signal: opts?.signal, endpoint: "GET /api/workspaces/:id/features" },
     );
   }
 }

@@ -148,6 +148,7 @@ import { ChatMessageList } from "@/components/chat/chat-message-list";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatQueue } from "@/components/chat/chat-queue";
 import { ChatWakeupsStrip } from "@/components/chat/chat-wakeups-strip";
+import { ChatAppRequests } from "@/components/apps/app-requests";
 import { ChatWakeupsSheet } from "@/components/chat/chat-wakeups-sheet";
 import { PinnedAgentsBar } from "@/components/chat/pinned-agents-bar";
 import { AgentPickerSheet } from "@/components/chat/agent-picker-sheet";
@@ -1342,6 +1343,7 @@ export default function ChatTab() {
             onClear={handleQueueClear}
             onJumpToQuotedMessage={(id) => void handleJumpToQuotedMessage(id)}
           />
+          <ChatAppRequests sessionId={activeSessionId} />
           <ChatComposer
             value={draft}
             onChangeText={(next) => setDraft(draftKey, next)}

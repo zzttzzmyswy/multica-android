@@ -115,6 +115,7 @@ import { IssueRelationsSection } from "./issue-relations";
 import { IssueSourceContextBanner } from "./issue-source-context";
 import { PullRequestList } from "./pull-request-list";
 import { IssueEnvironmentsSection } from "./issue-environments-section";
+import { IssueAppsSection } from "./issue-apps-section";
 import { DeliverablesSection } from "./deliverables-section";
 import { QuickActionsSection } from "@/components/quick-action/quick-actions-section";
 import { WakeupsSection } from "./wakeups-section";
@@ -2291,6 +2292,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
       <IssueDuplicatesSection issueId={issue.id} />
       <PullRequestList issueId={issue.id} identifier={issue.identifier} />
       <IssueEnvironmentsSection issueId={issue.id} />
+      <IssueAppsSection issueId={issue.id} />
       <DeliverablesSection
         files={deliverableFiles}
         identifier={issue.identifier}

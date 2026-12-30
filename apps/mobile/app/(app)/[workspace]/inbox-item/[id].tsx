@@ -27,6 +27,8 @@ import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { CatalogStatus } from "@/components/catalog/catalog-status";
 import { typeLabel } from "@/components/inbox/detail-label";
+import { AppCallQuotaNotice } from "@/components/inbox/app-call-quota-notice";
+import { InboxAppRequest } from "@/components/apps/app-requests";
 import {
   archivedInboxLookupOptions,
   inboxBucketOptions,
@@ -253,7 +255,22 @@ export default function InboxItemDetail() {
           {timeAgo(resolvedItem.created_at)}
         </Text>
 
-        {resolvedItem.body ? (
+        {resolvedItem.type === "app_tool_calls_quota_exceeded" ? (
+          <AppCallQuotaNotice item={resolvedItem} />
+        ) : resolvedItem.type.startsWith("app_") &&
+          resolvedItem.details?.request_id ? (
+          <>
+            {resolvedItem.body ? (
+              <Text className="mt-4 text-body leading-relaxed text-foreground">
+                {resolvedItem.body}
+              </Text>
+            ) : null}
+            <InboxAppRequest
+              requestId={resolvedItem.details.request_id}
+              chatSessionId={resolvedItem.details.chat_session_id}
+            />
+          </>
+        ) : resolvedItem.body ? (
           <Text className="mt-4 text-body leading-relaxed text-foreground">
             {resolvedItem.body}
           </Text>
