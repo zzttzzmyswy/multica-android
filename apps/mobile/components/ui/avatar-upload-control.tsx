@@ -140,6 +140,7 @@ export function AvatarUploadControl({
       // fabricate one from the URI so the multipart upload has a stable name.
       name: asset.fileName ?? `avatar-${Date.now()}.jpg`,
       type: asset.mimeType ?? "image/jpeg",
+      size: asset.fileSize,
     };
 
     setBusy(true);

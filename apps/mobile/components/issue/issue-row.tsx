@@ -57,6 +57,7 @@ import { CustomStatusChip } from "./custom-status-chip";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
 import { IssueBlockedMarker } from "./issue-relations";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
+import { IssueUnreadDot } from "./issue-unread-dot";
 import type { ChildProgress } from "@/data/queries/issues";
 
 interface Props {
@@ -196,9 +197,12 @@ function IssueRowInner({
           />
         ) : null}
         <View className="min-w-0 flex-1 gap-1.5">
-          <Text className="text-body-lg font-semibold text-foreground" numberOfLines={2}>
-            {issue.title}
-          </Text>
+          <View className="flex-row items-start gap-2">
+            <IssueUnreadDot issueId={issue.id} />
+            <Text className="min-w-0 flex-1 text-body-lg font-semibold text-foreground" numberOfLines={2}>
+              {issue.title}
+            </Text>
+          </View>
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
             {showStatus ? (
               <Pressable

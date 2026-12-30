@@ -39,9 +39,11 @@ import {
   useUpdateIssueStatus,
 } from "@/data/mutations/issue-statuses";
 import { memberListOptions } from "@/data/queries/members";
+import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { ApiError } from "@/data/api";
+import { PR_MERGE_STATUS_NONE, derivePRMergeStatus } from "@/lib/github-settings";
 import {
   ISSUE_STATUS_CATEGORIES,
   isIssueStatusCategory,
@@ -89,6 +91,9 @@ export default function IssueStatusesSettingsScreen() {
     useIssueStatuses(wsId);
 
   const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const { data: workspaces = [] } = useQuery(workspaceListOptions());
+  const workspace = workspaces.find((w) => w.id === wsId);
+  const prMergeTarget = derivePRMergeStatus(workspace);
   const currentMember = members?.find((m) => m.user_id === currentUserId);
   const isManager = canManageRole(currentMember?.role);
 
@@ -259,6 +264,11 @@ export default function IssueStatusesSettingsScreen() {
                   <BuiltInRow
                     label={statusLabel(category)}
                     builtIn={entries.find((e) => e.is_system === true)}
+                    isPrMergeTarget={
+                      prMergeTarget !== PR_MERGE_STATUS_NONE &&
+                      (entries.find((e) => e.is_system === true)?.key ??
+                        category) === prMergeTarget
+                    }
                   />
                   {custom.map((entry) => {
                     const activeIndex = activeCustom.findIndex(
@@ -269,6 +279,11 @@ export default function IssueStatusesSettingsScreen() {
                         key={entry.id}
                         entry={entry}
                         archived={!!entry.archived_at}
+                        isPrMergeTarget={
+                          !entry.archived_at &&
+                          prMergeTarget !== PR_MERGE_STATUS_NONE &&
+                          entry.key === prMergeTarget
+                        }
                         isManager={isManager}
                         canMoveUp={isManager && activeIndex > 0}
                         canMoveDown={
@@ -305,20 +320,33 @@ export default function IssueStatusesSettingsScreen() {
 function BuiltInRow({
   label,
   builtIn,
+  isPrMergeTarget,
 }: {
   label: string;
   builtIn: IssueStatusEntry | undefined;
+  isPrMergeTarget: boolean;
 }) {
   const { t } = useTranslation();
+  const palette = useThemePalette();
   // A server that predates the catalog feeds no entry — the category key IS
   // the built-in then, and its token color applies.
   const statusKey = builtIn?.key ?? label;
   const category = builtIn?.category ?? (isIssueStatusCategory(label) ? label : "todo");
   return (
-    <View className="flex-row items-center gap-3 px-3 py-3">
+    <View className="flex-row items-center gap-2.5 px-3 py-3">
       <StatusIcon status={statusKey} category={category} size={16} />
-      <Text className="flex-1 text-body text-foreground">{label}</Text>
-      <View className="rounded-full bg-secondary/70 px-2 py-0.5">
+      <Text className="flex-1 text-body text-foreground" numberOfLines={1}>
+        {label}
+      </Text>
+      {isPrMergeTarget ? (
+        <View className="flex-row items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 shrink-0">
+          <Ionicons name="flash" size={11} color={palette.primary} />
+          <Text className="text-micro font-medium text-brand">
+            {t("settings.statuses.prAutoCompleteBadge")}
+          </Text>
+        </View>
+      ) : null}
+      <View className="rounded-full bg-secondary/70 px-2 py-0.5 shrink-0">
         <Text className="text-micro text-muted-foreground">
           {t("settings.statuses.builtInLocked")}
         </Text>
@@ -330,6 +358,7 @@ function BuiltInRow({
 function StatusRow({
   entry,
   archived,
+  isPrMergeTarget,
   isManager,
   canMoveUp,
   canMoveDown,
@@ -340,6 +369,7 @@ function StatusRow({
 }: {
   entry: IssueStatusEntry;
   archived: boolean;
+  isPrMergeTarget: boolean;
   isManager: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -349,9 +379,10 @@ function StatusRow({
   onMoveDown: () => void;
 }) {
   const { t } = useTranslation();
+  const palette = useThemePalette();
   return (
     <View className="border-t border-border/60 px-3 py-3 gap-2">
-      <View className="flex-row items-center gap-3">
+      <View className="flex-row items-center gap-2.5">
         <StatusIcon
           status={entry.key}
           category={entry.category}
@@ -361,8 +392,16 @@ function StatusRow({
         <Text className="flex-1 text-body text-foreground" numberOfLines={1}>
           {entry.name}
         </Text>
+        {isPrMergeTarget ? (
+          <View className="flex-row items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 shrink-0">
+            <Ionicons name="flash" size={11} color={palette.primary} />
+            <Text className="text-micro font-medium text-brand">
+              {t("settings.statuses.prAutoCompleteBadge")}
+            </Text>
+          </View>
+        ) : null}
         {archived ? (
-          <View className="rounded-full bg-muted px-2 py-0.5">
+          <View className="rounded-full bg-muted px-2 py-0.5 shrink-0">
             <Text className="text-micro text-muted-foreground">
               {t("settings.statuses.archivedBadge")}
             </Text>

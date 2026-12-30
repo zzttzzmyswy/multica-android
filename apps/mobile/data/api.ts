@@ -58,6 +58,9 @@ import type {
   GetAutopilotResponse,
   GitHubConnectResponse,
   GitHubInstallation,
+  IssuePullRequestsResponse,
+  IssueUnread,
+  TaskContextReceiptResponse,
   GitHubRepository,
   InboxItem,
   SnoozedInboxIssue,
@@ -649,6 +652,10 @@ import {
   TwoFactorRecoveryCodesSchema,
   TwoFactorNewRecoveryCodesSchema,
   TwoFactorLoginResponseSchema,
+  IssueUnreadPageSchema,
+  EMPTY_ISSUE_UNREAD_PAGE,
+  TaskContextReceiptResponseSchema,
+  EMPTY_TASK_CONTEXT_RECEIPT_RESPONSE,
 } from "./schemas";
 import { ApiError, apiErrorCode, parseRetryAfterMs } from "./api-error";
 import {
@@ -679,7 +686,21 @@ import type {
 } from "./schemas";
 import { Directory, File, Paths } from "expo-file-system";
 import { downloadCacheDirectoryName } from "@/lib/download-store";
-import { createDownloadResumable } from "expo-file-system/legacy";
+import * as LegacyFileSystem from "expo-file-system/legacy";
+import {
+  COMPLETE_UPLOAD_ATTEMPTS,
+  COMPLETE_UPLOAD_RETRY_MS,
+  DirectUploadUnavailableError,
+  createAbortError,
+  delayAbortable,
+  directUploadFallsBack,
+  filterPresignPutHeaders,
+  isAbortError,
+  isCompleteUploadRetryable,
+  resolveUploadSizeBytes,
+  validatePresignUploadResponse,
+  type AttachmentPresignUpload,
+} from "@/lib/direct-upload";
 import { getCurrentSlug } from "./workspace-store";
 import { resilientGetPolicy } from "@/lib/network-resilience";
 import { getApiBaseUrl, getEnvBaseUrl, setApiBaseUrl } from "./server-config";
@@ -716,6 +737,70 @@ export interface FileAsset {
   uri: string;
   name: string;
   type: string;
+  /** File byte size when known (e.g. from image/document picker). Enables
+   *  presigned direct upload without an extra disk stat. */
+  size?: number;
+}
+
+export interface DirectUploadPutParams {
+  uploadUrl: string;
+  fileUri: string;
+  headers: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+export type DirectUploadPutTransport = (
+  params: DirectUploadPutParams,
+) => Promise<{ status: number }>;
+
+export type DirectUploadSizeProbe = (uri: string) => number | null;
+
+async function defaultDirectUploadPut(
+  params: DirectUploadPutParams,
+): Promise<{ status: number }> {
+  const { uploadUrl, fileUri, headers, signal } = params;
+  if (signal?.aborted) throw createAbortError();
+  const uploadType = LegacyFileSystem.FileSystemUploadType?.BINARY_CONTENT ?? 0;
+  const options = {
+    httpMethod: "PUT" as const,
+    uploadType,
+    headers,
+  };
+  if (typeof LegacyFileSystem.createUploadTask === "function" && signal) {
+    const task = LegacyFileSystem.createUploadTask(uploadUrl, fileUri, options);
+    const onAbort = () => {
+      void task.cancelAsync().catch(() => {});
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const result = await task.uploadAsync();
+      if (signal.aborted) throw createAbortError();
+      if (!result) throw new Error("Upload to storage failed: no response");
+      return { status: result.status };
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+  const result = await LegacyFileSystem.uploadAsync(uploadUrl, fileUri, options);
+  if (signal?.aborted) throw createAbortError();
+  return { status: result.status };
+}
+
+function defaultDirectUploadSizeProbe(uri: string): number | null {
+  try {
+    const file = new File(uri);
+    if (
+      file.exists &&
+      typeof file.size === "number" &&
+      Number.isFinite(file.size) &&
+      file.size >= 0
+    ) {
+      return file.size;
+    }
+  } catch {
+    // Opaque / virtual URI (content://, ph://) — fall back to multipart.
+  }
+  return null;
 }
 
 /** PATCH /api/workspaces/{id} body — mirrors the param shape of
@@ -921,6 +1006,17 @@ export interface ApiClientOptions {
 class ApiClient {
   private token: string | null = null;
   private options: ApiClientOptions = {};
+  private directUploadPut: DirectUploadPutTransport = defaultDirectUploadPut;
+  private directUploadSizeProbe: DirectUploadSizeProbe =
+    defaultDirectUploadSizeProbe;
+
+  setDirectUploadPutTransport(transport: DirectUploadPutTransport | null) {
+    this.directUploadPut = transport ?? defaultDirectUploadPut;
+  }
+
+  setDirectUploadSizeProbe(probe: DirectUploadSizeProbe | null) {
+    this.directUploadSizeProbe = probe ?? defaultDirectUploadSizeProbe;
+  }
 
   setToken(token: string | null) {
     this.token = token;
@@ -1486,6 +1582,23 @@ class ApiClient {
         body: JSON.stringify({ preferences }),
       },
       { endpoint: "updateNotificationPreferences" },
+    );
+  }
+
+  /** Answer the one-time auto-archive question for every workspace where it is
+   *  pending (`POST /api/notification-preferences/auto-archive-prompt`). */
+  async resolveAutoArchivePrompt(
+    preferences: NotificationPreferences,
+  ): Promise<NotificationPreferenceResponse> {
+    return this.fetchValidatedWith(
+      "/api/notification-preferences/auto-archive-prompt",
+      NotificationPreferenceResponseSchema,
+      EMPTY_NOTIFICATION_PREFERENCES,
+      {
+        method: "POST",
+        body: JSON.stringify({ preferences }),
+      },
+      { endpoint: "POST /api/notification-preferences/auto-archive-prompt" },
     );
   }
 
@@ -4750,22 +4863,108 @@ class ApiClient {
     );
   }
 
-  // GET /api/issues/:id/pull-requests — GitHub PRs linked to the issue via a
-  // routable issue key in the PR title/body/branch (server webhook). Mirrors
-  // web's `api.listIssuePullRequests` (packages/core/api/client.ts:3729).
-  // Returns the `{ pull_requests }` envelope; a failed parse or request
-  // falls back to an empty list so the PR section hides itself (same
-  // defensive default as web's parseWithFallback).
+  // GET /api/issues/:id/pull-requests — GitHub PRs linked to the issue plus
+  // server-computed auto_complete & auto_link decisions. Mirrors web's
+  // `api.listIssuePullRequests` (packages/core/api/client.ts:7477).
   async listIssuePullRequests(
     issueId: string,
     opts?: { signal?: AbortSignal },
-  ): Promise<{ pull_requests: GitHubPullRequest[] }> {
+  ): Promise<IssuePullRequestsResponse> {
     return this.fetchValidated(
       `/api/issues/${issueId}/pull-requests`,
       IssuePullRequestsResponseSchema,
       EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
       { ...opts, endpoint: "GET /api/issues/:id/pull-requests" },
     );
+  }
+
+  /** Link a PR the workspace already mirrors, by pasted URL or by id (undo). */
+  async linkIssuePullRequest(
+    issueId: string,
+    body: { url: string } | { pull_request_id: string },
+  ): Promise<IssuePullRequestsResponse> {
+    return this.fetchValidatedWith(
+      `/api/issues/${issueId}/pull-requests`,
+      IssuePullRequestsResponseSchema,
+      EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+      { endpoint: "POST /api/issues/:id/pull-requests" },
+    );
+  }
+
+  /** Remove a PR from an issue; later webhooks will not link it again. */
+  async unlinkIssuePullRequest(
+    issueId: string,
+    pullRequestId: string,
+  ): Promise<IssuePullRequestsResponse> {
+    return this.fetchValidatedWith(
+      `/api/issues/${issueId}/pull-requests/${pullRequestId}`,
+      IssuePullRequestsResponseSchema,
+      EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
+      { method: "DELETE" },
+      { endpoint: "DELETE /api/issues/:id/pull-requests/:prId" },
+    );
+  }
+
+  /** Turn PR auto-complete off (or back on) for one issue. */
+  async setIssuePRAutoComplete(
+    issueId: string,
+    disabled: boolean,
+  ): Promise<IssuePullRequestsResponse> {
+    return this.fetchValidatedWith(
+      `/api/issues/${issueId}/pr-auto-complete`,
+      IssuePullRequestsResponseSchema,
+      EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
+      {
+        method: "PUT",
+        body: JSON.stringify({ disabled }),
+      },
+      { endpoint: "PUT /api/issues/:id/pr-auto-complete" },
+    );
+  }
+
+  // --- Issue unread marks (`GET /api/issues/unread`, POST read/unread) ---
+
+  /** Every unread mark across all pages; stops on null or repeated cursor. */
+  async listIssueUnread(opts?: {
+    signal?: AbortSignal;
+  }): Promise<IssueUnread[]> {
+    const items: IssueUnread[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const query: string = cursor
+        ? `?cursor=${encodeURIComponent(cursor)}`
+        : "";
+      const raw: unknown = await this.fetch<unknown>(
+        `/api/issues/unread${query}`,
+        { signal: opts?.signal },
+      );
+      const page: { items: IssueUnread[]; next_cursor: string | null } =
+        parseWithFallback(raw, IssueUnreadPageSchema, EMPTY_ISSUE_UNREAD_PAGE, {
+          endpoint: "GET /api/issues/unread",
+        });
+      items.push(...page.items);
+      const next: string | null = page.next_cursor;
+      if (!next || next === cursor || seenCursors.has(next)) {
+        cursor = null;
+      } else {
+        seenCursors.add(next);
+        cursor = next;
+      }
+    } while (cursor);
+    return items;
+  }
+
+  async markIssueRead(issueId: string): Promise<void> {
+    await this.fetch(`/api/issues/${issueId}/read`, { method: "POST" });
+  }
+
+  async markIssueUnread(issueId: string): Promise<void> {
+    await this.fetch(`/api/issues/${issueId}/unread`, { method: "POST" });
   }
 
   // ── Issue environments (MYS-2980) ────────────────────────────────────────
@@ -7089,6 +7288,19 @@ class ApiClient {
     );
   }
 
+  /** Per-run context receipt (`GET /api/tasks/:id/context-receipt`, MUL-9013). */
+  async getTaskContextReceipt(
+    taskId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<TaskContextReceiptResponse> {
+    return this.fetchValidated(
+      `/api/tasks/${taskId}/context-receipt`,
+      TaskContextReceiptResponseSchema,
+      EMPTY_TASK_CONTEXT_RECEIPT_RESPONSE,
+      { ...opts, endpoint: "GET /api/tasks/:id/context-receipt" },
+    );
+  }
+
   // --- Autopilots ---
   //
   // Mirror packages/core/api/client.ts:3499-3560. List/detail/runs are
@@ -7444,9 +7656,190 @@ class ApiClient {
    *
    * So we re-implement the auth + slug + logging shell inline.
    */
+  /**
+   * Uploads an attachment via presigned direct upload (`presign → PUT →
+   * complete`), automatically falling back to legacy multipart
+   * `/api/upload-file` ONLY when the server explicitly declines direct-upload
+   * capability (404 / 405 / 501 `attachment_presign_unsupported`) or when a
+   * virtual URI has unknown byte size before any bytes leave the device.
+   */
   async uploadFile(
     asset: FileAsset,
-    opts?: { issueId?: string; commentId?: string },
+    opts?: { issueId?: string; commentId?: string; chatSessionId?: string },
+    signal?: AbortSignal,
+  ): Promise<Attachment> {
+    try {
+      return await this.uploadFileDirect(asset, opts, signal);
+    } catch (err) {
+      if (!(err instanceof DirectUploadUnavailableError)) throw err;
+      console.log("[api] direct upload unavailable; using multipart endpoint", {
+        reason: err.message,
+      });
+    }
+    return this.uploadFileMultipart(asset, opts, signal);
+  }
+
+  private async uploadFileDirect(
+    asset: FileAsset,
+    opts: { issueId?: string; commentId?: string; chatSessionId?: string } | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<Attachment> {
+    const sizeBytes = resolveUploadSizeBytes(asset.size, () =>
+      this.directUploadSizeProbe(asset.uri),
+    );
+    if (sizeBytes === null) {
+      throw new DirectUploadUnavailableError("file size unknown");
+    }
+    const presign = await this.presignAttachmentUpload(
+      asset,
+      sizeBytes,
+      opts,
+      signal,
+    );
+    await this.putAttachmentObject(presign, asset, sizeBytes, signal);
+    return this.completeAttachmentUpload(presign.attachment_id, signal);
+  }
+
+  private async presignAttachmentUpload(
+    asset: FileAsset,
+    sizeBytes: number,
+    opts: { issueId?: string; commentId?: string; chatSessionId?: string } | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<AttachmentPresignUpload> {
+    const body: Record<string, unknown> = {
+      filename: asset.name,
+      content_type: asset.type || "application/octet-stream",
+      size_bytes: sizeBytes,
+    };
+    if (opts?.issueId) body.issue_id = opts.issueId;
+    if (opts?.commentId) body.comment_id = opts.commentId;
+    if (opts?.chatSessionId) body.chat_session_id = opts.chatSessionId;
+
+    const path = "/api/attachments/presign-upload";
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>(path, {
+        method: "POST",
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (directUploadFallsBack(err.status, err.body)) {
+          throw new DirectUploadUnavailableError(`${err.status} from ${path}`);
+        }
+        throw err;
+      }
+      if (isAbortError(err) || signal?.aborted) throw err;
+      if (err instanceof SyntaxError) {
+        console.warn("[api] presigned upload response was not JSON");
+        throw new Error("Malformed presigned upload response from the server");
+      }
+      throw err;
+    }
+
+    const validated = validatePresignUploadResponse(raw);
+    if (!validated.ok) {
+      console.warn("[api] malformed presigned upload response", {
+        issues: validated.issues,
+      });
+      throw new Error(validated.message);
+    }
+    return validated.data;
+  }
+
+  /**
+   * Streams the file directly to object storage without any Multica auth,
+   * cookie, or workspace headers, and never logs or interpolates `upload_url`.
+   */
+  private async putAttachmentObject(
+    presign: AttachmentPresignUpload,
+    asset: FileAsset,
+    sizeBytes: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const headers = filterPresignPutHeaders(presign.headers);
+    const rid = createRequestId();
+    const start = Date.now();
+    console.log("[api] → PUT object storage", { rid, bytes: sizeBytes });
+
+    let status: number;
+    try {
+      const result = await this.directUploadPut({
+        uploadUrl: presign.upload_url,
+        fileUri: asset.uri,
+        headers,
+        signal,
+      });
+      status = result.status;
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw err;
+      console.error("[api] ← PUT object storage failed", {
+        rid,
+        duration: `${Date.now() - start}ms`,
+      });
+      throw new Error(
+        "Upload to storage failed: the request could not be completed",
+      );
+    }
+
+    if (status < 200 || status >= 300) {
+      console.error(`[api] ← ${status} PUT object storage`, {
+        rid,
+        duration: `${Date.now() - start}ms`,
+      });
+      throw new Error(`Upload to storage failed: ${status}`);
+    }
+    console.log(`[api] ← ${status} PUT object storage`, {
+      rid,
+      duration: `${Date.now() - start}ms`,
+    });
+  }
+
+  /**
+   * Publishes the staged object. Idempotent: retries transport failures and
+   * 5xx up to 3 times with linear backoff; 4xx fails immediately.
+   */
+  private async completeAttachmentUpload(
+    attachmentId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Attachment> {
+    const path = `/api/attachments/${encodeURIComponent(attachmentId)}/complete-upload`;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= COMPLETE_UPLOAD_ATTEMPTS; attempt += 1) {
+      if (attempt > 1) {
+        await delayAbortable(COMPLETE_UPLOAD_RETRY_MS * (attempt - 1), signal);
+      }
+      try {
+        const raw = await this.fetch<unknown>(path, { method: "POST", signal });
+        const parsed = AttachmentSchema.safeParse(raw);
+        if (!parsed.success || !parsed.data.id) {
+          throw new Error(
+            "complete-upload response did not name the attachment",
+          );
+        }
+        return parsed.data;
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) throw err;
+        if (!isCompleteUploadRetryable(err)) throw err;
+        lastError = err;
+        console.warn("[api] complete-upload failed; retrying", {
+          attempt,
+          status: err instanceof ApiError ? err.status : "network",
+        });
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Upload could not be completed");
+  }
+
+  /** Legacy whole-file-through-the-API multipart upload fallback. */
+  private async uploadFileMultipart(
+    asset: FileAsset,
+    opts?: { issueId?: string; commentId?: string; chatSessionId?: string },
+    signal?: AbortSignal,
   ): Promise<Attachment> {
     const rid = createRequestId();
     const start = Date.now();
@@ -7470,6 +7863,7 @@ class ApiClient {
     );
     if (opts?.issueId) formData.append("issue_id", opts.issueId);
     if (opts?.commentId) formData.append("comment_id", opts.commentId);
+    if (opts?.chatSessionId) formData.append("chat_session_id", opts.chatSessionId);
 
     console.log(`[api] → POST ${path}`, { rid, filename: asset.name });
 
@@ -7477,6 +7871,7 @@ class ApiClient {
       method: "POST",
       headers,
       body: formData,
+      signal,
     });
     const duration = Date.now() - start;
 
@@ -7774,11 +8169,11 @@ class ApiClient {
     const start = Date.now();
     console.log(`[api] → GET ${absUrl}`, { rid: createRequestId() });
 
-    let resumable: ReturnType<typeof createDownloadResumable>;
+    let resumable: ReturnType<typeof LegacyFileSystem.createDownloadResumable>;
     let transfer: ReturnType<typeof resumable.downloadAsync>;
     try {
       directory?.create({ idempotent: true });
-      resumable = createDownloadResumable(
+      resumable = LegacyFileSystem.createDownloadResumable(
         absUrl,
         destination,
         { headers },

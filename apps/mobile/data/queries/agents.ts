@@ -120,3 +120,27 @@ export const agentBuilderSessionListOptions = (wsId: string | null) =>
     queryFn: () => api.listAgentBuilderSessions(),
     enabled: !!wsId,
   });
+
+export const taskContextReceiptKeys = {
+  all: (wsId: string | null) =>
+    ["workspaces", wsId, "task-context-receipt"] as const,
+  detail: (wsId: string | null, taskId: string) =>
+    [...taskContextReceiptKeys.all(wsId), taskId] as const,
+};
+
+/**
+ * A run's context receipt (MUL-9013): `GET /api/tasks/:id/context-receipt`.
+ * Written once before launch (and again on fresh-session retry), so a 60s
+ * staleTime matches web (`packages/core/agents/queries.ts:224-231`).
+ */
+export function taskContextReceiptOptions(
+  wsId: string | null,
+  taskId: string,
+) {
+  return queryOptions({
+    queryKey: taskContextReceiptKeys.detail(wsId, taskId),
+    queryFn: ({ signal }) => api.getTaskContextReceipt(taskId, { signal }),
+    enabled: !!wsId && !!taskId,
+    staleTime: 60_000,
+  });
+}

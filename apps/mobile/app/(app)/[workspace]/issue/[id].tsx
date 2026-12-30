@@ -80,6 +80,12 @@ import { formatSnoozeTime } from "@/lib/snooze-time";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
+import { useIssueUnread } from "@/data/queries/issue-unread";
+import {
+  useMarkIssueRead,
+  useMarkIssueUnread,
+} from "@/data/mutations/issue-unread";
+import { useMarkIssueReadWhileViewing } from "@/lib/use-mark-issue-read-while-viewing";
 import { useAuthStore } from "@/data/auth-store";
 import { useIssueRealtime } from "@/data/realtime/use-issue-realtime";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -821,6 +827,10 @@ export default function IssueDetail() {
     !!pins?.some((p) => p.item_type === "issue" && p.item_id === issue.id);
   const createPin = useCreatePin();
   const deletePin = useDeletePin();
+  const issueUnread = useIssueUnread(wsId, id);
+  const markIssueRead = useMarkIssueRead(wsId);
+  const markIssueUnread = useMarkIssueUnread(wsId);
+  useMarkIssueReadWhileViewing(wsId, id);
   const createSubIssue = useCreateSubIssue();
 
   // "Copy local workdir path" — web parity
@@ -866,6 +876,10 @@ export default function IssueDetail() {
     const actions: ActionEntry[] = [
       { kind: "cancel", label: t("issue.cancel") },
       { kind: isPinned ? "unpin" : "pin", label: isPinned ? t("issue.unpin") : t("issue.pin") },
+      {
+        kind: issueUnread ? "markRead" : "markUnread",
+        label: issueUnread ? t("issueUnread.markRead") : t("issueUnread.markUnread"),
+      },
       ...(!isGuest
         ? [
             {
@@ -972,6 +986,10 @@ export default function IssueDetail() {
           createPin.mutate({ item_type: "issue", item_id: issue.id });
         } else if (kind === "unpin") {
           deletePin.mutate({ itemType: "issue", itemId: issue.id });
+        } else if (kind === "markRead") {
+          markIssueRead.mutate(issue.id);
+        } else if (kind === "markUnread") {
+          markIssueUnread.mutate(issue.id);
         } else if (kind === "snooze") {
           setTimeout(() => setSnoozeSheetOpen(true), 0);
         } else if (kind === "edit") {
@@ -1024,6 +1042,9 @@ export default function IssueDetail() {
     children.data,
     deleteIssue,
     isPinned,
+    issueUnread,
+    markIssueRead,
+    markIssueUnread,
     isGuest,
     activeSnoozeLabel,
     createPin,

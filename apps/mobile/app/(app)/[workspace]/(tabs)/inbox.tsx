@@ -46,6 +46,7 @@ import {
 } from "@/lib/v1-inbox-sections";
 import { InboxArchiveFilterSheet } from "@/components/inbox/inbox-archive-filter-sheet";
 import { InboxArchiveListFooter } from "@/components/inbox/inbox-archive-list-footer";
+import { AutoArchivePromptModal } from "@/components/inbox/auto-archive-prompt-modal";
 import {
   archivedInboxFacetsOptions,
   archivedInboxListOptions,
@@ -330,6 +331,7 @@ export default function Inbox() {
   const [view, setView] = useState<"inbox" | "waiting" | "snoozed" | "archived">("inbox");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [workingSettingsOpen, setWorkingSettingsOpen] = useState(false);
+  const [autoArchivePromptArmed, setAutoArchivePromptArmed] = useState(false);
   const [snoozeSheetTarget, setSnoozeSheetTarget] = useState<{
     itemId: string;
     read?: boolean;
@@ -674,6 +676,7 @@ export default function Inbox() {
   }, [view, archivedLoading, archivedError, emptyReason]);
 
   const onPressItem = useCallback((item: InboxItem) => {
+    setAutoArchivePromptArmed(true);
     if (!item.read && view === "inbox") {
       // Optimistic read flip lives in useMarkInboxRead.onMutate — fires
       // setQueryData synchronously before the cancelQueries await, so the
@@ -1173,7 +1176,12 @@ export default function Inbox() {
               : undefined
           }
         />
-        <ActionToast toast={toast} onDismiss={dismissToast} />
+        <AutoArchivePromptModal
+        key={wsId ?? "none"}
+        wsId={wsId}
+        active={autoArchivePromptArmed}
+      />
+      <ActionToast toast={toast} onDismiss={dismissToast} />
       </View>
     );
   }
@@ -1592,6 +1600,11 @@ export default function Inbox() {
             ? () => handleUnsnoozeFromSheet(true)
             : undefined
         }
+      />
+      <AutoArchivePromptModal
+        key={wsId ?? "none"}
+        wsId={wsId}
+        active={autoArchivePromptArmed}
       />
       <ActionToast toast={toast} onDismiss={dismissToast} />
     </View>

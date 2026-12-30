@@ -13,6 +13,7 @@ import {
   useMutation,
   useQueryClient,
   type MutateOptions,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import type {
@@ -23,7 +24,7 @@ import {
   applyNotificationPreferencePatch,
   deriveNotificationPreferencePatch,
   rollbackNotificationPreferencePatch,
-} from "@multica/core/notification-preferences/patch";
+} from "@/lib/auto-archive-presets";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { notificationPreferenceKeys } from "@/data/queries/notification-preferences";
@@ -75,6 +76,48 @@ function mapMutationOptions(
           options.onSettled?.(data, error, preferences, result, context)
       : undefined,
   };
+}
+
+/**
+ * Updates the active workspace's preference cache after resolving the one-time
+ * auto-archive prompt, then invalidates every workspace's preferences and
+ * issue subscriber queries because the server applies the choice across every
+ * workspace where the prompt was pending.
+ */
+export function applyResolveAutoArchivePromptCache(
+  qc: QueryClient,
+  wsId: string | null,
+  data: NotificationPreferenceResponse,
+) {
+  qc.setQueryData(notificationPreferenceKeys.all(wsId), data);
+}
+
+export function invalidateAfterAutoArchivePrompt(qc: QueryClient) {
+  void qc.invalidateQueries({ queryKey: notificationPreferenceKeys.root() });
+  void qc.invalidateQueries({
+    predicate: (query) =>
+      query.queryKey[0] === "issues" && query.queryKey[2] === "subscribers",
+  });
+}
+
+export function useResolveAutoArchivePrompt() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation<
+    NotificationPreferenceResponse,
+    Error,
+    NotificationPreferences
+  >({
+    mutationFn: (preferences) => api.resolveAutoArchivePrompt(preferences),
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "notif.saveFailed" },
+    onSuccess: (data) => {
+      applyResolveAutoArchivePromptCache(qc, wsId, data);
+    },
+    onSettled: () => {
+      invalidateAfterAutoArchivePrompt(qc);
+    },
+  });
 }
 
 export function useUpdateNotificationPreferences() {

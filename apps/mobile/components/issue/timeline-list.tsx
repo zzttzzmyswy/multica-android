@@ -2289,7 +2289,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
     <View className="mb-1">
       <IssueRelationsSection issue={issue} />
       <IssueDuplicatesSection issueId={issue.id} />
-      <PullRequestList issueId={issue.id} />
+      <PullRequestList issueId={issue.id} identifier={issue.identifier} />
       <IssueEnvironmentsSection issueId={issue.id} />
       <DeliverablesSection
         files={deliverableFiles}

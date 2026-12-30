@@ -1427,6 +1427,7 @@ export const IssueSchema = z.object({
   // banner renders nothing for an absent source, which is the same thing an
   // older backend that never sends it gives.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
+  pr_auto_complete_disabled: z.boolean().optional().catch(undefined),
   created_at: z.string(),
   updated_at: z.string(),
 }).loose();

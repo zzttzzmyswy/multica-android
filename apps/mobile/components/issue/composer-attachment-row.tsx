@@ -70,6 +70,9 @@ export interface ComposerAttachmentItem {
   localUri: string;
   filename: string;
   mimeType: string;
+  /** Original file byte size when reported by the picker; forwarded to
+   *  presigned direct upload on initial upload and retries. */
+  size?: number;
   status: ComposerAttachmentStatus;
   /** Populated when status === "completed" — the server-side attachment id
    *  that the comment mutation will reference via `attachmentIds`. */

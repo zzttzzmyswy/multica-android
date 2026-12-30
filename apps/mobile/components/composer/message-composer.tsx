@@ -125,9 +125,9 @@ interface Props {
   mentionPickerPath: Href;
 
   /** Attachment upload context — forwarded to `api.uploadFile`. Comment
-   *  passes `issueId`; chat omits both (uploads are session-scoped via
-   *  the message id assigned by the server post-send). */
-  uploadContext?: { issueId?: string; commentId?: string };
+   *  passes `issueId`; chat passes `chatSessionId` when bound to a session
+   *  (single-owner constraint: never pass both issueId and chatSessionId). */
+  uploadContext?: { issueId?: string; commentId?: string; chatSessionId?: string };
 
   placeholder?: string;
   pillLabel?: string;
@@ -742,7 +742,7 @@ export function MessageComposer({
   const startUpload = useCallback(
     async (
       localId: string,
-      asset: { uri: string; name: string; type: string },
+      asset: { uri: string; name: string; type: string; size?: number },
     ) => {
       try {
         const result = await api.uploadFile(asset, uploadContext);
@@ -795,6 +795,7 @@ export function MessageComposer({
         localUri: picked.uri,
         filename,
         mimeType,
+        size: picked.fileSize,
         status: "uploading",
       },
     ]);
@@ -803,6 +804,7 @@ export function MessageComposer({
       uri: picked.uri,
       name: filename,
       type: mimeType,
+      size: picked.fileSize,
     });
   }, [startUpload, t]);
 
@@ -827,6 +829,7 @@ export function MessageComposer({
         localUri: picked.uri,
         filename: picked.name,
         mimeType,
+        size: picked.size,
         status: "uploading",
       },
     ]);
@@ -835,6 +838,7 @@ export function MessageComposer({
       uri: picked.uri,
       name: picked.name,
       type: mimeType,
+      size: picked.size,
     });
   }, [startUpload, t]);
 
@@ -857,6 +861,7 @@ export function MessageComposer({
         uri: item.localUri,
         name: item.filename,
         type: item.mimeType,
+        size: item.size,
       });
     },
     [attachments, startUpload],

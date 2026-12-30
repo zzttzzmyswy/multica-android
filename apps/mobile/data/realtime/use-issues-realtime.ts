@@ -25,6 +25,7 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { issueKeys } from "@/data/queries/issue-keys";
+import { refreshIssueUnread } from "@/data/queries/issue-unread";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   patchActorIssuesList,
@@ -60,7 +61,16 @@ export function useIssuesRealtime() {
           removeFromIssuesList(qc, wsId, payload.issue_id);
           removeFromActorIssuesList(qc, wsId, payload.issue_id);
         }),
-        ws.onReconnect(invalidateList),
+        ws.on("issue_unread:changed", (payload) => {
+          const targetWsId = payload.workspace_id || wsId;
+          if (targetWsId) {
+            void refreshIssueUnread(qc, targetWsId);
+          }
+        }),
+        ws.onReconnect(() => {
+          void invalidateList();
+          if (wsId) void refreshIssueUnread(qc, wsId);
+        }),
       ];
     },
     [qc],

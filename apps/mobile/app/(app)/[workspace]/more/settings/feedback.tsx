@@ -112,7 +112,7 @@ export default function FeedbackPage() {
   const uploadFile = useCallback(
     async (
       localId: string,
-      asset: { uri: string; name: string; type: string },
+      asset: { uri: string; name: string; type: string; size?: number },
     ) => {
       try {
         const result = await api.uploadFile(asset);
@@ -167,6 +167,7 @@ export default function FeedbackPage() {
       uri: picked.uri,
       name: picked.name,
       type: mimeType,
+      size: picked.size,
     });
   }, [t, uploadFile]);
 

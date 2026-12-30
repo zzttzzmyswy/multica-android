@@ -279,6 +279,7 @@ export function ImportSquadSheet({ visible, initialArchive, onClose }: Props) {
           uri: picked.uri,
           name: picked.filename,
           type: "application/zip",
+          size: picked.sizeBytes,
         });
         attachmentId = uploaded.id;
         squadName = picked.squadName;

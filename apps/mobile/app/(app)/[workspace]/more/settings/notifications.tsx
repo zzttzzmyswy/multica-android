@@ -23,6 +23,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import type {
+  AutoArchiveKey,
   NotificationGroupKey,
   NotificationPreferences,
 } from "@multica/core/types";
@@ -30,9 +31,23 @@ import { Text } from "@/components/ui/text";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
+import { PickerSheet } from "@/components/issue/pickers/picker-sheet";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { notificationPreferenceOptions } from "@/data/queries/notification-preferences";
-import { useUpdateNotificationPreferences } from "@/data/mutations/notification-preferences";
+import {
+  useResolveAutoArchivePrompt,
+  useUpdateNotificationPreferences,
+} from "@/data/mutations/notification-preferences";
+import {
+  AUTO_ARCHIVE_GROUPS,
+  AUTO_ARCHIVE_PRESETS,
+  AUTO_ARCHIVE_PRESET_ORDER,
+  autoArchiveActionsOn,
+  autoArchivePreferences,
+  autoArchivePreset,
+  notificationPreferenceValue,
+  type AutoArchivePreset,
+} from "@/lib/auto-archive-presets";
 import { useDeviceNotificationStore } from "@/data/stores/device-notification-store";
 import { useTranslation } from "@/lib/i18n/react";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
@@ -48,11 +63,14 @@ import {
   type NotificationPermissionStatus,
 } from "@/lib/native-notifications";
 
-const INBOX_GROUPS: Array<{
-  key: Exclude<NotificationGroupKey, "system_notifications" | "squad_handoffs">;
+const INBOX_GROUPS: {
+  key: Exclude<
+    NotificationGroupKey,
+    "system_notifications" | "squad_handoffs" | "reactions" | "new_issues" | AutoArchiveKey
+  >;
   labelKey: string;
   descriptionKey: string;
-}> = [
+}[] = [
   {
     key: "chat_replies",
     labelKey: "notif.groupChatReplies",
@@ -100,6 +118,9 @@ export default function NotificationsSettingsScreen() {
     notificationPreferenceOptions(wsId),
   );
   const mutation = useUpdateNotificationPreferences();
+  const resolvePrompt = useResolveAutoArchivePrompt();
+  const [autoArchiveCustom, setAutoArchiveCustom] = useState(false);
+  const [presetSheetOpen, setPresetSheetOpen] = useState(false);
 
   const deviceAlertsEnabled = useDeviceNotificationStore(
     (s) => s.deviceAlertsEnabled,
@@ -184,17 +205,81 @@ export default function NotificationsSettingsScreen() {
   const preferences: NotificationPreferences = data?.preferences ?? {};
 
   const onToggle = (key: NotificationGroupKey, enabled: boolean) => {
-    const next: NotificationPreferences = { ...preferences };
-    if (enabled) {
-      // Default is "all" — omitting the key keeps the object clean.
-      delete next[key];
-    } else {
-      next[key] = "muted";
-    }
-    mutation.mutate(next);
+    mutation.mutate({ ...preferences, [key]: enabled ? "all" : "muted" });
   };
 
-  const systemEnabled = preferences.system_notifications !== "muted";
+  const autoArchiveOn = autoArchiveActionsOn(preferences);
+  const autoArchiveChoice: AutoArchivePreset | "custom" = autoArchiveCustom
+    ? "custom"
+    : autoArchivePreset(preferences);
+
+  const saveAutoArchive = (on: readonly AutoArchiveKey[]) => {
+    const values = autoArchivePreferences(on);
+    if (data?.auto_archive_prompt) {
+      resolvePrompt.mutate(values);
+    } else {
+      mutation.mutate({ ...preferences, ...values });
+    }
+  };
+
+  const handleAutoArchivePreset = (next: AutoArchivePreset | "custom") => {
+    setAutoArchiveCustom(next === "custom");
+    setPresetSheetOpen(false);
+    if (next !== "custom") {
+      saveAutoArchive(AUTO_ARCHIVE_PRESETS[next]);
+    }
+  };
+
+  const handleAutoArchiveAction = (key: AutoArchiveKey, on: boolean) => {
+    setAutoArchiveCustom(true);
+    saveAutoArchive(
+      on
+        ? autoArchiveOn.includes(key)
+          ? autoArchiveOn
+          : [...autoArchiveOn, key]
+        : autoArchiveOn.filter((k) => k !== key),
+    );
+  };
+
+  const presetLabel = (choice: AutoArchivePreset | "custom"): string => {
+    switch (choice) {
+      case "handled":
+        return t("notif.leaving.presetHandled");
+      case "completed":
+        return t("notif.leaving.presetCompleted");
+      case "never":
+        return t("notif.leaving.presetNever");
+      case "custom":
+        return t("notif.leaving.presetCustom");
+    }
+  };
+
+  const actionLabelKey = (label: string): string => {
+    switch (label) {
+      case "completed":
+        return "notif.leaving.actionCompleted";
+      case "agentTrigger":
+        return "notif.leaving.actionAgentTrigger";
+      case "comment":
+        return "notif.leaving.actionComment";
+      case "status":
+        return "notif.leaving.actionStatus";
+      case "assignee":
+        return "notif.leaving.actionAssignee";
+      case "priority":
+        return "notif.leaving.actionPriority";
+      case "project":
+        return "notif.leaving.actionProject";
+      case "dates":
+        return "notif.leaving.actionDates";
+      case "labels":
+      default:
+        return "notif.leaving.actionLabels";
+    }
+  };
+
+  const systemEnabled =
+    notificationPreferenceValue(preferences, "system_notifications") !== "muted";
 
   if (isLoading) {
     return (
@@ -410,7 +495,8 @@ export default function NotificationsSettingsScreen() {
         description={t("notif.inboxDescription")}
       >
         {INBOX_GROUPS.map((group, idx) => {
-          const enabled = preferences[group.key] !== "muted";
+          const enabled =
+            notificationPreferenceValue(preferences, group.key) !== "muted";
           const isLast = idx === INBOX_GROUPS.length - 1;
           return (
             <View key={group.key}>
@@ -433,7 +519,12 @@ export default function NotificationsSettingsScreen() {
                       </Text>
                     </View>
                     <Switch
-                      checked={preferences.squad_handoffs !== "muted"}
+                      checked={
+                        notificationPreferenceValue(
+                          preferences,
+                          "squad_handoffs",
+                        ) !== "muted"
+                      }
                       onCheckedChange={(checked) =>
                         onToggle("squad_handoffs", checked)
                       }
@@ -447,6 +538,127 @@ export default function NotificationsSettingsScreen() {
           );
         })}
       </Section>
+
+      <Section
+        title={t("notif.leaving.title")}
+        description={t("notif.leaving.autoDescription")}
+      >
+        <Pressable
+          onPress={() => setPresetSheetOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={t("notif.leaving.autoLabel")}
+          className="flex-row items-center justify-between px-4 py-3.5 gap-3 active:bg-secondary"
+        >
+          <View className="flex-1 min-w-0">
+            <Text className="text-title-sm font-medium text-foreground">
+              {t("notif.leaving.autoLabel")}
+            </Text>
+          </View>
+          <View className="flex-row items-center gap-1.5 shrink-0">
+            <Text className="text-caption font-medium text-primary">
+              {presetLabel(autoArchiveChoice)}
+            </Text>
+            <Ionicons
+              name="chevron-forward"
+              size={15}
+              color={palette.mutedForeground}
+            />
+          </View>
+        </Pressable>
+
+        {autoArchiveChoice === "custom" ? (
+          <>
+            <Separator />
+            <View className="px-4 py-3 gap-4">
+              {AUTO_ARCHIVE_GROUPS.map((group) => (
+                <View key={group.key} className="gap-2">
+                  <Text className="text-caption font-medium text-muted-foreground">
+                    {group.key === "settle"
+                      ? t("notif.leaving.groupSettle")
+                      : t("notif.leaving.groupTidy")}
+                  </Text>
+                  <View className="rounded-md border border-border overflow-hidden">
+                    {group.actions.map((action, idx) => {
+                      const on = autoArchiveOn.includes(action.key);
+                      const label = t(actionLabelKey(action.label));
+                      return (
+                        <View key={action.key}>
+                          {idx > 0 ? <Separator /> : null}
+                          <View className="flex-row items-center justify-between px-3 py-2.5 gap-3">
+                            <Text className="text-body text-foreground">
+                              {label}
+                            </Text>
+                            <Switch
+                              checked={on}
+                              onCheckedChange={(checked) =>
+                                handleAutoArchiveAction(action.key, checked)
+                              }
+                              accessibilityLabel={label}
+                            />
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
+      </Section>
+
+      <PickerSheet
+        title={t("notif.leaving.autoLabel")}
+        visible={presetSheetOpen}
+        onClose={() => setPresetSheetOpen(false)}
+      >
+        <View className="px-4 py-3 gap-1">
+          {AUTO_ARCHIVE_PRESET_ORDER.map((preset) => {
+            const selected = autoArchiveChoice === preset;
+            return (
+              <Pressable
+                key={preset}
+                onPress={() => handleAutoArchivePreset(preset)}
+                accessibilityRole="button"
+                className="flex-row items-center justify-between px-2 py-3 rounded-md active:bg-secondary"
+              >
+                <View className="flex-row items-center gap-2">
+                  <Text className="text-body text-foreground">
+                    {presetLabel(preset)}
+                  </Text>
+                  {preset === "handled" ? (
+                    <View className="rounded-full bg-secondary px-2 py-0.5">
+                      <Text className="text-micro font-medium text-muted-foreground">
+                        {t("notif.leaving.recommended")}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                {selected ? (
+                  <Ionicons
+                    name="checkmark"
+                    size={18}
+                    color={palette.primary}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+          <Separator />
+          <Pressable
+            onPress={() => handleAutoArchivePreset("custom")}
+            accessibilityRole="button"
+            className="flex-row items-center justify-between px-2 py-3 rounded-md active:bg-secondary"
+          >
+            <Text className="text-body text-foreground">
+              {t("notif.leaving.presetCustomItem")}
+            </Text>
+            {autoArchiveChoice === "custom" ? (
+              <Ionicons name="checkmark" size={18} color={palette.primary} />
+            ) : null}
+          </Pressable>
+        </View>
+      </PickerSheet>
 
       <Section
         title={t("notif.systemTitle")}
