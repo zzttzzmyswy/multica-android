@@ -95,6 +95,7 @@ import {
   AgentQuestionBody,
 } from "./agent-question-card";
 import { CommentReplyActions } from "./comment-reply-actions";
+import { AppCallChips } from "./app-call-chips";
 import {
   actorNameText,
   joinedActorNames,
@@ -2013,6 +2014,9 @@ function CommentBodyView({
             content={entry.content}
             source={downloadSource}
           />
+          {entry.actor_type === "agent" && entry.source_task_id ? (
+            <AppCallChips issueId={issueId} taskId={entry.source_task_id} />
+          ) : null}
           {failed ? (
             <FailedActions
               issueId={issueId}

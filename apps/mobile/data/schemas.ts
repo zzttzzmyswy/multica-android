@@ -160,6 +160,35 @@ import type {
   TwoFactorPasskey,
   TwoFactorStatus,
   TwoFactorTotpSetup,
+  AppAccountScope,
+  AppAccessLevel,
+  AppActionClass,
+  AppActionPolicy,
+  AppCatalogMode,
+  AppConnection,
+  AgentApp,
+  AppsOverview,
+  PersonalAppImpact,
+  AppCatalogEntry,
+  AppCatalogResponse,
+  AppRule,
+  AppToolCall,
+  TeamAppImpact,
+  AppRequest,
+  AppRequestList,
+  IssueAppCall,
+  LarkDomainPreset,
+  LarkDomainsResponse,
+  LarkRegisterBeginResponse,
+  LarkRegisterPollResponse,
+  LarkManualAppResponse,
+  LarkAuthBeginResponse,
+  LarkAuthPollResponse,
+  AppCallUsage,
+  ComposioToolkit,
+  ComposioConnectInitResponse,
+  WorkspaceFeatures,
+  WorkspaceFeatureState,
 } from "@multica/core/types";
 import type { CloudRuntimeNode } from "@multica/core/runtimes";
 import type { RenewalResponse as RefreshSessionResponse } from "@/lib/session-renewal-policy";
@@ -5104,3 +5133,501 @@ export function parseTwoFactorRequired(
   const { challenge, methods, expires_in } = result.data;
   return { challenge, methods, expiresIn: expires_in };
 }
+
+// ── Connected Apps, Native Lark / Feishu CLI, App Requests & App Call Quota ──
+// Mirrors web/main `packages/core/api/schemas.ts:6158-6340` and
+// `AppCallUsageSchema` / `WorkspaceFeaturesSchema`. Enum fields fall back to
+// their safest value, `redacted` defaults to `true` (withhold unless explicit),
+// and `.loose()` allows forward-compatible server fields.
+
+const appNullableString = z.string().nullish().transform((v) => v ?? null);
+export const AppAccountScopeSchema: z.ZodType<AppAccountScope> = z
+  .enum(["team", "personal"])
+  .catch("personal");
+export const AppAccessLevelSchema: z.ZodType<AppAccessLevel> = z
+  .enum(["read", "confirm_writes", "write"])
+  .catch("confirm_writes");
+export const AppActionClassSchema: z.ZodType<AppActionClass> = z
+  .enum(["read", "write", "send", "delete", "share"])
+  .catch("send");
+export const AppActionPolicySchema: z.ZodType<AppActionPolicy> = z
+  .enum(["allow", "confirm", "block"])
+  .catch("confirm");
+export const AppCatalogModeSchema: z.ZodType<AppCatalogMode> = z
+  .enum(["all", "curated", "custom"])
+  .catch("curated");
+
+export const AppConnectionMetadataSchema = z
+  .object({
+    brand: z.string().optional().catch(undefined),
+    app_id: z.string().optional().catch(undefined),
+    account_name: z.string().optional().catch(undefined),
+    granted_domains: z.array(z.string()).optional().catch(undefined),
+    granted_scopes: z.array(z.string()).optional().catch(undefined),
+  })
+  .loose();
+
+export const AppConnectionSchema: z.ZodType<AppConnection> = z
+  .object({
+    id: z.string(),
+    toolkit_slug: z.string(),
+    status: z.string().default("active"),
+    connected_by: appNullableString,
+    connected_at: z.string().default(""),
+    last_used_at: appNullableString,
+    actions_blocked: z.boolean().default(false).catch(false),
+    metadata: AppConnectionMetadataSchema.optional().catch(undefined),
+  })
+  .loose();
+
+export const AgentAppSchema: z.ZodType<AgentApp> = z
+  .object({
+    agent_id: z.string(),
+    toolkit_slug: z.string(),
+    account_scope: AppAccountScopeSchema,
+    level: AppAccessLevelSchema,
+  })
+  .loose();
+
+export const AppsOverviewSchema: z.ZodType<AppsOverview> = z
+  .object({
+    catalog_mode: AppCatalogModeSchema,
+    allowed_toolkits: z.array(z.string()).default([]).catch([]),
+    can_manage: z.boolean().default(false).catch(false),
+    team: z.array(AppConnectionSchema).default([]),
+    personal: z.array(AppConnectionSchema).default([]),
+    agent_apps: z.array(AgentAppSchema).default([]),
+    team_requests: z
+      .array(
+        z
+          .object({
+            toolkit_slug: z.string(),
+            requested_by: z.array(z.string()).default([]).catch([]),
+            asked_by: z.array(z.string()).optional().catch(undefined),
+            agent_ids: z.array(z.string()).default([]).catch([]),
+            last_requested_at: z.string().default(""),
+          })
+          .loose(),
+      )
+      .default([])
+      .catch([]),
+  })
+  .loose();
+
+export const EMPTY_APPS_OVERVIEW: AppsOverview = {
+  catalog_mode: "curated",
+  allowed_toolkits: [],
+  can_manage: false,
+  team: [],
+  personal: [],
+  agent_apps: [],
+  team_requests: [],
+};
+
+export const PersonalAppImpactSchema: z.ZodType<PersonalAppImpact> = z
+  .object({
+    agents: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            name: z.string().default(""),
+            workspace_id: z.string().default(""),
+            workspace_name: z.string().default(""),
+            running: z.boolean().default(false).catch(false),
+          })
+          .loose(),
+      )
+      .default([]),
+  })
+  .loose();
+
+export const EMPTY_PERSONAL_APP_IMPACT: PersonalAppImpact = { agents: [] };
+
+export const AppCatalogEntrySchema: z.ZodType<AppCatalogEntry> = z
+  .object({
+    slug: z.string(),
+    name: z.string().default(""),
+    logo: z.string().optional().catch(undefined),
+    category: z.string().optional().catch(undefined),
+    category_id: z.string().optional().catch(undefined),
+    curated: z.boolean().default(false).catch(false),
+    recommended_scope: AppAccountScopeSchema.optional(),
+    allowed: z.boolean().optional().catch(undefined),
+    connect_method: z.enum(["oauth", "key"]).optional().catch(undefined),
+    provider: z.string().optional().catch(undefined),
+  })
+  .loose();
+
+export const AppCatalogResponseSchema: z.ZodType<AppCatalogResponse> = z
+  .object({
+    catalog_mode: AppCatalogModeSchema,
+    apps: z.array(AppCatalogEntrySchema).default([]),
+  })
+  .loose();
+
+export const EMPTY_APP_CATALOG: AppCatalogResponse = {
+  catalog_mode: "curated",
+  apps: [],
+};
+
+export const AppSettingsResponseSchema = z
+  .object({
+    catalog_mode: AppCatalogModeSchema,
+    allowed_toolkits: z.array(z.string()).default([]).catch([]),
+  })
+  .loose();
+
+export const AppRulesResponseSchema: z.ZodType<{ rules: AppRule[] }> = z
+  .object({
+    rules: z
+      .array(
+        z
+          .object({
+            action_class: AppActionClassSchema,
+            policy: AppActionPolicySchema,
+            default_policy: AppActionPolicySchema,
+            custom: z.boolean().default(false).catch(false),
+          })
+          .loose(),
+      )
+      .default([]),
+  })
+  .loose();
+
+export const AppActivityResponseSchema: z.ZodType<{ calls: AppToolCall[] }> = z
+  .object({
+    calls: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            agent_id: z.string(),
+            issue_id: appNullableString,
+            chat_session_id: appNullableString,
+            triggered_by: appNullableString,
+            tool_slug: z.string(),
+            action_class: AppActionClassSchema,
+            outcome: z.string(),
+            error: appNullableString,
+            created_at: z.string(),
+          })
+          .loose(),
+      )
+      .default([]),
+  })
+  .loose();
+
+export const EMPTY_APP_ACTIVITY: { calls: AppToolCall[] } = { calls: [] };
+
+export const TeamAppImpactSchema: z.ZodType<TeamAppImpact> = z
+  .object({
+    agents: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            name: z.string().default(""),
+          })
+          .loose(),
+      )
+      .default([]),
+    active_tasks: z.number().default(0).catch(0),
+    active_autopilots: z.number().default(0).catch(0),
+    pending_requests: z.number().default(0).catch(0),
+  })
+  .loose();
+
+export const EMPTY_TEAM_APP_IMPACT: TeamAppImpact = {
+  agents: [],
+  active_tasks: 0,
+  active_autopilots: 0,
+  pending_requests: 0,
+};
+
+export const AgentAppsResponseSchema: z.ZodType<{ apps: AgentApp[] }> = z
+  .object({
+    apps: z.array(AgentAppSchema).default([]),
+  })
+  .loose();
+
+export const EMPTY_AGENT_APPS: { apps: AgentApp[] } = { apps: [] };
+
+export const AppRequestSchema: z.ZodType<AppRequest> = z
+  .object({
+    id: z.string(),
+    kind: z.enum(["action", "connect"]).catch("action"),
+    status: z.string(),
+    agent_id: z.string(),
+    issue_id: appNullableString,
+    chat_session_id: appNullableString,
+    approver_user_id: z.string(),
+    account_scope: AppAccountScopeSchema,
+    toolkit_slug: z.string(),
+    tool_slug: z.string().default(""),
+    action_class: AppActionClassSchema,
+    summary: z.string().default(""),
+    arguments: z.record(z.string(), z.unknown()).optional().catch(undefined),
+    approved_arguments: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .catch(undefined),
+    result: z.unknown().optional(),
+    error: appNullableString,
+    reason: appNullableString,
+    // Withhold arguments & result unless the server explicitly says false.
+    redacted: z.boolean().default(true).catch(true),
+    adds_app: z.boolean().default(false).catch(false),
+    can_decide: z.boolean().optional().catch(undefined),
+    expires_at: z.string(),
+    decided_by: appNullableString,
+    decided_at: appNullableString,
+    created_at: z.string(),
+  })
+  .loose();
+
+export const AppRequestListSchema: z.ZodType<AppRequestList> = z
+  .object({
+    requests: z.array(AppRequestSchema).default([]),
+    next_before: appNullableString,
+  })
+  .loose();
+
+export const EMPTY_APP_REQUEST_LIST: AppRequestList = {
+  requests: [],
+  next_before: null,
+};
+
+export const IssueAppCallsResponseSchema: z.ZodType<{ calls: IssueAppCall[] }> =
+  z
+    .object({
+      calls: z
+        .array(
+          z
+            .object({
+              id: z.string(),
+              task_id: appNullableString,
+              agent_id: z.string(),
+              account_scope: AppAccountScopeSchema,
+              account_owner_user_id: appNullableString,
+              toolkit_slug: z.string(),
+              tool_slug: z.string(),
+              action_class: AppActionClassSchema,
+              outcome: z.string(),
+              request_id: appNullableString,
+              error: appNullableString,
+              created_at: z.string(),
+            })
+            .loose(),
+        )
+        .default([]),
+    })
+    .loose();
+
+export const EMPTY_ISSUE_APP_CALLS: { calls: IssueAppCall[] } = { calls: [] };
+
+export const AppConnectInitSchema: z.ZodType<ComposioConnectInitResponse> = z
+  .object({ redirect_url: z.string().min(1) })
+  .loose();
+
+export const ComposioToolkitSchema: z.ZodType<ComposioToolkit> = z
+  .object({
+    slug: z.string(),
+    name: z.string().default(""),
+    logo: z.string().optional().catch(undefined),
+    category: z.string().optional().catch(undefined),
+    connectable: z.boolean().default(true).catch(true),
+  })
+  .loose();
+
+export const ComposioToolkitListSchema = z
+  .array(ComposioToolkitSchema)
+  .default([]);
+
+export const LarkDomainPresetSchema: z.ZodType<LarkDomainPreset> = z
+  .object({
+    key: z.string().min(1),
+    recommended: z.boolean().catch(false),
+    scopes: z.array(z.string()).catch([]),
+  })
+  .loose();
+
+export const LarkDomainsResponseSchema: z.ZodType<LarkDomainsResponse> = z
+  .object({
+    domains: z.array(LarkDomainPresetSchema).catch([]),
+    existing_app: z
+      .object({
+        brand: z.string().catch("feishu"),
+        app_id: z.string().min(1),
+        status: z.string().catch("active"),
+        account_name: z.string().optional().catch(undefined),
+        granted_domains: z.array(z.string()).optional().catch(undefined),
+        granted_scopes: z.array(z.string()).optional().catch(undefined),
+      })
+      .loose()
+      .nullable()
+      .optional()
+      .transform((v) => v ?? null),
+  })
+  .loose();
+
+export const EMPTY_LARK_DOMAINS_RESPONSE: LarkDomainsResponse = {
+  domains: [],
+  existing_app: null,
+};
+
+export const LarkRegisterBeginResponseSchema: z.ZodType<LarkRegisterBeginResponse> =
+  z
+    .object({
+      session_token: z.string().min(1),
+      verification_url: z.string().min(1),
+      user_code: z.string().optional().catch(undefined),
+      expires_in: z.number().catch(300),
+      interval: z.number().catch(5),
+      brand: z.string().catch("feishu"),
+    })
+    .loose();
+
+export const LarkRegisterPollResponseSchema: z.ZodType<LarkRegisterPollResponse> =
+  z
+    .object({
+      status: z.enum(["pending", "ready", "expired", "denied", "error"]),
+      brand: z.string().optional().catch(undefined),
+      app_id: z.string().optional().catch(undefined),
+      session_token: z.string().optional().catch(undefined),
+      interval: z.number().optional().catch(undefined),
+      message: z.string().optional().catch(undefined),
+    })
+    .loose();
+
+export const LarkManualAppResponseSchema: z.ZodType<LarkManualAppResponse> = z
+  .object({
+    status: z.string().min(1),
+    app_id: z.string().min(1),
+    brand: z.string().min(1),
+  })
+  .loose();
+
+export const LarkAuthBeginResponseSchema: z.ZodType<LarkAuthBeginResponse> = z
+  .object({
+    session_token: z.string().min(1),
+    verification_url: z.string().min(1),
+    user_code: z.string().optional().catch(undefined),
+    expires_in: z.number().catch(300),
+    interval: z.number().catch(5),
+    brand: z.string().catch("feishu"),
+    app_id: z.string().min(1),
+    scopes: z.array(z.string()).optional().catch(undefined),
+    domains: z.array(z.string()).optional().catch(undefined),
+  })
+  .loose();
+
+export const LarkAuthPollResponseSchema: z.ZodType<LarkAuthPollResponse> = z
+  .object({
+    status: z.enum(["pending", "connected", "expired", "denied", "error"]),
+    brand: z.string().optional().catch(undefined),
+    app_id: z.string().optional().catch(undefined),
+    account_name: z.string().optional().catch(undefined),
+    granted_scopes: z.array(z.string()).optional().catch(undefined),
+    granted_domains: z.array(z.string()).optional().catch(undefined),
+    interval: z.number().optional().catch(undefined),
+    message: z.string().optional().catch(undefined),
+    connection: AppConnectionSchema.optional().catch(undefined),
+  })
+  .loose();
+
+export const AppCallUsageSchema: z.ZodType<AppCallUsage> = z
+  .object({
+    action: z.enum(["off", "observe", "enforce"]).catch("off"),
+    used: z.number().int().nonnegative().nullable().catch(null).default(null),
+    limit: z.number().int().nonnegative().nullable().catch(null).default(null),
+    reached: z.boolean().nullable().catch(null).default(null),
+    reset_at: z.string().nullable().catch(null).default(null),
+    members: z
+      .array(
+        z
+          .object({
+            user_id: z.string().nullable().catch(null).default(null),
+            calls: z.number().int().nonnegative(),
+          })
+          .loose(),
+      )
+      .nullable()
+      .catch(null)
+      .default(null),
+  })
+  .loose()
+  .transform(
+    (value): AppCallUsage =>
+      value.action === "off" || value.limit === null || value.used === null
+        ? {
+            action: "off",
+            used: null,
+            limit: null,
+            reached: null,
+            resetAt: null,
+            members: [],
+          }
+        : {
+            action: value.action,
+            used: value.used,
+            limit: value.limit,
+            reached:
+              value.action === "enforce"
+                ? (value.reached ?? value.used >= value.limit)
+                : null,
+            resetAt: value.reset_at,
+            members: (value.members ?? []).map((m) => ({
+              userId: m.user_id,
+              calls: m.calls,
+            })),
+          },
+  );
+
+export const EMPTY_APP_CALL_USAGE: AppCallUsage = {
+  action: "off",
+  used: null,
+  limit: null,
+  reached: null,
+  resetAt: null,
+  members: [],
+};
+
+const WorkspaceFeatureStateSchema = z
+  .object({ state: z.enum(["available", "locked"]).catch("available") })
+  .loose()
+  .transform((value): WorkspaceFeatureState => value.state)
+  .catch("available" as const);
+
+export const WorkspaceFeaturesSchema: z.ZodType<WorkspaceFeatures> = z
+  .object({
+    features: z.record(z.string(), WorkspaceFeatureStateSchema).catch({}),
+    limits: z
+      .object({
+        dashboard_history_days: z
+          .number()
+          .int()
+          .positive()
+          .nullable()
+          .catch(null)
+          .default(null),
+      })
+      .loose()
+      .transform((value) => ({
+        dashboardHistoryDays: value.dashboard_history_days,
+      }))
+      .catch({ dashboardHistoryDays: null })
+      .default({ dashboardHistoryDays: null }),
+  })
+  .loose()
+  .transform(
+    (value): WorkspaceFeatures => ({
+      features: value.features as WorkspaceFeatures["features"],
+      limits: value.limits,
+    }),
+  );
+
+export const EMPTY_WORKSPACE_FEATURES: WorkspaceFeatures = {
+  features: {},
+  limits: { dashboardHistoryDays: null },
+};

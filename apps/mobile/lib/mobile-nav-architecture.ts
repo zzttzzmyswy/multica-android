@@ -96,7 +96,12 @@ export const PRIMARY_TABS: readonly PrimaryTabSpec[] = [
  */
 export const HIDDEN_TAB_ROUTES: readonly HiddenTabRouteName[] = ["pins"] as const;
 
-export type HubBadgeKind = "pins" | "runtimeOffline" | "downloads" | "update";
+export type HubBadgeKind =
+  | "pins"
+  | "runtimeOffline"
+  | "downloads"
+  | "update"
+  | "appsAttention";
 
 export interface HubNavEntry {
   readonly id: string;
@@ -189,6 +194,13 @@ export const HUB_SECTIONS: readonly HubNavSection[] = [
         labelKey: "nav.mcpServers",
         icon: "cube-outline",
         path: "/more/mcp-servers",
+      },
+      {
+        id: "apps",
+        labelKey: "nav.apps",
+        icon: "apps-outline",
+        path: "/more/apps",
+        badgeKind: "appsAttention",
       },
     ],
   },

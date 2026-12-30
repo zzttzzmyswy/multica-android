@@ -7,6 +7,7 @@ import type { TimelineEntry } from "./activity";
 import type { Workspace, MemberWithUser, Invitation } from "./workspace";
 import type { Project } from "./project";
 import type { Label } from "./label";
+import type { AppRequestChangedPayload } from "./connected-apps";
 
 // WebSocket event types (matching Go server protocol/events.go)
 export type WSEventType =
@@ -87,6 +88,8 @@ export type WSEventType =
   | "label:deleted"
   | "issue_labels:changed"
   | "issue_unread:changed"
+  | "app_request:changed"
+  | "app_call:created"
   | "issue_metadata:changed"
   | "issue_properties:changed"
   | "property:created"
@@ -707,6 +710,8 @@ export interface WSEventPayloadMap {
   "doc_folder:deleted": unknown;
   "doc_comment:changed": { doc_id?: string };
   "wakeup:changed": { issue_id?: string };
+  "app_request:changed": AppRequestChangedPayload;
+  "app_call:created": { issue_id?: string | null; toolkit_slug?: string };
 }
 
 /**

@@ -50,6 +50,7 @@ import {
   type HeaderActionKey,
 } from "@/lib/issue-header-actions";
 import { InlineCommentComposer } from "@/components/issue/inline-comment-composer";
+import { IssueAppRequests } from "@/components/apps/app-requests";
 import { OpenQuestionJumpPill } from "@/components/issue/open-question-pill";
 import {
   HIDDEN_OFFSCREEN_QUESTION,
@@ -172,11 +173,20 @@ export default function IssueDetail() {
   // inbox origin so the header can offer the Archive / Unarchive toggle
   // (reversed by the view the row was read in) — see onPressItem in
   // (tabs)/inbox.tsx.
-  const { id, workspace: wsSlug, highlight, h, inbox, inboxView, inboxItemId } =
-    useLocalSearchParams<{
+  const {
+    id,
+    workspace: wsSlug,
+    highlight,
+    highlightRequest,
+    h,
+    inbox,
+    inboxView,
+    inboxItemId,
+  } = useLocalSearchParams<{
     id: string;
     workspace: string;
     highlight?: string;
+    highlightRequest?: string;
     h?: string;
     inbox?: string;
     inboxView?: string;
@@ -1310,6 +1320,7 @@ export default function IssueDetail() {
               onPress={onJumpToOpenQuestion}
             />
           ) : null}
+          <IssueAppRequests issueId={id} highlightId={highlightRequest} />
           <InlineCommentComposer issueId={id} />
         </View>
       )}

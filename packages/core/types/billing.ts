@@ -194,6 +194,11 @@ export interface CreateBillingPortalSessionResponse {
 
 export type WorkspaceSubscriptionInterval = "month" | "year";
 
+export interface WorkspaceEntitlementLimit {
+  mode: "limited" | "unlimited";
+  limit: number | null;
+}
+
 export interface WorkspaceSubscriptionEntitlements {
   workspaceId: string;
   // Deliberately open strings: cloud may add plans and Stripe statuses without
@@ -203,6 +208,12 @@ export interface WorkspaceSubscriptionEntitlements {
   seats: number;
   issueWindow: number | null;
   autopilotRuns: number | null;
+  limits?: {
+    autopilotRuns?: WorkspaceEntitlementLimit | null;
+    storageBytes?: WorkspaceEntitlementLimit | null;
+    dashboardHistoryDays?: WorkspaceEntitlementLimit | null;
+    appToolCalls?: WorkspaceEntitlementLimit | null;
+  };
   currentPeriodEnd: string | null;
   snapshotExpiresAt: string | null;
   version: number;
@@ -267,4 +278,46 @@ export interface WorkspaceSubscriptionSeatReconcileResult {
 
 export interface CreateWorkspaceSubscriptionPortalResponse {
   url: string;
+}
+
+export type PaidFeature =
+  | "private_projects"
+  | "guests"
+  | "agent_invocation_members"
+  | "runtime_member_sharing"
+  | "team_app_accounts"
+  | "skill_access_members"
+  | "secret_scanning";
+
+export type WorkspaceFeatureState = "available" | "locked";
+
+export interface WorkspaceFeatureLimits {
+  dashboardHistoryDays: number | null;
+}
+
+export interface WorkspaceFeatures {
+  features: Partial<Record<PaidFeature, WorkspaceFeatureState>>;
+  limits?: WorkspaceFeatureLimits;
+}
+
+/**
+ * The plan's monthly app call limit (MUL-10047): calls agents send to
+ * connected apps, shared by the workspace. `off` means no limit applies,
+ * which is also every self-hosted workspace; the figures are null then.
+ */
+export interface AppCallUsage {
+  action: "off" | "observe" | "enforce";
+  used: number | null;
+  limit: number | null;
+  /** Set only under enforce: observe never refuses a call. */
+  reached: boolean | null;
+  resetAt: string | null;
+  /** This period's calls per person, for owners and admins; empty otherwise. */
+  members: AppCallMemberUsage[];
+}
+
+export interface AppCallMemberUsage {
+  /** Null for runs no person started. */
+  userId: string | null;
+  calls: number;
 }
