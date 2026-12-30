@@ -11,6 +11,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { api } from "@/data/api";
 
 export const notificationPreferenceKeys = {
+  root: () => ["notification-preferences"] as const,
   all: (wsId: string | null) => ["notification-preferences", wsId] as const,
 };
 

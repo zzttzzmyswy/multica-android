@@ -39,10 +39,7 @@ export interface FileAttachResult {
 export interface UploadContext {
   issueId?: string;
   commentId?: string;
-}
-
-interface PickedAsset extends FileAsset {
-  size?: number;
+  chatSessionId?: string;
 }
 
 export function useFileAttach() {
@@ -51,7 +48,7 @@ export function useFileAttach() {
 
   const upload = useCallback(
     async (
-      asset: PickedAsset,
+      asset: FileAsset,
       ctx?: UploadContext,
     ): Promise<FileAttachResult | null> => {
       if (asset.size != null && asset.size > MAX_FILE_SIZE) {
@@ -101,7 +98,7 @@ export function useFileAttach() {
       // expo-image-picker exposes `fileName` (camelCase) on iOS;
       // fall back to a placeholder so the multipart Content-Disposition
       // is never empty.
-      const asset: PickedAsset = {
+      const asset: FileAsset = {
         uri: picked.uri,
         name: picked.fileName ?? `image-${Date.now()}.jpg`,
         type: picked.mimeType ?? "image/jpeg",
@@ -121,7 +118,7 @@ export function useFileAttach() {
       if (result.canceled) return null;
       const picked = result.assets[0];
       if (!picked) return null;
-      const asset: PickedAsset = {
+      const asset: FileAsset = {
         uri: picked.uri,
         name: picked.name,
         type: picked.mimeType ?? "application/octet-stream",

@@ -193,6 +193,7 @@ export function ChatComposer({
         value={value}
         onChangeText={onChangeText}
         onSubmit={onSubmit}
+        uploadContext={sessionId ? { chatSessionId: sessionId } : undefined}
         expandTrigger={expandTrigger}
         mentionPickerPath={{
           pathname: "/[workspace]/mention-picker",

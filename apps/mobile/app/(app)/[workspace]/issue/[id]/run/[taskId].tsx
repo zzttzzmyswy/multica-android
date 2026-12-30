@@ -17,6 +17,7 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { ActorNameText } from "@/components/ui/actor-name";
 import { RunTranscript } from "@/components/issue/run-transcript";
 import { RunCancelButton } from "@/components/issue/run-cancel-button";
+import { ContextReceiptButton } from "@/components/issue/context-receipt-sheet";
 import { issueTasksOptions } from "@/data/queries/issues";
 import { runTranscriptMessagesOptions } from "@/data/queries/chat";
 import { useRunTranscriptRealtime } from "@/data/realtime/use-run-transcript-realtime";
@@ -108,9 +109,12 @@ export default function RunTranscriptRoute() {
                   ) : null}
                 </View>
               </View>
-              {isCancellable ? (
-                <RunCancelButton taskId={task.id} issueId={issueId} />
-              ) : null}
+              <View className="items-end gap-1.5 shrink-0">
+                <ContextReceiptButton wsId={wsId} taskId={task.id} />
+                {isCancellable ? (
+                  <RunCancelButton taskId={task.id} issueId={issueId} />
+                ) : null}
+              </View>
             </View>
           }
         />

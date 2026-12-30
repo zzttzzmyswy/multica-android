@@ -1,4 +1,4 @@
-export type { Issue, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, IssueDuplicateOf, IssueDuplicates, IssueBlocker, IssueTreeNode, IssueTreeResponse, IssueSourceContext, SourceContextSnapshot, SourceContextIssue, SourceContextComment, SourceContextChangeReason, SourceContextDisplayState, SourceContextAuthorState, SourceContextCurrent, SourceContextChangeDetails, CommentSubIssuePreview, CommentSubIssueLimits, CommentSubIssueMode, CommentSubIssueManualIssue, CommentSubIssueQuickCreate, SourceContextIssueState, SourceContextAnchorState } from "./issue";
+export type { Issue, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, IssueDuplicateOf, IssueDuplicates, IssueBlocker, IssueTreeNode, IssueTreeResponse, IssueSourceContext, SourceContextSnapshot, SourceContextIssue, SourceContextComment, SourceContextChangeReason, SourceContextDisplayState, SourceContextAuthorState, SourceContextCurrent, SourceContextChangeDetails, CommentSubIssuePreview, CommentSubIssueLimits, CommentSubIssueMode, CommentSubIssueManualIssue, CommentSubIssueQuickCreate, SourceContextIssueState, SourceContextAnchorState, IssueUnread, IssueUnreadOutcome } from "./issue";
 export type { IssueStatusEntry, ListIssueStatusesResponse, CreateIssueStatusRequest, UpdateIssueStatusRequest } from "./issue-status";
 export type {
   Agent,
@@ -82,6 +82,10 @@ export type {
   IssueUsageSummary,
   MikaBootstrapResponse,
   AgentConversationStarter,
+  ContextReceiptLoad,
+  ContextReceiptSource,
+  ContextReceipt,
+  TaskContextReceiptResponse,
 } from "./agent";
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES } from "./agent";
 export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo, JoinShareLinkResult, CreateShareLinkRequest } from "./workspace";
@@ -107,7 +111,7 @@ export type {
   SnoozeInboxIssueResponse,
   UnsnoozeInboxIssueResponse,
 } from "./inbox";
-export type { NotificationGroupKey, NotificationGroupValue, NotificationPreferences, NotificationPreferenceResponse } from "./notification-preference";
+export type { AutoArchiveKey, OthersIssuesValue, NotificationGroupKey, NotificationGroupValue, NotificationPreferences, NotificationPreferenceResponse } from "./notification-preference";
 export type {
   AgentQuestion,
   AgentQuestionAnnotation,
@@ -290,6 +294,12 @@ export type {
   GitHubPullRequestMergeable,
   GitHubPullRequestMergeStateStatus,
   GitHubPullRequestState,
+  PullRequestLinkSource,
+  PRAutoCompleteState,
+  PRAutoComplete,
+  PRAutoLinkReason,
+  PRAutoLink,
+  IssuePullRequestsResponse,
   ListGitHubInstallationsResponse,
   GitHubRepository,
   ListGitHubRepositoriesResponse,

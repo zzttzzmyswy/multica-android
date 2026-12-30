@@ -22,8 +22,13 @@ import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
+import { StatusIcon } from "@/components/ui/status-icon";
+import { PickerSheet } from "@/components/issue/pickers/picker-sheet";
 import { githubInstallationsOptions, githubKeys } from "@/data/queries/github";
 import { useDisconnectGitHubInstallation } from "@/data/mutations/github";
+import { useIssueStatuses } from "@/data/queries/issue-statuses";
+import { memberListOptions } from "@/data/queries/members";
+import { useAuthStore } from "@/data/auth-store";
 import { api } from "@/data/api";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useUpdateWorkspace } from "@/data/mutations/workspaces";
@@ -40,10 +45,16 @@ import {
   type ChannelRowState,
 } from "@/lib/integration-channel";
 import {
+  PR_MERGE_STATUS_NONE,
   deriveGitHubSettings,
+  derivePRMergeStatus,
   mergeGitHubSetting,
+  mergePRMergeStatusSetting,
+  prMergeStatusGroups,
   type GitHubSettingsKey,
 } from "@/lib/github-settings";
+import { canManageRole } from "@/lib/member-guards";
+import { useStatusLabel } from "@/lib/status-options";
 import { VCSIntegrationSection } from "@/components/settings/vcs-integration-section";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { getWebBaseUrl } from "@/data/server-config";
@@ -82,10 +93,46 @@ export default function IntegrationsPage() {
   // `can_manage` comes from the installations response so the UI never
   // claims management rights the server would reject (web github-tab.tsx:64).
   const canManage = githubData?.can_manage === true;
+  const currentUserId = useAuthStore((s) => s.user?.id);
+  const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const currentMember = members.find((m) => m.user_id === currentUserId);
+  const canManagePRMerge = canManage || canManageRole(currentMember?.role);
 
   const { data: workspaces } = useQuery(workspaceListOptions());
   const workspace = workspaces?.find((w) => w.id === wsId);
   const flags = deriveGitHubSettings(workspace);
+  const statusCatalog = useIssueStatuses(wsId);
+  const statusLabel = useStatusLabel(wsId);
+  const prMergeGroups = prMergeStatusGroups(statusCatalog.activeStatuses);
+  const storedPRMergeStatus = derivePRMergeStatus(workspace);
+  const prMergeStatusValue =
+    !statusCatalog.isLoaded ||
+    prMergeGroups.some((g) => g.keys.includes(storedPRMergeStatus))
+      ? storedPRMergeStatus
+      : PR_MERGE_STATUS_NONE;
+  const [prMergeSheetOpen, setPrMergeSheetOpen] = useState(false);
+  const [savingPRMerge, setSavingPRMerge] = useState(false);
+
+  const persistPRMergeStatus = async (next: string) => {
+    if (!workspace || savingPRMerge || next === prMergeStatusValue) {
+      setPrMergeSheetOpen(false);
+      return;
+    }
+    setSavingPRMerge(true);
+    try {
+      await updateWorkspace.mutateAsync({
+        workspaceId: workspace.id,
+        patch: {
+          settings: mergePRMergeStatusSetting(workspace.settings, next),
+        },
+      });
+      setPrMergeSheetOpen(false);
+    } catch {
+      Alert.alert(t("integrations.gh.saveFailed"));
+    } finally {
+      setSavingPRMerge(false);
+    }
+  };
 
   // Real channel state (iteration 169). The four IM rows used to render a
   // hardcoded "not connected", which was a false statement on a deployment
@@ -393,6 +440,60 @@ export default function IntegrationsPage() {
                     persistSetting("github_auto_link_prs_enabled", v)
                   }
                 />
+                <Separator />
+                <Pressable
+                  onPress={() => {
+                    if (canManagePRMerge && !savingPRMerge) {
+                      setPrMergeSheetOpen(true);
+                    }
+                  }}
+                  disabled={!canManagePRMerge || savingPRMerge}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("integrations.prMergeStatus.label")}
+                  className={cn(
+                    "flex-row items-center gap-3 px-4 py-3.5",
+                    canManagePRMerge && !savingPRMerge
+                      ? "active:bg-secondary"
+                      : "opacity-60",
+                  )}
+                >
+                  <View className="size-8 rounded-md bg-secondary items-center justify-center">
+                    <Ionicons name="git-merge-outline" size={16} color={muted} />
+                  </View>
+                  <View className="flex-1 min-w-0 gap-0.5">
+                    <Text className="text-body font-medium text-foreground">
+                      {t("integrations.prMergeStatus.label")}
+                    </Text>
+                    <Text className="text-caption text-muted-foreground mt-0.5">
+                      {t("integrations.prMergeStatus.description")}
+                    </Text>
+                  </View>
+                  <View className="flex-row items-center gap-1.5 shrink-0">
+                    {prMergeStatusValue === PR_MERGE_STATUS_NONE ? (
+                      <Ionicons name="ban-outline" size={14} color={muted} />
+                    ) : (
+                      <StatusIcon
+                        status={prMergeStatusValue}
+                        category={statusCatalog.entryOf(prMergeStatusValue)?.category}
+                        color={
+                          statusCatalog.entryOf(prMergeStatusValue)?.is_system
+                            ? undefined
+                            : (statusCatalog.entryOf(prMergeStatusValue)?.color ??
+                              undefined)
+                        }
+                        size={14}
+                      />
+                    )}
+                    <Text className="text-caption font-medium text-foreground">
+                      {prMergeStatusValue === PR_MERGE_STATUS_NONE
+                        ? t("integrations.prMergeStatus.none")
+                        : statusLabel(prMergeStatusValue)}
+                    </Text>
+                    {canManagePRMerge ? (
+                      <Ionicons name="chevron-forward" size={14} color={muted} />
+                    ) : null}
+                  </View>
+                </Pressable>
               </View>
               {!canManage ? (
                 <Text className="text-caption text-muted-foreground/70 px-1">
@@ -401,6 +502,76 @@ export default function IntegrationsPage() {
               ) : null}
             </View>
           ) : null}
+
+          <PickerSheet
+            title={t("integrations.prMergeStatus.label")}
+            visible={prMergeSheetOpen}
+            onClose={() => setPrMergeSheetOpen(false)}
+          >
+            <ScrollView className="px-4 py-3">
+              <Pressable
+                onPress={() => void persistPRMergeStatus(PR_MERGE_STATUS_NONE)}
+                disabled={savingPRMerge}
+                accessibilityRole="button"
+                className="flex-row items-center justify-between py-3 px-2 rounded-md active:bg-secondary"
+              >
+                <View className="flex-row items-center gap-2.5">
+                  <Ionicons name="ban-outline" size={16} color={muted} />
+                  <Text className="text-body text-foreground">
+                    {t("integrations.prMergeStatus.none")}
+                  </Text>
+                </View>
+                {prMergeStatusValue === PR_MERGE_STATUS_NONE ? (
+                  <Ionicons name="checkmark" size={18} color={theme.primary} />
+                ) : null}
+              </Pressable>
+              {prMergeGroups.map((group) => (
+                <View key={group.groupKey} className="mt-2 border-t border-border pt-2">
+                  <Text className="px-2 pb-1 text-micro uppercase tracking-wider text-muted-foreground">
+                    {group.groupKey === "started"
+                      ? t("integrations.prMergeStatus.groupStarted")
+                      : t("integrations.prMergeStatus.groupDone")}
+                  </Text>
+                  {group.keys.map((key) => {
+                    const entry = statusCatalog.entryOf(key);
+                    const selected = prMergeStatusValue === key;
+                    return (
+                      <Pressable
+                        key={key}
+                        onPress={() => void persistPRMergeStatus(key)}
+                        disabled={savingPRMerge}
+                        accessibilityRole="button"
+                        className="flex-row items-center justify-between py-3 px-2 rounded-md active:bg-secondary"
+                      >
+                        <View className="flex-row items-center gap-2.5">
+                          <StatusIcon
+                            status={key}
+                            category={entry?.category}
+                            color={
+                              entry?.is_system
+                                ? undefined
+                                : (entry?.color ?? undefined)
+                            }
+                            size={16}
+                          />
+                          <Text className="text-body text-foreground">
+                            {statusLabel(key)}
+                          </Text>
+                        </View>
+                        {selected ? (
+                          <Ionicons
+                            name="checkmark"
+                            size={18}
+                            color={theme.primary}
+                          />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </ScrollView>
+          </PickerSheet>
 
           {/* Other channel rows. The status line is the channel's real state
               (lib/integration-channel); only the action stays an outbound

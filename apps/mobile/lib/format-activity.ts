@@ -95,10 +95,23 @@ export function formatActivity(
     case "created":
       return translate("activity.created");
     case "status_changed":
+      if (details.source === "pr_automation" && details.pull_requests) {
+        return translate("activity.statusChangedPr", {
+          from: statusName(details.from, statusLabel),
+          to: statusName(details.to, statusLabel),
+          prs: details.pull_requests,
+        });
+      }
       return translate("activity.statusChanged", {
         from: statusName(details.from, statusLabel),
         to: statusName(details.to, statusLabel),
       });
+    case "pr_auto_complete_changed": {
+      const rawDetails = (entry.details ?? {}) as Record<string, unknown>;
+      return rawDetails.disabled === true
+        ? translate("activity.prAutoCompleteDisabled")
+        : translate("activity.prAutoCompleteEnabled");
+    }
     case "priority_changed":
       return translate("activity.priorityChanged", {
         from: priorityName(details.from),

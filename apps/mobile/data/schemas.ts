@@ -58,6 +58,9 @@ import type {
   IssueTreeNode,
   IssueTreeResponse,
   IssueTriggerPreview,
+  IssueUnread,
+  IssuePullRequestsResponse,
+  TaskContextReceiptResponse,
   IssueWorkflowHandlerType,
   IssueWorkflow,
   IssueWorkflowDryRunResponse,
@@ -176,6 +179,11 @@ import {
  *  is even looser (only `id`); mobile validates more because the upload
  *  flow inserts `url` directly into editable text and an empty `url` would
  *  produce a broken link the user only notices after submit. */
+export {
+  AttachmentPresignUploadSchema,
+  type AttachmentPresignUpload,
+} from "@/lib/direct-upload";
+
 export const AttachmentSchema: z.ZodType<Attachment> = z.object({
   id: z.string(),
   workspace_id: z.string().default(""),
@@ -458,11 +466,36 @@ export const EMPTY_COMMENT_TRIGGER_PREVIEW: CommentTriggerPreview = {
 export const NotificationPreferenceResponseSchema = z.object({
   workspace_id: z.string().default(""),
   preferences: z.record(z.string(), z.string()).default({}),
+  auto_archive_prompt: z.boolean().optional().catch(undefined),
 }).loose();
 export const EMPTY_NOTIFICATION_PREFERENCES = {
   workspace_id: "",
   preferences: {},
 } as const;
+
+// The viewer's unread issues (`GET /api/issues/unread`). `outcome` stays a
+// string so future kinds still light the dot; malformed JSON degrades to empty.
+export const IssueUnreadSchema = z.object({
+  issue_id: z.string(),
+  outcome: z.string(),
+  agent_id: z.string().nullish().transform((v) => v ?? null),
+  task_id: z.string().nullish().transform((v) => v ?? null),
+  comment_id: z.string().nullish().transform((v) => v ?? null),
+  created_at: z.string(),
+}).loose();
+
+export const IssueUnreadPageSchema = z.object({
+  items: z.array(IssueUnreadSchema),
+  next_cursor: z.string().nullish().transform((v) => v ?? null),
+}).loose();
+
+export const EMPTY_ISSUE_UNREAD_PAGE: {
+  items: IssueUnread[];
+  next_cursor: string | null;
+} = {
+  items: [],
+  next_cursor: null,
+};
 
 export const LabelSchema = z.object({
   id: z.string(),
@@ -1581,6 +1614,52 @@ export const TaskMessagePayloadSchema: z.ZodType<TaskMessagePayload> = z.object(
 export const TaskMessageListSchema = z.array(TaskMessagePayloadSchema).default([]);
 
 export const EMPTY_TASK_MESSAGE_LIST: TaskMessagePayload[] = [];
+
+// Context receipt (`GET /api/tasks/:id/context-receipt`, MUL-9013). Lenient:
+// unknown enum values pass through as strings, and a malformed row is dropped
+// rather than failing the whole receipt.
+const ContextReceiptSourceSchema = z.object({
+  kind: z.string(),
+  name: z.string().optional(),
+  bytes: z.number().catch(0),
+  sha256: z.string().optional(),
+  delivery: z.string().catch(""),
+  path: z.string().optional(),
+  load: z.string().catch("unverified"),
+  verified_version: z.string().optional(),
+  parent: z.string().optional(),
+}).loose();
+
+const ContextReceiptSchema = z.object({
+  schema_version: z.number().catch(1),
+  runtime: z.string().catch(""),
+  runtime_version: z.string().optional(),
+  model: z.string().optional(),
+  prompt_bytes: z.number().catch(0),
+  brief_bytes: z.number().catch(0),
+  brief_delivery: z.string().catch(""),
+  resumed_session: z.boolean().catch(false),
+  fresh_retry: z.boolean().optional().catch(undefined),
+  mcp_servers: z.array(z.string()).catch([]),
+  sources: z
+    .array(z.unknown())
+    .catch([])
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const parsed = ContextReceiptSourceSchema.safeParse(row);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+}).loose();
+
+export const TaskContextReceiptResponseSchema = z.object({
+  receipt: ContextReceiptSchema.nullable().catch(null),
+  recorded_at: z.string().optional(),
+}).loose();
+
+export const EMPTY_TASK_CONTEXT_RECEIPT_RESPONSE: TaskContextReceiptResponse = {
+  receipt: null,
+};
 
 // =====================================================
 // Interactive Issue Tree (`GET /api/issues/:id/tree`)
@@ -3178,6 +3257,7 @@ export const GitHubPullRequestSchema = z.object({
   closed_at: z.string().nullable(),
   pr_created_at: z.string(),
   pr_updated_at: z.string(),
+  link_source: z.string().optional().catch(undefined),
   mergeable: z.string().nullable().optional(),
   merge_state_status: z.string().nullable().optional(),
   snapshot_available: z.boolean().optional(),
@@ -3197,17 +3277,32 @@ export const GitHubPullRequestSchema = z.object({
   changed_files: z.number().optional().default(0),
 }).loose();
 
+export const PRAutoCompleteSchema = z.object({
+  state: z.string(),
+  pull_request_ids: z.array(z.string()).default([]),
+  issue_disabled: z.boolean().default(false),
+  workspace_enabled: z.boolean().default(true),
+  target_status: z.string().optional().catch(undefined),
+}).loose();
+
+export const PRAutoLinkSchema = z.object({
+  active: z.boolean(),
+  reason: z.string().optional().catch(undefined),
+}).loose();
+
 export const IssuePullRequestsResponseSchema = z.object({
   pull_requests: z.array(GitHubPullRequestSchema).default([]),
+  auto_complete: PRAutoCompleteSchema.nullable().optional().default(null).catch(null),
+  auto_link: PRAutoLinkSchema.nullable().optional().default(null).catch(null),
 }).loose();
 
 // Fallback for the pull-requests response when the shape drifts or the
 // request fails — an empty list hides the section (same as web's
 // EMPTY_ISSUE_PULL_REQUESTS_RESPONSE).
-export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: {
-  pull_requests: import("@multica/core/types").GitHubPullRequest[];
-} = {
+export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   pull_requests: [],
+  auto_complete: null,
+  auto_link: null,
 };
 
 // ---------------------------------------------------------------------------

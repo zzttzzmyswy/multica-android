@@ -114,6 +114,10 @@ describe("IssuePullRequestsResponseSchema", () => {
   });
 
   it("matches the empty fallback shape", () => {
-    expect(EMPTY_ISSUE_PULL_REQUESTS_RESPONSE).toEqual({ pull_requests: [] });
+    expect(EMPTY_ISSUE_PULL_REQUESTS_RESPONSE).toEqual({
+      pull_requests: [],
+      auto_complete: null,
+      auto_link: null,
+    });
   });
 });

@@ -17,6 +17,7 @@ import { router } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useQuery } from "@tanstack/react-query";
 import type { PinnedItem, User, Workspace } from "@multica/core/types";
+import { IssueUnreadDot } from "@/components/issue/issue-unread-dot";
 import { Text } from "@/components/ui/text";
 import { WorkspaceAvatar } from "@/components/workspace/workspace-avatar";
 import { workspaceListOptions } from "@/data/queries/workspaces";
@@ -407,6 +408,7 @@ const PinnedQuickChip = memo(function PinnedQuickChip({
       className="max-w-[200px] flex-row items-center gap-1.5 rounded-full border border-border/80 bg-surface-1 px-3 py-2 active:bg-secondary"
     >
       <Ionicons name={icon} size={14} color={iconColor} />
+      {isIssue ? <IssueUnreadDot issueId={pin.item_id} compact /> : null}
       <Text className="text-caption font-medium text-foreground" numberOfLines={1}>
         {label}
       </Text>
