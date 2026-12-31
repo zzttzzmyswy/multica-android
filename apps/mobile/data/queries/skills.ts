@@ -12,6 +12,10 @@ export const skillKeys = {
   all: (wsId: string | null) => ["skills", wsId] as const,
   detail: (wsId: string | null, id: string) =>
     [...skillKeys.all(wsId), "detail", id] as const,
+  versions: (wsId: string | null, id: string) =>
+    [...skillKeys.detail(wsId, id), "versions"] as const,
+  versionDetail: (wsId: string | null, id: string, version: number | null) =>
+    [...skillKeys.versions(wsId, id), version] as const,
 };
 
 export const skillListOptions = (wsId: string | null) =>
@@ -26,4 +30,24 @@ export const skillDetailOptions = (wsId: string | null, id: string) =>
     queryKey: skillKeys.detail(wsId, id),
     queryFn: () => api.getSkill(id),
     enabled: !!wsId && !!id,
+  });
+
+export const skillVersionsOptions = (wsId: string | null, id: string) =>
+  queryOptions({
+    queryKey: skillKeys.versions(wsId, id),
+    queryFn: () => api.listSkillVersions(id),
+    enabled: !!wsId && !!id,
+  });
+
+export const skillVersionDetailOptions = (
+  wsId: string | null,
+  id: string,
+  version: number | null,
+) =>
+  queryOptions({
+    queryKey: skillKeys.versionDetail(wsId, id, version),
+    queryFn: () => api.getSkillVersion(id, version!),
+    enabled: !!wsId && !!id && version !== null,
+    // Saved versions are immutable snapshots.
+    staleTime: Infinity,
   });

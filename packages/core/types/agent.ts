@@ -92,6 +92,8 @@ export interface RuntimeDevice {
    * a missing value as `null` (built-in).
    */
   profile_id?: string | null;
+  /** Optional concurrency cap enforced across all agents on this runtime. */
+  max_concurrent_tasks?: number | null;
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
@@ -323,6 +325,10 @@ export interface AgentTask {
   dispatched_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  /** Timestamp when an admin cleared this run's persisted transcript log. */
+  transcript_purged_at?: string | null;
+  /** User ID of the admin who purged this run's transcript log. */
+  transcript_purged_by?: string;
   result: unknown;
   error: string | null;
   // Empty string when the task is not in a failed state (the backend uses
@@ -335,6 +341,12 @@ export interface AgentTask {
   // coarse values; `string & {}` admits the rest without collapsing the
   // hints.
   failure_reason?: TaskFailureReason | (string & {}) | "";
+  /** The input comment was edited or deleted, invalidating this run. */
+  cancelled_by_comment_change?: boolean;
+  /** Non-empty when this queued run was cancelled because it was switched to another agent. */
+  reassigned_to_task_id?: string;
+  /** Target agent ID when this queued run was switched to another agent. */
+  reassigned_to_agent_id?: string;
   /**
    * Present on cancellations recorded by a backend with actor provenance
    * (`member` / `agent` / `system`). Observed live on this deployment:
@@ -348,6 +360,14 @@ export interface AgentTask {
   chat_session_id?: string;
   /** Non-empty when the task was spawned by an autopilot run. */
   autopilot_run_id?: string;
+  /** Non-empty when this task belongs to a squad execution chain (leader or delegated member). */
+  squad_id?: string;
+  /** True when this task runs the agent as a squad leader. */
+  is_leader_task?: boolean;
+  /** Non-empty when an agent was asked for in a doc discussion. */
+  doc_id?: string;
+  /** The doc discussion (its first comment's id) the run answers. */
+  doc_thread_id?: string;
   /** Set when this task was created as an auto-retry of a parent task. */
   parent_task_id?: string;
   /** 1-based attempt counter; >1 means this is a retry. */
@@ -498,6 +518,20 @@ export interface TaskUsage {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cost_usd_ticks?: number;
+  credits_micros?: number;
+}
+
+export interface TaskTranscriptPurge {
+  transcript_purged_at: string | null;
+  transcript_purged_by: string;
+  messages_deleted: number;
+}
+
+export interface ReassignTaskResponse {
+  cancelled_task: AgentTask;
+  task: AgentTask;
+  coalesced: boolean;
+  assignee_updated: boolean;
 }
 
 /**
@@ -909,6 +943,31 @@ export interface SkillFile {
   content: string;
   created_at: string;
   updated_at: string;
+}
+
+export type SkillVersionSource =
+  | "baseline"
+  | "create"
+  | "update"
+  | "import"
+  | "refresh"
+  | "restore";
+
+export interface SkillVersionSummary {
+  id: string;
+  skill_id: string;
+  version: number;
+  name: string;
+  source: SkillVersionSource;
+  restored_from_version: number | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface SkillVersion extends SkillVersionSummary {
+  description: string;
+  content: string;
+  files: { path: string; content: string }[];
 }
 
 export interface CreateSkillRequest {

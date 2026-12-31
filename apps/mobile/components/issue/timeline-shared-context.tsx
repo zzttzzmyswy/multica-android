@@ -27,6 +27,7 @@ import { serverConfigOptions } from "@/data/queries/config";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import {
   useDeleteComment,
+  usePinComment,
   useResolveComment,
   useToggleCommentReaction,
 } from "@/data/mutations/issues";
@@ -55,6 +56,7 @@ export interface TimelineSharedValue {
   toggleReaction: ReturnType<typeof useToggleCommentReaction>;
   deleteComment: ReturnType<typeof useDeleteComment>;
   resolveComment: ReturnType<typeof useResolveComment>;
+  pinComment: ReturnType<typeof usePinComment>;
   statusLabel: (statusKey: string) => string;
   statusCatalog: IssueStatusesValue;
   timeAgo: ReturnType<typeof useTimeAgo>;
@@ -146,6 +148,7 @@ function TimelineSharedProviderInner({
   const toggleReaction = useToggleCommentReaction(issueId);
   const deleteComment = useDeleteComment(issueId);
   const resolveComment = useResolveComment(issueId);
+  const pinComment = usePinComment(issueId);
   const { t } = useTranslation();
   const statusLabel = useCallback(
     (statusKey: string): string => {
@@ -177,6 +180,7 @@ function TimelineSharedProviderInner({
       toggleReaction,
       deleteComment,
       resolveComment,
+      pinComment,
       statusLabel,
       statusCatalog,
       timeAgo,
@@ -196,6 +200,7 @@ function TimelineSharedProviderInner({
       toggleReaction,
       deleteComment,
       resolveComment,
+      pinComment,
       statusLabel,
       statusCatalog,
       timeAgo,

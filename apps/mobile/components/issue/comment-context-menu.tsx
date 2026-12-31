@@ -36,11 +36,12 @@ import { useActorLookup } from "@/data/use-actor-name";
 import { actorNameText } from "@/lib/actor-name-state";
 import {
   useDeleteComment,
+  usePinComment,
   useResolveComment,
   useToggleCommentReaction,
 } from "@/data/mutations/issues";
 import { QUICK_EMOJIS } from "@/lib/quick-emojis";
-import { commentDeleteKeepsReplies } from "@/lib/comment-deletion";
+import { commentDeleteKeepsReplies, isDeletedComment } from "@/lib/comment-deletion";
 import { commentVisibleText } from "@/lib/comment-reply-actions";
 import { serverConfigOptions } from "@/data/queries/config";
 import { canManageRole } from "@/lib/member-guards";
@@ -56,6 +57,7 @@ interface LongPressDeps {
   toggleReaction: ReturnType<typeof useToggleCommentReaction>;
   deleteComment: ReturnType<typeof useDeleteComment>;
   resolveComment: ReturnType<typeof useResolveComment>;
+  pinComment: ReturnType<typeof usePinComment>;
   resolveActorName: ReturnType<typeof useActorLookup>["resolveActorName"];
   role: ReturnType<typeof useCurrentMemberRole>["role"];
   keepReplies: boolean;
@@ -75,6 +77,7 @@ export function useSharedCommentLongPress(
     toggleReaction: shared.toggleReaction,
     deleteComment: shared.deleteComment,
     resolveComment: shared.resolveComment,
+    pinComment: shared.pinComment,
     resolveActorName: shared.actorLookup.resolveActorName,
     role: shared.role,
     keepReplies: shared.keepReplies,
@@ -92,6 +95,7 @@ export function useCommentLongPress(
   const toggleReaction = useToggleCommentReaction(issueId);
   const deleteComment = useDeleteComment(issueId);
   const resolveComment = useResolveComment(issueId);
+  const pinComment = usePinComment(issueId);
   const { resolveActorName } = useActorLookup();
   const { role } = useCurrentMemberRole();
   // Same config cache `useDeleteComment` reads when it runs, so the promise
@@ -105,6 +109,7 @@ export function useCommentLongPress(
     toggleReaction,
     deleteComment,
     resolveComment,
+    pinComment,
     resolveActorName,
     role,
     keepReplies,
@@ -126,6 +131,7 @@ function useCommentLongPressCore(
     toggleReaction,
     deleteComment,
     resolveComment,
+    pinComment,
     resolveActorName,
     role,
     keepReplies,
@@ -163,6 +169,8 @@ function useCommentLongPressCore(
     );
     const isRoot = !entry.parent_id;
     const resolved = !!entry.resolved_at;
+    const pinned = !!entry.pinned_at;
+    const canPin = entry.type === "comment" && !isDeletedComment(entry);
     const visibleCopyText = commentVisibleText(entry);
     const hasContent = !!visibleCopyText;
     const webUrl = getWebBaseUrl();
@@ -182,6 +190,7 @@ function useCommentLongPressCore(
       | { kind: "select" }
       | { kind: "copyLink" }
       | { kind: "createSubIssue" }
+      | { kind: "pin" }
       | { kind: "resolve" }
       | { kind: "delete" }
       | { kind: "cancel" };
@@ -217,6 +226,12 @@ function useCommentLongPressCore(
     // open, so offering the entry would be a button that does nothing.
     if (canCreateSubIssue) {
       push(t("sourceContext.action"), { kind: "createSubIssue" });
+    }
+    if (canPin) {
+      push(
+        pinned ? t("comment.pin.unpinAction") : t("comment.pin.pinAction"),
+        { kind: "pin" },
+      );
     }
     if (isRoot) {
       push(
@@ -334,6 +349,12 @@ function useCommentLongPressCore(
             });
             return;
           }
+          case "pin":
+            pinComment.mutate({
+              commentId: entry.id,
+              pinned: !entry.pinned_at,
+            });
+            return;
           case "resolve":
             resolveComment.mutate({
               commentId: entry.id,
@@ -388,6 +409,7 @@ function useCommentLongPressCore(
     toggleReaction,
     deleteComment,
     resolveComment,
+    pinComment,
     resolveActorName,
     role,
     keepReplies,

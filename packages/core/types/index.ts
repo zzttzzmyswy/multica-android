@@ -10,6 +10,8 @@ export type {
   AgentInvocationTargetInput,
   AgentTask,
   TaskUsage,
+  TaskTranscriptPurge,
+  ReassignTaskResponse,
   TaskAttribution,
   AttributionUser,
   TaskEvidence,
@@ -37,6 +39,9 @@ export type {
   UpdateAgentEnvRequest,
   Skill,
   SkillSummary,
+  SkillVersionSource,
+  SkillVersionSummary,
+  SkillVersion,
   AgentSkillSummary,
   DisabledRuntimeSkill,
   SetAgentRuntimeSkillEnabledRequest,
@@ -411,12 +416,18 @@ export type {
   SquadMemberStatus,
   SquadMemberStatusListResponse,
   SquadHandoffMode,
+  SquadBrief,
+  SquadBriefsResponse,
   SquadExportSummary,
   SquadExportMember,
   SquadExportSkill,
   SquadExportPreview,
   ExportSquadRequest,
   ExportSquadResult,
+} from "./squad";
+export {
+  SQUAD_HANDOFF_ROUND_LIMIT,
+  SQUAD_HANDOFF_DAILY_LIMIT,
 } from "./squad";
 export type {
   BillingBalance,

@@ -13,6 +13,7 @@ import type {
   Doc,
   DocTree,
   DocVisibility,
+  ReorderDocTreeRequest,
   UpdateDocRequest,
 } from "@multica/core/types";
 import { api } from "@/data/api";
@@ -313,6 +314,74 @@ export function useDeleteDocFolder() {
         ...tree,
         folders: tree.folders.filter((f) => f.id !== id),
       }));
+    },
+  });
+}
+
+export function useReorderDocTree() {
+  const { qc, wsId, update } = useDocTreeCache();
+  return useMutation({
+    mutationFn: (req: ReorderDocTreeRequest) => api.reorderDocTree(req),
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "docs.errors.reorder" },
+    onMutate: (req) => {
+      void qc.cancelQueries({ queryKey: docKeys.tree(wsId) });
+      const prevTree = qc.getQueryData<DocTree>(docKeys.tree(wsId));
+      const rank = new Map(req.orderedIds.map((id, i) => [id, i]));
+      const offset = req.orderedIds.length + 1;
+      const targetVis = req.visibility ?? "workspace";
+      update((tree) => {
+        if (req.kind === "folder") {
+          return {
+            ...tree,
+            folders: tree.folders.map((folder) => {
+              const pos = rank.get(folder.id);
+              if (pos !== undefined) {
+                return { ...folder, parentId: req.parentId, position: pos };
+              }
+              if (
+                folder.parentId === req.parentId &&
+                (req.parentId !== null || folder.visibility === targetVis) &&
+                folder.position != null
+              ) {
+                return {
+                  ...folder,
+                  position: Math.max(folder.position, 0) + offset,
+                };
+              }
+              return folder;
+            }),
+          };
+        }
+        return {
+          ...tree,
+          docs: tree.docs.map((doc) => {
+            const pos = rank.get(doc.id);
+            if (pos !== undefined) {
+              return { ...doc, folderId: req.parentId, position: pos };
+            }
+            if (
+              doc.folderId === req.parentId &&
+              (req.parentId !== null || doc.visibility === targetVis) &&
+              doc.position != null
+            ) {
+              return {
+                ...doc,
+                position: Math.max(doc.position, 0) + offset,
+              };
+            }
+            return doc;
+          }),
+        };
+      });
+      return { prevTree };
+    },
+    onError: (_err, _req, ctx) => {
+      if (ctx?.prevTree !== undefined) {
+        qc.setQueryData(docKeys.tree(wsId), ctx.prevTree);
+      }
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: docKeys.all(wsId) });
     },
   });
 }

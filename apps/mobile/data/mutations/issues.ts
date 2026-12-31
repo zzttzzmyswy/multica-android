@@ -32,6 +32,8 @@ import type {
   IssueEnvironmentCommand,
 } from "@multica/core/types";
 import { api } from "@/data/api";
+import { agentTaskKeys } from "@/data/queries/agent-tasks";
+import { chatKeys } from "@/data/queries/chat";
 import { serverConfigOptions } from "@/data/queries/config";
 import { issueKeys } from "@/data/queries/issues";
 import {
@@ -490,6 +492,56 @@ export function useResolveComment(issueId: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
+    },
+  });
+}
+
+/**
+ * Pin or unpin a comment on the issue timeline (`POST`/`DELETE /api/comments/:id/pin`).
+ * Optimistically patches `pinned_at` on the timeline cache so the pinned summary bar
+ * and comment badge respond immediately, rolling back on error.
+ */
+export function usePinComment(issueId: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { [WRITE_FAILURE_TITLE_KEY]: "comment.pin.pinFailed" },
+    mutationFn: ({
+      commentId,
+      pinned,
+    }: {
+      commentId: string;
+      pinned: boolean;
+    }) => (pinned ? api.pinComment(commentId) : api.unpinComment(commentId)),
+    onMutate: async ({ commentId, pinned }) => {
+      const key = issueKeys.timeline(wsId, issueId);
+      await qc.cancelQueries({ queryKey: key });
+      const prev = qc.getQueryData<TimelineEntry[]>(key);
+      const now = new Date().toISOString();
+      qc.setQueryData<TimelineEntry[]>(key, (old) =>
+        old?.map((entry) => {
+          if (entry.type !== "comment" || entry.id !== commentId) return entry;
+          if (!!entry.pinned_at === pinned) return entry;
+          return pinned
+            ? { ...entry, pinned_at: now }
+            : {
+                ...entry,
+                pinned_at: null,
+                pinned_by_type: null,
+                pinned_by_id: null,
+              };
+        }),
+      );
+      return { prev, key };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev !== undefined && ctx.key) {
+        qc.setQueryData(ctx.key, ctx.prev);
+      }
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
     },
   });
 }
@@ -1380,6 +1432,94 @@ export function useRerunIssue(issueId: string) {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.activeTasks(wsId, issueId) });
       qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
+    },
+  });
+}
+
+/**
+ * Retry delivering a failed supplement comment into a running task.
+ */
+export function useRetryTaskSupplement(issueId: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { [WRITE_FAILURE_HANDLED_KEY]: true },
+    mutationFn: ({
+      taskId,
+      commentId,
+    }: {
+      taskId: string;
+      commentId: string;
+    }) => api.retryTaskSupplement(issueId, taskId, commentId),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, issueId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
+      void qc.invalidateQueries({
+        queryKey: issueKeys.activeTasks(wsId, issueId),
+      });
+    },
+  });
+}
+
+/**
+ * Reassign a queued issue run to another agent (`POST /api/tasks/:id/reassign`).
+ * Refreshes issue detail & lists when `assignee_updated` is true, and refreshes
+ * tasks on error (e.g. 409 `task_no_longer_queued`) so the row settles immediately.
+ */
+export function useReassignQueuedIssueRun(issueId: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { [WRITE_FAILURE_HANDLED_KEY]: true },
+    mutationFn: ({ taskId, agentId }: { taskId: string; agentId: string }) =>
+      api.reassignTask(taskId, agentId),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
+      void qc.invalidateQueries({
+        queryKey: issueKeys.activeTasks(wsId, issueId),
+      });
+      if (wsId && res.assignee_updated) {
+        void qc.invalidateQueries({
+          queryKey: issueKeys.detail(wsId, issueId),
+        });
+        void qc.invalidateQueries({ queryKey: issueKeys.list(wsId) });
+        void qc.invalidateQueries({ queryKey: issueKeys.myAll(wsId) });
+      }
+    },
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
+      void qc.invalidateQueries({
+        queryKey: issueKeys.activeTasks(wsId, issueId),
+      });
+    },
+  });
+}
+
+/**
+ * Permanently purge a terminal run's persisted transcript log
+ * (`DELETE /api/tasks/:id/messages`). Clears cached messages immediately and
+ * invalidates task lists so `transcript_purged_at` / `transcript_purged_by` refresh.
+ */
+export function usePurgeTaskTranscript(issueId?: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: { [WRITE_FAILURE_HANDLED_KEY]: true },
+    mutationFn: (taskId: string) => api.purgeTaskTranscript(taskId),
+    onSuccess: (_res, taskId) => {
+      qc.setQueryData(chatKeys.taskMessages(taskId), []);
+      if (issueId) {
+        void qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
+        void qc.invalidateQueries({
+          queryKey: issueKeys.activeTasks(wsId, issueId),
+        });
+      } else {
+        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+      }
+      void qc.invalidateQueries({ queryKey: agentTaskKeys.list(wsId) });
     },
   });
 }

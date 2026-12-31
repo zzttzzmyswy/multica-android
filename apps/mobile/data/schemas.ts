@@ -112,12 +112,19 @@ import type {
   SendChatMessageResponse,
   Skill,
   SkillSummary,
+  SkillVersion,
+  SkillVersionSource,
+  SkillVersionSummary,
   Squad,
+  SquadBriefsResponse,
   SquadExportPreview,
   SquadMember,
   SquadMemberPreview,
   TaskAttribution,
   TaskMessagePayload,
+  TaskTranscriptPurge,
+  TaskUsage,
+  ReassignTaskResponse,
   User,
   VCSConnection,
   ListVCSConnectionsResponse,
@@ -1905,7 +1912,16 @@ const TaskUsageSchema = z.object({
   cache_read_tokens: z.number().default(0),
   cache_write_tokens: z.number().default(0),
   cost_usd_ticks: z.number().optional(),
+  credits_micros: z.number().optional().catch(undefined),
 }).loose();
+
+export const TaskUsageResponseSchema: z.ZodType<{ usage: TaskUsage[] }> = z
+  .object({
+    usage: z.array(TaskUsageSchema).catch([]),
+  })
+  .loose();
+
+export const EMPTY_TASK_USAGE_RESPONSE: { usage: TaskUsage[] } = { usage: [] };
 
 export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   id: z.string(),
@@ -1938,6 +1954,8 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   dispatched_at: z.string().nullable().default(null),
   started_at: z.string().nullable().default(null),
   completed_at: z.string().nullable().default(null),
+  transcript_purged_at: z.string().nullable().optional().catch(undefined),
+  transcript_purged_by: z.string().optional().catch(undefined),
   result: z.unknown().default(null),
   error: z.string().nullable().default(null),
   // Backend uses empty string ("") as the "not failed" sentinel (Go
@@ -1959,6 +1977,9 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   failure_reason: z
     .unknown()
     .transform((v) => (typeof v === "string" && v !== "" ? v : undefined)),
+  cancelled_by_comment_change: OptionalBooleanSchema,
+  reassigned_to_task_id: OptionalStringSchema,
+  reassigned_to_agent_id: OptionalStringSchema,
   // Who stopped a cancelled run (MYS iteration 270). The wire value is open
   // (`packages/core/types/agent.ts` `TaskCancellationActor`) and the field is
   // absent on older rows and on cancellations recorded without an actor, so
@@ -1978,6 +1999,10 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   created_at: z.string().default(""),
   chat_session_id: z.string().optional(),
   autopilot_run_id: z.string().optional(),
+  squad_id: OptionalStringSchema,
+  is_leader_task: OptionalBooleanSchema,
+  doc_id: OptionalStringSchema,
+  doc_thread_id: OptionalStringSchema,
   parent_task_id: z.string().optional(),
   attempt: z.number().optional(),
   trigger_comment_id: z.string().optional(),
@@ -2032,6 +2057,29 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
 }).loose();
 
 export const AgentTaskListSchema = z.array(AgentTaskSchema).default([]);
+
+export const ReassignTaskResponseSchema: z.ZodType<ReassignTaskResponse> = z
+  .object({
+    cancelled_task: AgentTaskSchema,
+    task: AgentTaskSchema,
+    coalesced: z.boolean().default(false),
+    assignee_updated: z.boolean().default(false),
+  })
+  .loose();
+
+export const TaskTranscriptPurgeSchema: z.ZodType<TaskTranscriptPurge> = z
+  .object({
+    transcript_purged_at: z.string().nullable().catch(null),
+    transcript_purged_by: z.string().catch(""),
+    messages_deleted: z.number().catch(0),
+  })
+  .loose();
+
+export const EMPTY_TASK_TRANSCRIPT_PURGE: TaskTranscriptPurge = {
+  transcript_purged_at: null,
+  transcript_purged_by: "",
+  messages_deleted: 0,
+};
 
 // Per-agent daily activity for the last 30 days, anchored on completed_at.
 // Mirrors AgentActivityBucket in packages/core/types/agent.ts:195-200, fed by
@@ -3082,7 +3130,34 @@ export const SquadSchema: z.ZodType<Squad> = z.object({
         .loose(),
     )
     .default([]),
+  handoff_mode: z.enum(["leader", "direct"]).optional().catch(undefined),
 }).loose();
+
+export const SquadBriefsResponseSchema: z.ZodType<SquadBriefsResponse> = z
+  .object({
+    handoff_mode: z.enum(["leader", "direct"]).catch("leader").default("leader"),
+    briefs: z
+      .array(
+        z
+          .object({
+            member_type: z
+              .enum(["agent", "member"])
+              .catch("agent")
+              .default("agent"),
+            member_id: z.string().default(""),
+            is_leader: z.boolean().default(false),
+            brief: z.string().default(""),
+          })
+          .loose(),
+      )
+      .default([]),
+  })
+  .loose();
+
+export const EMPTY_SQUAD_BRIEFS: SquadBriefsResponse = {
+  handoff_mode: "leader",
+  briefs: [],
+};
 
 export const SquadListSchema = z.array(SquadSchema).default([]);
 export const EMPTY_SQUAD_LIST: Squad[] = [];
@@ -3665,6 +3740,74 @@ export { SkillSchema, EMPTY_SKILL };
 
 export const SkillListSchema = z.array(SkillSchema).default([]);
 export const EMPTY_SKILL_LIST: SkillSummary[] = [];
+
+const SKILL_VERSION_SOURCES: readonly [SkillVersionSource, ...SkillVersionSource[]] = [
+  "baseline",
+  "create",
+  "update",
+  "import",
+  "refresh",
+  "restore",
+];
+
+export const SkillVersionSummarySchema: z.ZodType<SkillVersionSummary> = z
+  .object({
+    id: z.string(),
+    skill_id: z.string(),
+    version: z.number(),
+    name: z.string().optional().default(""),
+    source: z.enum(SKILL_VERSION_SOURCES).catch("update"),
+    restored_from_version: z.number().nullable().optional().default(null),
+    created_by: z.string().nullable().optional().default(null),
+    created_at: z.string().optional().default(""),
+  })
+  .loose();
+
+export const SkillVersionSummaryListSchema = z
+  .array(SkillVersionSummarySchema)
+  .default([]);
+
+export const EMPTY_SKILL_VERSION_SUMMARY_LIST: SkillVersionSummary[] = [];
+
+export const SkillVersionSchema: z.ZodType<SkillVersion> = z
+  .object({
+    id: z.string(),
+    skill_id: z.string(),
+    version: z.number(),
+    name: z.string().optional().default(""),
+    source: z.enum(SKILL_VERSION_SOURCES).catch("update"),
+    restored_from_version: z.number().nullable().optional().default(null),
+    created_by: z.string().nullable().optional().default(null),
+    created_at: z.string().optional().default(""),
+    description: z.string().optional().default(""),
+    content: z.string().optional().default(""),
+    files: z
+      .array(
+        z
+          .object({
+            path: z.string(),
+            content: z.string().optional().default(""),
+          })
+          .loose(),
+      )
+      .optional()
+      .default([]),
+  })
+  .loose();
+
+export const EMPTY_SKILL_VERSION: SkillVersion = {
+  id: "",
+  skill_id: "",
+  version: 0,
+  name: "",
+  source: "update",
+  restored_from_version: null,
+  created_by: null,
+  created_at: "",
+  description: "",
+  content: "",
+  files: [],
+};
 
 // Workspace usage rollups (iteration-34 usage screen). Mirrors core's
 // DashboardUsageDailySchema / DashboardUsageByAgentSchema field-for-field

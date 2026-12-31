@@ -34,3 +34,10 @@ export const squadMemberStatusOptions = (
     queryFn: () => api.getSquadMemberStatus(squadId),
     enabled: !!wsId && !!squadId,
   });
+
+export const squadBriefsOptions = (wsId: string | null, squadId: string) =>
+  queryOptions({
+    queryKey: ["squads", wsId, "briefs", squadId] as const,
+    queryFn: () => api.getSquadBriefs(squadId),
+    enabled: !!wsId && !!squadId,
+  });

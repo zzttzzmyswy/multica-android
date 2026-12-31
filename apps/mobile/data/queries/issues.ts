@@ -515,3 +515,19 @@ export const issueEnvironmentCommandOptions = (
       query.state.data?.status === "pending" ? 1_000 : false,
     staleTime: Infinity,
   });
+
+/**
+ * Per-run token usage breakdown (`GET /api/tasks/:id/usage`).
+ * Used when opening a run transcript whose `task.usage` was not embedded on
+ * the list row (e.g. agent activity history or older caches).
+ */
+export const taskUsageOptions = (
+  wsId: string | null,
+  taskId: string | null | undefined,
+) =>
+  queryOptions({
+    queryKey: issueKeys.taskUsage(wsId, taskId ?? ""),
+    queryFn: ({ signal }) => api.getTaskUsage(taskId!, { signal }),
+    enabled: !!wsId && !!taskId,
+    staleTime: 60_000,
+  });

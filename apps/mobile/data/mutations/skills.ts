@@ -142,6 +142,40 @@ export function useRefreshSkill() {
 }
 
 /**
+ * Restore a historical skill version (`POST /api/skills/:id/versions/:version/restore`).
+ * Server writes a new latest version and returns the updated Skill.
+ */
+export function useRestoreSkillVersion(skillId: string) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationFn: (version: number) => api.restoreSkillVersion(skillId, version),
+    onSuccess: (updated) => {
+      if (!wsId) return;
+      if (updated.id === skillId) {
+        qc.setQueryData<Skill>(skillKeys.detail(wsId, skillId), updated);
+      } else {
+        void qc.invalidateQueries({
+          queryKey: skillKeys.detail(wsId, skillId),
+          exact: true,
+        });
+      }
+    },
+    onSettled: () => {
+      if (!wsId) return;
+      void qc.invalidateQueries({
+        queryKey: skillKeys.versions(wsId, skillId),
+        exact: true,
+      });
+      void qc.invalidateQueries({ queryKey: skillKeys.all(wsId) });
+      void qc.invalidateQueries({ queryKey: agentKeys.list(wsId) });
+      void qc.invalidateQueries({ queryKey: agentKeys.listAll(wsId) });
+    },
+  });
+}
+
+/**
  * Batch delete — the server has no batch route, so this fans the single-skill
  * DELETE out concurrently and reports the settled outcome. Rows that landed
  * are dropped from the list cache immediately; the surviving rows keep their
