@@ -12,7 +12,7 @@
  * the task is running the log polls so the trace keeps growing on screen.
  */
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, View } from "react-native";
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -26,11 +26,16 @@ import { TranscriptEntryRow } from "@/components/agent/transcript-entry";
 import { RunDetailsPanel } from "@/components/agent/run-details-panel";
 import { RunCancelButton } from "@/components/issue/run-cancel-button";
 import { taskMessagesOptions } from "@/data/queries/chat";
+import { taskUsageOptions } from "@/data/queries/issues";
 import { runtimeListOptions } from "@/data/queries/runtimes";
+import { usePurgeTaskTranscript } from "@/data/mutations/issues";
 import { useRunTranscriptRealtime } from "@/data/realtime/use-run-transcript-realtime";
 import { useActorLookup } from "@/data/use-actor-name";
+import { useCurrentMemberRole } from "@/data/use-current-member-role";
 import { ActorNameText } from "@/components/ui/actor-name";
+import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { actorNameText } from "@/lib/actor-name-state";
 import { attributionShouldRender } from "@/lib/task-attribution";
 import { formatDateTime } from "@/lib/autopilot-format";
 import { formatTokens } from "@/lib/usage-format";
@@ -45,6 +50,8 @@ import {
   transcriptUsageSummary,
 } from "@/lib/run-transcript-details";
 import { liveLogPollMs } from "@/lib/task-log-live";
+import { canPurgeTaskTranscript } from "@/lib/queued-agent-switch";
+import { useTimeAgo } from "@/lib/time-ago";
 import {
   getRunDiagnostics,
   isCancellableRunStatus,
@@ -80,13 +87,37 @@ export function RunTranscriptDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const timeAgo = useTimeAgo();
   const insets = useSafeAreaInsets();
   const theme = useThemePalette();
   const { resolveActorName } = useActorLookup();
+  const { role } = useCurrentMemberRole();
+  const userId = useAuthStore((s) => s.user?.id);
   const isCancellable = isCancellableRunStatus(taskStatus);
   const live = isCancellable;
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  useRunTranscriptRealtime(task?.issue_id ?? "", taskId, isCancellable);
+  const [localPurge, setLocalPurge] = useState<{
+    taskId: string;
+    at: string;
+    by: string;
+  } | null>(null);
+  const purge = useMemo(
+    () =>
+      task?.transcript_purged_at
+        ? { at: task.transcript_purged_at, by: task.transcript_purged_by ?? "" }
+        : localPurge?.taskId === taskId
+          ? localPurge
+          : null,
+    [task?.transcript_purged_at, task?.transcript_purged_by, localPurge, taskId],
+  );
+  const purgeMutation = usePurgeTaskTranscript(task?.issue_id);
+  const canPurge = canPurgeTaskTranscript({
+    task: task ?? { status: taskStatus, transcript_purged_at: null },
+    role,
+    isLive: live,
+    locallyPurged: Boolean(purge),
+  });
+  useRunTranscriptRealtime(task?.issue_id ?? "", taskId, isCancellable && !purge);
 
   // Web resolves the run's runtime through `api.listRuntimes()` on open
   // (agent-transcript-dialog.tsx:448-454). Mobile reads the already-cached
@@ -106,14 +137,20 @@ export function RunTranscriptDialog({
 
   const { data = [], isLoading, isError, refetch } = useQuery({
     ...taskMessagesOptions(taskId),
-    refetchInterval: liveLogPollMs(live),
+    enabled: !purge && Boolean(taskId),
+    refetchInterval: purge ? false : liveLogPollMs(live),
+  });
+
+  const { data: fetchedUsage } = useQuery({
+    ...taskUsageOptions(wsId, taskId),
+    enabled: Boolean(wsId && taskId && task?.usage === undefined),
   });
 
   // Web's transcript reads `buildTimeline(msgs)`; the payload-shaped
   // equivalent merges the daemon's flush-split `thinking` / `text` fragments
   // and masks secrets, so a run shows the same entry count and the same
   // masked text as web.
-  const entries = useMemo(() => prepareTaskMessages(data), [data]);
+  const entries = useMemo(() => (purge ? [] : prepareTaskMessages(data)), [data, purge]);
 
   // Chips come from the entries present, so a run never offers a facet it has
   // no events for (web derives `filterOptions` the same way).
@@ -164,8 +201,9 @@ export function RunTranscriptDialog({
   // subscribes for exactly this reason).
   const pricings = useCustomPricingStore((s) => s.pricings);
   const usage = useMemo(
-    () => transcriptUsageSummary(task?.usage),
-    [task?.usage, pricings],
+    () => transcriptUsageSummary(task?.usage ?? fetchedUsage),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `pricings` re-prices imperatively
+    [task?.usage, fetchedUsage, pricings],
   );
 
   // The runtime behind this run, resolved from the cached list.
@@ -268,6 +306,51 @@ export function RunTranscriptDialog({
             ) : null}
             {isCancellable && task?.issue_id ? (
               <RunCancelButton taskId={taskId} issueId={task.issue_id} />
+            ) : null}
+            {canPurge ? (
+              <Pressable
+                onPress={() => {
+                  if (purgeMutation.isPending) return;
+                  Alert.alert(
+                    t("runs.transcript.purgeConfirmTitle"),
+                    t("runs.transcript.purgeConfirmBody"),
+                    [
+                      { text: t("common.cancel"), style: "cancel" },
+                      {
+                        text: t("runs.transcript.purgeConfirmAction"),
+                        style: "destructive",
+                        onPress: () => {
+                          purgeMutation.mutate(taskId, {
+                            onSuccess: (res) => {
+                              setLocalPurge({
+                                taskId,
+                                at:
+                                  res.transcript_purged_at ??
+                                  new Date().toISOString(),
+                                by: res.transcript_purged_by || (userId ?? ""),
+                              });
+                              Alert.alert(t("runs.transcript.purgeDone"));
+                            },
+                            onError: () =>
+                              Alert.alert(t("runs.transcript.purgeFailed")),
+                          });
+                        },
+                      },
+                    ],
+                  );
+                }}
+                disabled={purgeMutation.isPending}
+                accessibilityRole="button"
+                accessibilityLabel={t("runs.transcript.purgeLog")}
+                hitSlop={8}
+                className="shrink-0 active:opacity-70 disabled:opacity-50"
+              >
+                <Ionicons
+                  name="trash-outline"
+                  size={17}
+                  color={theme.destructive}
+                />
+              </Pressable>
             ) : null}
             <Pressable
               onPress={onClose}
@@ -420,7 +503,28 @@ export function RunTranscriptDialog({
           </View>
         ) : null}
 
-        {isLoading ? (
+        {purge ? (
+          <View className="px-4 py-4">
+            <View className="flex-row items-start gap-2.5 rounded-lg border border-border bg-card px-3.5 py-3">
+              <Ionicons
+                name="trash-outline"
+                size={16}
+                color={theme.mutedForeground}
+                style={{ marginTop: 1 }}
+              />
+              <Text className="flex-1 text-caption text-muted-foreground">
+                {purge.by && actorNameText(resolveActorName("member", purge.by))
+                  ? t("runs.transcript.purgedBy", {
+                      name: actorNameText(resolveActorName("member", purge.by)),
+                      time: timeAgo(purge.at),
+                    })
+                  : t("runs.transcript.purgedNoName", {
+                      time: timeAgo(purge.at),
+                    })}
+              </Text>
+            </View>
+          </View>
+        ) : isLoading ? (
           <View className="py-6 items-center">
             <ActivityIndicator />
           </View>

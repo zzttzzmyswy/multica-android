@@ -37,13 +37,18 @@ export function RunTranscript({
   items,
   task,
   header,
+  purgedBanner,
 }: {
   items: readonly TaskMessagePayload[];
   task: AgentTask;
   header: ReactElement;
+  purgedBanner?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const timeline = useMemo(() => buildRunTranscriptEntries(items), [items]);
+  const timeline = useMemo(
+    () => buildRunTranscriptEntries(purgedBanner ? [] : items),
+    [items, purgedBanner],
+  );
   const diagnostics = useMemo(() => getRunDiagnostics(task, t), [task, t]);
 
   return (
@@ -90,7 +95,9 @@ export function RunTranscript({
         </View>
       }
       ListEmptyComponent={
-        diagnostics ? null : (
+        purgedBanner ? (
+          <View>{purgedBanner}</View>
+        ) : diagnostics ? null : (
           <View className="items-center rounded-lg border border-dashed border-border px-4 py-8">
             <Text className="text-body text-muted-foreground">
               {t("runs.transcript.empty")}

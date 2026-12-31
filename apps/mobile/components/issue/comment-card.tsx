@@ -96,6 +96,8 @@ import {
 } from "./agent-question-card";
 import { CommentReplyActions } from "./comment-reply-actions";
 import { AppCallChips } from "./app-call-chips";
+import { SteerBadge, SteerReceipts } from "./steer-receipts";
+import { hasCommentSupplementReceipts } from "@/lib/run-steering";
 import {
   actorNameText,
   joinedActorNames,
@@ -1874,6 +1876,8 @@ function CommentBodyView({
   const question = commentQuestion(entry);
   const showQuestionAnswer = !question && hasQuestionAnswer(entry);
   const visibleText = commentVisibleText(entry);
+  const hasSteerReceipts = hasCommentSupplementReceipts(entry);
+  const isPinned = Boolean(entry.pinned_at);
   const foldedPreviewSource = question
     ? question.text || question.questions[0]?.title || visibleText
     : visibleText;
@@ -1949,6 +1953,14 @@ function CommentBodyView({
           · {timeAgo(entry.created_at)}
           {edited ? ` · ${t("comment.edited")}` : ""}
         </Text>
+        {isPinned ? (
+          <View className="shrink-0 flex-row items-center gap-0.5 rounded-full bg-secondary px-1.5 py-0.5">
+            <Ionicons name="pin" size={10} color={palette.mutedForeground} />
+            <Text className="text-micro text-muted-foreground">
+              {t("comment.pin.pinnedMarker")}
+            </Text>
+          </View>
+        ) : null}
         {/* Folded row keeps the summary the hidden body would have given:
             an 80-char preview and the reply count, same as web's collapsed
             header (`comment-card.tsx:873-882`). */}
@@ -1974,6 +1986,9 @@ function CommentBodyView({
       </View>
       {isFolded ? null : (
         <>
+          {hasSteerReceipts ? (
+            <SteerBadge issueId={issueId} entry={entry} />
+          ) : null}
           {editing ? (
             <CommentEditBox
               issueId={issueId}
@@ -2016,6 +2031,9 @@ function CommentBodyView({
           />
           {entry.actor_type === "agent" && entry.source_task_id ? (
             <AppCallChips issueId={issueId} taskId={entry.source_task_id} />
+          ) : null}
+          {hasSteerReceipts ? (
+            <SteerReceipts issueId={issueId} entry={entry} />
           ) : null}
           {failed ? (
             <FailedActions

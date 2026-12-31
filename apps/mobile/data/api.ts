@@ -205,10 +205,13 @@ import type {
   DisabledRuntimeSkill,
   Skill,
   SkillSummary,
+  SkillVersion,
+  SkillVersionSummary,
   StoredAgentDraft,
   CreateSkillRequest,
   UpdateSkillRequest,
   Squad,
+  SquadBriefsResponse,
   SquadExportPreview,
   SquadMember,
   SquadMemberStatusListResponse,
@@ -221,6 +224,9 @@ import type {
   ResourceLabelsResponse,
   RemoveSquadMemberRequest,
   TaskMessagePayload,
+  TaskTranscriptPurge,
+  TaskUsage,
+  ReassignTaskResponse,
   TimelineEntry,
   MoveIssueRequest,
   UpdateAgentEnvRequest,
@@ -276,6 +282,7 @@ import type {
   UpdateDocRequest,
   CreateDocFolderRequest,
   CreateDocCommentRequest,
+  ReorderDocTreeRequest,
   SearchDocsResponse,
   AccountDeletionPreflight,
   TwoFactorPasskey,
@@ -573,8 +580,14 @@ import {
   EMPTY_SKILL_LIST,
   SkillSchema,
   EMPTY_SKILL,
+  SkillVersionSummaryListSchema,
+  EMPTY_SKILL_VERSION_SUMMARY_LIST,
+  SkillVersionSchema,
+  EMPTY_SKILL_VERSION,
   SquadListSchema,
   SquadSchema,
+  SquadBriefsResponseSchema,
+  EMPTY_SQUAD_BRIEFS,
   SquadExportPreviewSchema,
   EMPTY_SQUAD_EXPORT_PREVIEW,
   SquadMemberListSchema,
@@ -583,6 +596,11 @@ import {
   EMPTY_SQUAD_MEMBER_STATUS_LIST,
   TaskMessageListSchema,
   EMPTY_TASK_MESSAGE_LIST,
+  TaskUsageResponseSchema,
+  EMPTY_TASK_USAGE_RESPONSE,
+  TaskTranscriptPurgeSchema,
+  EMPTY_TASK_TRANSCRIPT_PURGE,
+  ReassignTaskResponseSchema,
   UserSchema,
   WorkspaceListSchema,
   WorkspaceMcpServerSchema,
@@ -4418,6 +4436,14 @@ class ApiClient {
     );
   }
 
+  /** Rendered per-member squad run briefs (`GET /api/squads/:id/briefs`). */
+  async getSquadBriefs(squadId: string): Promise<SquadBriefsResponse> {
+    const raw = await this.fetch<unknown>(`/api/squads/${squadId}/briefs`);
+    return parseWithFallback(raw, SquadBriefsResponseSchema, EMPTY_SQUAD_BRIEFS, {
+      endpoint: "GET /api/squads/:id/briefs",
+    });
+  }
+
   async getSquadExportPreview(
     squadId: string,
     opts?: { signal?: AbortSignal },
@@ -5152,6 +5178,37 @@ class ApiClient {
     );
   }
 
+  /** Retry delivering a failed supplement comment to a running task. */
+  async retryTaskSupplement(
+    issueId: string,
+    taskId: string,
+    commentId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/issues/${issueId}/tasks/${taskId}/supplements/${commentId}/retry`,
+      { method: "POST" },
+    );
+  }
+
+  /** Reassign a queued issue task to another agent (`POST /api/tasks/:id/reassign`). */
+  async reassignTask(
+    taskId: string,
+    agentId: string,
+  ): Promise<ReassignTaskResponse> {
+    const raw = await this.fetch<unknown>(`/api/tasks/${taskId}/reassign`, {
+      method: "POST",
+      body: JSON.stringify({ agent_id: agentId }),
+    });
+    const parsed = parseWithFallback<ReassignTaskResponse | null>(
+      raw,
+      ReassignTaskResponseSchema,
+      null,
+      { endpoint: "POST /api/tasks/:taskId/reassign" },
+    );
+    if (!parsed) throw new Error("Invalid task reassignment response");
+    return parsed;
+  }
+
   // All tasks (any status) for an issue — drives the "Runs" history section.
   // Path is `/task-runs` (server/cmd/server/router.go:353), NOT `/tasks` —
   // the latter doesn't exist on this scope.
@@ -5745,6 +5802,28 @@ class ApiClient {
       EMPTY_COMMENT,
       { method: "DELETE" },
       { endpoint: "unresolveComment" },
+    );
+  }
+
+  // POST /api/comments/:id/pin — pins the comment to the top of the timeline.
+  async pinComment(commentId: string): Promise<Comment> {
+    return this.fetchValidatedWith(
+      `/api/comments/${commentId}/pin`,
+      CommentSchema,
+      EMPTY_COMMENT,
+      { method: "POST" },
+      { endpoint: "pinComment" },
+    );
+  }
+
+  // DELETE /api/comments/:id/pin — unpins the comment.
+  async unpinComment(commentId: string): Promise<Comment> {
+    return this.fetchValidatedWith(
+      `/api/comments/${commentId}/pin`,
+      CommentSchema,
+      EMPTY_COMMENT,
+      { method: "DELETE" },
+      { endpoint: "unpinComment" },
     );
   }
 
@@ -6529,6 +6608,38 @@ class ApiClient {
     });
     return parseWithFallback(raw, SkillSchema, EMPTY_SKILL, {
       endpoint: "POST /api/skills/{id}/refresh",
+    });
+  }
+
+  async listSkillVersions(skillId: string): Promise<SkillVersionSummary[]> {
+    const raw = await this.fetch<unknown>(`/api/skills/${skillId}/versions`);
+    return parseWithFallback(
+      raw,
+      SkillVersionSummaryListSchema,
+      EMPTY_SKILL_VERSION_SUMMARY_LIST,
+      { endpoint: "GET /api/skills/:id/versions" },
+    );
+  }
+
+  async getSkillVersion(
+    skillId: string,
+    version: number,
+  ): Promise<SkillVersion> {
+    const raw = await this.fetch<unknown>(
+      `/api/skills/${skillId}/versions/${version}`,
+    );
+    return parseWithFallback(raw, SkillVersionSchema, EMPTY_SKILL_VERSION, {
+      endpoint: "GET /api/skills/:id/versions/:version",
+    });
+  }
+
+  async restoreSkillVersion(skillId: string, version: number): Promise<Skill> {
+    const raw = await this.fetch<unknown>(
+      `/api/skills/${skillId}/versions/${version}/restore`,
+      { method: "POST" },
+    );
+    return parseWithFallback(raw, SkillSchema, EMPTY_SKILL, {
+      endpoint: "POST /api/skills/:id/versions/:version/restore",
     });
   }
 
@@ -7654,6 +7765,33 @@ class ApiClient {
       TaskContextReceiptResponseSchema,
       EMPTY_TASK_CONTEXT_RECEIPT_RESPONSE,
       { ...opts, endpoint: "GET /api/tasks/:id/context-receipt" },
+    );
+  }
+
+  /** Per-run token usage breakdown (`GET /api/tasks/:id/usage`). */
+  async getTaskUsage(
+    taskId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<TaskUsage[]> {
+    const res = await this.fetchValidated(
+      `/api/tasks/${taskId}/usage`,
+      TaskUsageResponseSchema,
+      EMPTY_TASK_USAGE_RESPONSE,
+      { ...opts, endpoint: "GET /api/tasks/:id/usage" },
+    );
+    return res.usage;
+  }
+
+  /** Permanently purge persisted transcript messages (`DELETE /api/tasks/:id/messages`). */
+  async purgeTaskTranscript(taskId: string): Promise<TaskTranscriptPurge> {
+    const raw = await this.fetch<unknown>(`/api/tasks/${taskId}/messages`, {
+      method: "DELETE",
+    });
+    return parseWithFallback(
+      raw,
+      TaskTranscriptPurgeSchema,
+      EMPTY_TASK_TRANSCRIPT_PURGE,
+      { endpoint: "DELETE /api/tasks/:id/messages" },
     );
   }
 
@@ -8871,6 +9009,23 @@ class ApiClient {
 
   async deleteDocFolder(id: string): Promise<void> {
     await this.fetch<void>(`/api/doc-folders/${id}`, { method: "DELETE" });
+  }
+
+  async reorderDocTree({
+    kind,
+    parentId,
+    visibility,
+    orderedIds,
+  }: ReorderDocTreeRequest): Promise<void> {
+    await this.fetch<void>("/api/docs/reorder", {
+      method: "POST",
+      body: JSON.stringify({
+        kind,
+        parent_id: parentId,
+        ...(visibility ? { visibility } : {}),
+        ordered_ids: orderedIds,
+      }),
+    });
   }
 
   async listDocComments(

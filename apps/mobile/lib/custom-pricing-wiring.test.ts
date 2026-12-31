@@ -63,7 +63,12 @@ describe("issue cost surfaces subscribe to the custom-pricing store", () => {
     const transcript = code("components/agent/run-transcript-dialog.tsx");
     expect(transcript).toContain(SUBSCRIBE);
     expect(transcript).toMatch(
-      /transcriptUsageSummary\([\s\S]*?\[task\?\.usage, pricings\]/,
+      /transcriptUsageSummary\([\s\S]*?\[task\?\.usage,\s*fetchedUsage,\s*pricings\]/,
+    );
+    const route = code("app/(app)/[workspace]/issue/[id]/run/[taskId].tsx");
+    expect(route).toContain(SUBSCRIBE);
+    expect(route).toMatch(
+      /transcriptUsageSummary\([\s\S]*?\[task\?\.usage,\s*usageQuery\.data,\s*pricings\]/,
     );
   });
 

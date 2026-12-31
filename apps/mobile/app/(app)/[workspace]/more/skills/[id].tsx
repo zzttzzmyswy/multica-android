@@ -51,6 +51,7 @@ import { Button } from "@/components/ui/button";
 import { SkillForm } from "@/components/skill/skill-form";
 import { SkillFileEditor } from "@/components/skill/skill-file-editor";
 import { SkillFileTree } from "@/components/skill/skill-file-tree";
+import { SkillVersionsSheet } from "@/components/skill/skill-versions-sheet";
 import { TextField } from "@/components/ui/text-field";
 import { LabelPickerBody } from "@/components/issue/pickers/label-picker-body";
 import { skillDetailOptions } from "@/data/queries/skills";
@@ -287,6 +288,7 @@ export default function SkillDetailPage() {
   const [labelsQuery, setLabelsQuery] = useState("");
   const [addAgentsOpen, setAddAgentsOpen] = useState(false);
   const [agentSelection, setAgentSelection] = useState<Set<string>>(new Set());
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const qc = useQueryClient();
   const attachLabel = useAttachResourceLabel("skill", id);
   const detachLabel = useDetachResourceLabel("skill", id);
@@ -747,45 +749,53 @@ export default function SkillDetailPage() {
             </View>
           </View>
 
-          {canEdit ? (
-            <View className="mt-3 flex-row items-center gap-2">
-              {canEdit ? (
-                <Pressable
-                  onPress={() => setEditing(true)}
-                  className="flex-1 flex-row items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 active:bg-secondary"
-                  accessibilityLabel={t("skills.detail.edit")}
-                >
-                  <Ionicons name="create-outline" size={15} color={theme.mutedForeground} />
-                  <Text className="text-body font-medium text-foreground">
-                    {t("skills.detail.edit")}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {refreshable ? (
-                <Pressable
-                  onPress={handleRefresh}
-                  disabled={refreshSkill.isPending}
-                  className="flex-1 flex-row items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 active:bg-secondary"
-                  accessibilityLabel={t("skills.detail.refresh")}
-                >
-                  {refreshSkill.isPending ? (
-                    <ActivityIndicator size="small" />
-                  ) : (
-                    <Ionicons
-                      name="refresh"
-                      size={15}
-                      color={theme.mutedForeground}
-                    />
-                  )}
-                  <Text className="text-body font-medium text-foreground">
-                    {refreshSkill.isPending
-                      ? t("skills.detail.refreshing")
-                      : t("skills.detail.refresh")}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
+          <View className="mt-3 flex-row items-center gap-2">
+            {canEdit ? (
+              <Pressable
+                onPress={() => setEditing(true)}
+                className="flex-1 flex-row items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 active:bg-secondary"
+                accessibilityLabel={t("skills.detail.edit")}
+              >
+                <Ionicons name="create-outline" size={15} color={theme.mutedForeground} />
+                <Text className="text-body font-medium text-foreground">
+                  {t("skills.detail.edit")}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setVersionsOpen(true)}
+              className="flex-1 flex-row items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 active:bg-secondary"
+              accessibilityLabel={t("skills.detail.versions.title")}
+            >
+              <Ionicons name="time-outline" size={15} color={theme.mutedForeground} />
+              <Text className="text-body font-medium text-foreground">
+                {t("skills.detail.versions.button")}
+              </Text>
+            </Pressable>
+            {refreshable ? (
+              <Pressable
+                onPress={handleRefresh}
+                disabled={refreshSkill.isPending}
+                className="flex-1 flex-row items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 active:bg-secondary"
+                accessibilityLabel={t("skills.detail.refresh")}
+              >
+                {refreshSkill.isPending ? (
+                  <ActivityIndicator size="small" />
+                ) : (
+                  <Ionicons
+                    name="refresh"
+                    size={15}
+                    color={theme.mutedForeground}
+                  />
+                )}
+                <Text className="text-body font-medium text-foreground">
+                  {refreshSkill.isPending
+                    ? t("skills.detail.refreshing")
+                    : t("skills.detail.refresh")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {/* Used by — agents with this skill bound (web skill-detail-page
@@ -1224,6 +1234,22 @@ export default function SkillDetailPage() {
         onClose={() => {
           void confirmAddAgents();
         }}
+      />
+
+      <SkillVersionsSheet
+        visible={versionsOpen}
+        skill={skill}
+        wsId={wsId}
+        canEdit={canEdit}
+        hasUnsavedChanges={filesDirty}
+        members={members}
+        onRestored={() => {
+          setFileDraft(null);
+          setSelectedPath(SKILL_MD);
+          setPreviewPath(null);
+          setEditingFile(null);
+        }}
+        onClose={() => setVersionsOpen(false)}
       />
     </>
   );

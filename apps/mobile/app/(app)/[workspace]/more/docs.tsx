@@ -46,6 +46,7 @@ import {
   DocNameModal,
   type DocNameModalState,
 } from "@/components/docs/doc-name-modal";
+import { DocReorderSheet } from "@/components/docs/doc-reorder-sheet";
 import { api } from "@/data/api";
 import { useAuthStore } from "@/data/auth-store";
 import {
@@ -56,6 +57,7 @@ import {
   useMoveDoc,
   useMoveDocFolder,
   useRenameDocFolder,
+  useReorderDocTree,
 } from "@/data/mutations/docs";
 import { agentListAllOptions } from "@/data/queries/agents";
 import { docTreeOptions } from "@/data/queries/docs";
@@ -70,6 +72,12 @@ import {
   type DocTreeRow,
   type DocTreeSort,
 } from "@/lib/docs/tree";
+import {
+  computeReorderedIds,
+  getReorderableSiblings,
+  getSiblingMoveState,
+  type ReorderKind,
+} from "@/lib/docs/reorder";
 import { useTranslation } from "@/lib/i18n/react";
 import { searchHighlightParts } from "@/lib/search-highlight";
 import { useTimeAgo } from "@/lib/time-ago";
@@ -378,11 +386,17 @@ export default function DocsBrowseScreen() {
   const moveFolder = useMoveDocFolder();
   const deleteDoc = useDeleteDoc();
   const deleteFolder = useDeleteDocFolder();
+  const reorderTree = useReorderDocTree();
 
   const [sort, setSort] = useState<DocTreeSort>("manual");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [nameModal, setNameModal] = useState<DocNameModalState | null>(null);
   const [moveTarget, setMoveTarget] = useState<DocMoveTarget | null>(null);
+  const [reorderTarget, setReorderTarget] = useState<{
+    kind: ReorderKind;
+    parentId: string | null;
+    visibility: DocVisibility;
+  } | null>(null);
 
   // Instant server-side full-text search
   const [searchQuery, setSearchQuery] = useState("");
@@ -592,6 +606,68 @@ export default function DocsBrowseScreen() {
             }),
         },
       ];
+      if (sort === "manual" && tree) {
+        const moveState = getSiblingMoveState({
+          tree,
+          kind: "folder",
+          id: folder.id,
+          parentId: folder.parentId,
+          visibility: folder.visibility,
+        });
+        if (moveState.canMoveUp) {
+          actions.push({
+            label: t("docs.actions.moveUp"),
+            run: () => {
+              const orderedIds = computeReorderedIds(
+                moveState.siblings,
+                moveState.index,
+                moveState.index - 1,
+              );
+              if (orderedIds) {
+                reorderTree.mutate({
+                  kind: "folder",
+                  parentId: folder.parentId,
+                  visibility:
+                    folder.parentId === null ? folder.visibility : undefined,
+                  orderedIds,
+                });
+              }
+            },
+          });
+        }
+        if (moveState.canMoveDown) {
+          actions.push({
+            label: t("docs.actions.moveDown"),
+            run: () => {
+              const orderedIds = computeReorderedIds(
+                moveState.siblings,
+                moveState.index,
+                moveState.index + 1,
+              );
+              if (orderedIds) {
+                reorderTree.mutate({
+                  kind: "folder",
+                  parentId: folder.parentId,
+                  visibility:
+                    folder.parentId === null ? folder.visibility : undefined,
+                  orderedIds,
+                });
+              }
+            },
+          });
+        }
+        if (moveState.siblings.length > 1) {
+          actions.push({
+            label: t("docs.actions.reorder"),
+            run: () =>
+              setReorderTarget({
+                kind: "folder",
+                parentId: folder.parentId,
+                visibility: folder.visibility,
+              }),
+          });
+        }
+      }
       if (deletable) {
         actions.push({
           label: t("docs.actions.delete"),
@@ -629,7 +705,7 @@ export default function DocsBrowseScreen() {
         },
       );
     },
-    [agents, deleteFolder, role, t, userId],
+    [agents, deleteFolder, reorderTree, role, sort, t, tree, userId],
   );
 
   const openDocMenu = useCallback(
@@ -662,6 +738,76 @@ export default function DocsBrowseScreen() {
               canReclaim: reclaimable,
             }),
         },
+        ...(sort === "manual" && tree
+          ? (() => {
+              const moveState = getSiblingMoveState({
+                tree,
+                kind: "doc",
+                id: doc.id,
+                parentId: doc.folderId,
+                visibility: doc.visibility,
+              });
+              const reorderActions: {
+                label: string;
+                destructive?: boolean;
+                run: () => void;
+              }[] = [];
+              if (moveState.canMoveUp) {
+                reorderActions.push({
+                  label: t("docs.actions.moveUp"),
+                  run: () => {
+                    const orderedIds = computeReorderedIds(
+                      moveState.siblings,
+                      moveState.index,
+                      moveState.index - 1,
+                    );
+                    if (orderedIds) {
+                      reorderTree.mutate({
+                        kind: "doc",
+                        parentId: doc.folderId,
+                        visibility:
+                          doc.folderId === null ? doc.visibility : undefined,
+                        orderedIds,
+                      });
+                    }
+                  },
+                });
+              }
+              if (moveState.canMoveDown) {
+                reorderActions.push({
+                  label: t("docs.actions.moveDown"),
+                  run: () => {
+                    const orderedIds = computeReorderedIds(
+                      moveState.siblings,
+                      moveState.index,
+                      moveState.index + 1,
+                    );
+                    if (orderedIds) {
+                      reorderTree.mutate({
+                        kind: "doc",
+                        parentId: doc.folderId,
+                        visibility:
+                          doc.folderId === null ? doc.visibility : undefined,
+                        orderedIds,
+                      });
+                    }
+                  },
+                });
+              }
+              if (moveState.siblings.length > 1) {
+                reorderActions.push({
+                  label: t("docs.actions.reorder"),
+                  run: () =>
+                    setReorderTarget({
+                      kind: "doc",
+                      parentId: doc.folderId,
+                      visibility: doc.visibility,
+                    }),
+                });
+              }
+              return reorderActions;
+            })()
+          : []),
         {
           label: t("docs.actions.copyLink"),
           run: () => {
@@ -716,7 +862,7 @@ export default function DocsBrowseScreen() {
         },
       );
     },
-    [agents, deleteDoc, role, t, userId, wsSlug],
+    [agents, deleteDoc, reorderTree, role, sort, t, tree, userId, wsSlug],
   );
 
   const handleNameSubmit = useCallback(
@@ -1023,6 +1169,32 @@ export default function DocsBrowseScreen() {
         onClose={() => setMoveTarget(null)}
         onConfirm={handleMoveConfirm}
       />
+
+      {reorderTarget && tree ? (
+        <DocReorderSheet
+          visible
+          kind={reorderTarget.kind}
+          siblings={getReorderableSiblings({
+            tree,
+            kind: reorderTarget.kind,
+            parentId: reorderTarget.parentId,
+            visibility: reorderTarget.visibility,
+          })}
+          saving={reorderTree.isPending}
+          onReorder={(orderedIds) => {
+            reorderTree.mutate({
+              kind: reorderTarget.kind,
+              parentId: reorderTarget.parentId,
+              visibility:
+                reorderTarget.parentId === null
+                  ? reorderTarget.visibility
+                  : undefined,
+              orderedIds,
+            });
+          }}
+          onClose={() => setReorderTarget(null)}
+        />
+      ) : null}
     </>
   );
 }

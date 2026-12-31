@@ -123,6 +123,8 @@ import { isClosedIssue } from "@/lib/wakeup-presentation";
 import { IssueDetailsSection } from "./issue-details-section";
 import { IssueMetadataSection } from "./issue-metadata-section";
 import { SubscriptionControl } from "./subscription-control";
+import { PinnedCommentsBar } from "./pinned-comments-bar";
+import { selectPinnedComments } from "@/lib/pinned-comments";
 import { ActivityRow } from "./activity-row";
 import {
   VirtualizedCommentPart,
@@ -1277,13 +1279,39 @@ export function TimelineList({
   // is into `listItems`, so resolve it against that array, header and
   // virtualized sub-issues included.
   const lastJumpRef = useRef<string | null>(null);
+  const [pinnedJump, setPinnedJump] = useState<{
+    id: string;
+    nonce: number;
+  } | null>(null);
+  const externalJumpStamp = jumpToThreadId
+    ? `${jumpToThreadId}:${jumpNonce ?? ""}`
+    : null;
+  const lastExternalJumpStampRef = useRef<string | null>(externalJumpStamp);
   useEffect(() => {
-    if (!jumpToThreadId || dataWithDivider.length === 0) return;
-    const stamp = `${jumpToThreadId}:${jumpNonce ?? ""}`;
+    if (externalJumpStamp !== lastExternalJumpStampRef.current) {
+      lastExternalJumpStampRef.current = externalJumpStamp;
+      if (externalJumpStamp) setPinnedJump(null);
+    }
+  }, [externalJumpStamp]);
+  const onJumpToPinnedComment = useCallback((commentId: string) => {
+    setPinnedJump((prev) => ({
+      id: commentId,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, []);
+
+  const activeJumpId = pinnedJump?.id ?? jumpToThreadId;
+  const activeJumpNonce = pinnedJump
+    ? `pinned:${pinnedJump.nonce}`
+    : (jumpNonce ?? "");
+
+  useEffect(() => {
+    if (!activeJumpId || dataWithDivider.length === 0) return;
+    const stamp = `${activeJumpId}:${activeJumpNonce}`;
     if (lastJumpRef.current === stamp) return;
 
     const handoffGroupIds =
-      handoffPartitions.groupIdsByCommentId.get(jumpToThreadId);
+      handoffPartitions.groupIdsByCommentId.get(activeJumpId);
     if (
       handoffGroupIds &&
       handoffGroupIds.some((cid) => !expandedHandoffs.has(cid))
@@ -1295,8 +1323,8 @@ export function TimelineList({
     const targetRow = data.find(
       (row) =>
         row.entry.type === "comment" &&
-        (row.entry.id === jumpToThreadId ||
-          row.replies.some((reply) => reply.id === jumpToThreadId)),
+        (row.entry.id === activeJumpId ||
+          row.replies.some((reply) => reply.id === activeJumpId)),
     );
     if (targetRow) {
       const needsResolvedExpand =
@@ -1318,16 +1346,16 @@ export function TimelineList({
 
     const index = listItems.findIndex(
       (row) =>
-        (row.kind === "timeline" && row.entry.id === jumpToThreadId) ||
-        (row.kind === "comment-resolved-bar" && row.entry.id === jumpToThreadId) ||
-        (row.kind === "comment-part" && row.entry.id === jumpToThreadId),
+        (row.kind === "timeline" && row.entry.id === activeJumpId) ||
+        (row.kind === "comment-resolved-bar" && row.entry.id === activeJumpId) ||
+        (row.kind === "comment-part" && row.entry.id === activeJumpId),
     );
     if (index < 0) {
       // Target thread lies outside the current lazy window — focus a bounded
       // window around it and let the next commit resolve `scrollToIndex`.
       const targetRowIdx = findRowIndexForCommentId(
         dataWithDivider,
-        jumpToThreadId,
+        activeJumpId,
       );
       if (targetRowIdx !== undefined) {
         setWindowState((prev) => {
@@ -1356,12 +1384,12 @@ export function TimelineList({
     listRef.current
       ?.scrollToIndex({ index, animated: true, viewPosition: 0 })
       .catch(() => {});
-    setHighlightedId(jumpToThreadId);
+    setHighlightedId(activeJumpId);
     const fade = setTimeout(() => setHighlightedId(null), JUMP_HIGHLIGHT_HOLD_MS);
     return () => clearTimeout(fade);
   }, [
-    jumpToThreadId,
-    jumpNonce,
+    activeJumpId,
+    activeJumpNonce,
     data,
     dataWithDivider,
     listItems,
@@ -1835,6 +1863,7 @@ export function TimelineList({
                   expandAllHandoffs(issue.id, handoffSummary.allFoldableIds);
                 }
               }}
+              onJumpToPinnedComment={onJumpToPinnedComment}
             />
           );
         case "comment-resolved-bar": {
@@ -1963,6 +1992,7 @@ export function TimelineList({
       setHandoffsExpanded,
       expandAllHandoffs,
       collapseAllHandoffs,
+      onJumpToPinnedComment,
     ],
   );
 
@@ -2265,6 +2295,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
   handoffFoldCount,
   handoffFoldedNowCount,
   onToggleAllHandoffs,
+  onJumpToPinnedComment,
 }: {
   issue: Issue;
   entries: TimelineEntry[] | undefined;
@@ -2274,6 +2305,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
   handoffFoldCount: number;
   handoffFoldedNowCount: number;
   onToggleAllHandoffs: () => void;
+  onJumpToPinnedComment: (commentId: string) => void;
 }) {
   const { t } = useTranslation();
   const palette = useThemePalette();
@@ -2284,6 +2316,10 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
       getCachedDeliverableFiles(entries, () =>
         collectDeliverableFiles(entries ?? []),
       ),
+    [entries],
+  );
+  const pinnedComments = useMemo(
+    () => selectPinnedComments(entries),
     [entries],
   );
   return (
@@ -2352,6 +2388,12 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
           </View>
         </View>
       </View>
+      {pinnedComments.length > 0 ? (
+        <PinnedCommentsBar
+          comments={pinnedComments}
+          onJump={onJumpToPinnedComment}
+        />
+      ) : null}
       {timelineLoading && (!entries || entries.length === 0) ? (
         <View className="py-6 items-center">
           <ActivityIndicator />

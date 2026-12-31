@@ -33,6 +33,7 @@ import {
 import { RunLog } from "./run-log";
 import { RunCancelButton } from "./run-cancel-button";
 import { RerunButton } from "./rerun-button";
+import { SwitchQueuedAgentButton } from "./switch-queued-agent-sheet";
 import { useActorLookup } from "@/data/use-actor-name";
 import { useRunWakeup } from "@/data/queries/run-wakeup";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -227,6 +228,11 @@ export function RunRow({ task, issueId }: Props) {
             </Pressable>
           </CollapsibleTrigger>
           <View className="flex-row items-center gap-1 pl-2 pr-1">
+            <SwitchQueuedAgentButton
+              task={task}
+              issueId={issueId}
+              variant="icon"
+            />
             <TranscriptButton onPress={openFullTranscript} />
             <RunCancelButton taskId={task.id} issueId={issueId} />
           </View>

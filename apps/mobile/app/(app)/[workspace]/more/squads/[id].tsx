@@ -19,7 +19,6 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -30,7 +29,11 @@ import {
 import { Stack, useLocalSearchParams, router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { SquadMember, SquadMemberStatusValue } from "@multica/core/types";
+import type {
+  SquadHandoffMode,
+  SquadMember,
+  SquadMemberStatusValue,
+} from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { CatalogStatus } from "@/components/catalog/catalog-status";
 import { Button } from "@/components/ui/button";
@@ -43,6 +46,10 @@ import { AvatarUploadControl } from "@/components/ui/avatar-upload-control";
 import { Markdown } from "@/lib/markdown";
 import { SquadMemberPicker } from "@/components/squad/squad-member-picker";
 import { ExportSquadSheet } from "@/components/squad/export-squad-sheet";
+import {
+  SquadBriefsSection,
+  SquadHandoffSection,
+} from "@/components/squad/squad-handoff-sections";
 import { squadDetailOptions, squadMemberListOptions, squadMemberStatusOptions } from "@/data/queries/squads";
 import { memberListOptions } from "@/data/queries/members";
 import { agentListOptions } from "@/data/queries/agents";
@@ -148,6 +155,15 @@ export default function SquadDetailPage() {
     },
     [agentsById, memberNamesById],
   );
+  const getEntityName = useCallback(
+    (type: "agent" | "member", entityId: string): string => {
+      if (type === "agent") {
+        return agentsById.get(entityId)?.name ?? entityId.slice(0, 8);
+      }
+      return memberNamesById.get(entityId) ?? entityId.slice(0, 8);
+    },
+    [agentsById, memberNamesById],
+  );
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -173,7 +189,7 @@ export default function SquadDetailPage() {
 
   const onPressMore = useCallback(() => {
     if (!squad) return;
-    const actions: Array<"export" | "edit" | "archive"> = [];
+    const actions: ("export" | "edit" | "archive")[] = [];
     if (!archived) actions.push("export");
     if (canManage) {
       actions.push("edit");
@@ -421,6 +437,24 @@ export default function SquadDetailPage() {
     );
   }, [squad, instructionsValue, updateSquad, t]);
 
+  const onChangeHandoffMode = useCallback(
+    (handoffMode: SquadHandoffMode) => {
+      if (!squad) return;
+      updateSquad.mutate(
+        { handoff_mode: handoffMode },
+        {
+          onSuccess: () => Alert.alert(t("squads.handoff.saved")),
+          onError: (err) =>
+            Alert.alert(
+              t("squads.detail.updateFailed"),
+              err instanceof Error ? err.message : t("common.unknownError"),
+            ),
+        },
+      );
+    },
+    [squad, updateSquad, t],
+  );
+
   const onSaveRole = useCallback(() => {
     if (!roleEdit) return;
     updateRole.mutate(
@@ -647,6 +681,24 @@ export default function SquadDetailPage() {
                 </Button>
               ) : null}
             </View>
+
+            {/* Handoff collaboration mode */}
+            <SquadHandoffSection
+              squad={squad}
+              leaderName={leaderName}
+              canManage={canManage && !archived}
+              pending={updateSquad.isPending}
+              onChange={onChangeHandoffMode}
+            />
+
+            {/* Server-rendered per-member run briefs (managers only, matching web) */}
+            {canManage ? (
+              <SquadBriefsSection
+                wsId={wsId}
+                squadId={squad.id}
+                getEntityName={getEntityName}
+              />
+            ) : null}
           </>
         )}
       </ScrollView>
