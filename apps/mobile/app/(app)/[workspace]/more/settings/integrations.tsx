@@ -36,7 +36,9 @@ import {
   dingtalkInstallationsOptions,
   larkInstallationsOptions,
   slackInstallationsOptions,
+  telegramInstallationsOptions,
   wecomInstallationsOptions,
+  weixinInstallationsOptions,
 } from "@/data/queries/integrations";
 import {
   channelRowState,
@@ -44,6 +46,10 @@ import {
   type ChannelListingLike,
   type ChannelRowState,
 } from "@/lib/integration-channel";
+import {
+  OWNER_OR_ADMIN_CHANNELS,
+  type MessagingChannel,
+} from "@/lib/im-channel-flows";
 import {
   PR_MERGE_STATUS_NONE,
   deriveGitHubSettings,
@@ -62,7 +68,7 @@ import { useTranslation } from "@/lib/i18n/react";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
-type ChannelKey = "lark" | "slack" | "dingtalk" | "wecom";
+type ChannelKey = MessagingChannel;
 
 const CHANNELS: {
   key: ChannelKey;
@@ -72,6 +78,8 @@ const CHANNELS: {
   { key: "slack", icon: "chatbox-ellipses-outline" },
   { key: "dingtalk", icon: "chatbubbles-outline" },
   { key: "wecom", icon: "business-outline" },
+  { key: "weixin", icon: "chatbubble-ellipses-outline" },
+  { key: "telegram", icon: "paper-plane-outline" },
 ];
 
 export default function IntegrationsPage() {
@@ -143,13 +151,12 @@ export default function IntegrationsPage() {
   const slack = useQuery(slackInstallationsOptions(wsId));
   const dingtalk = useQuery(dingtalkInstallationsOptions(wsId));
   const wecom = useQuery(wecomInstallationsOptions(wsId));
-  // The four listings have different installation shapes; the row only reads
-  // status and the bot identifier, which all four carry (DingTalk carries
-  // none, and contributes no identifier).
+  const weixin = useQuery(weixinInstallationsOptions(wsId));
+  const telegram = useQuery(telegramInstallationsOptions(wsId));
   const channelQueries: Record<
     ChannelKey,
     { data?: ChannelListingLike<ChannelInstall>; isPending: boolean }
-  > = { lark, slack, dingtalk, wecom };
+  > = { lark, slack, dingtalk, wecom, weixin, telegram };
 
   const updateWorkspace = useUpdateWorkspace();
   const [savingKey, setSavingKey] = useState<GitHubSettingsKey | null>(null);
@@ -670,6 +677,11 @@ function ChannelRow({
         <View className="flex-1 min-w-0 gap-0.5">
           <Text className="text-body font-medium text-foreground">
             {t(`integrations.channel.${channel.key}`)}
+          </Text>
+          <Text className="text-micro text-muted-foreground/70">
+            {OWNER_OR_ADMIN_CHANNELS.has(channel.key)
+              ? t("integrations.channelOwnerOrAdmin")
+              : t("integrations.channelAdminOnly")}
           </Text>
           <View className="flex-row items-center gap-1.5">
             <Text

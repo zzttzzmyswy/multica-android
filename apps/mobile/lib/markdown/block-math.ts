@@ -1,15 +1,18 @@
 /**
  * Block-math paragraph detection for the mobile markdown pipeline.
  *
- * Web upgrades `$$...$$` to KaTeX (remark-math with
- * `singleDollarTextMath: false` — a lone `$` is NEVER math on web, and
- * mobile's md4c `latexMath` flag mirrors that by keeping single-dollar
- * spans as KaTeX-rendered inline spans only where md4c already tokenises
- * them). Block math, though, arrives at the splitter as a PARAGRAPH token
- * whose whole body is one `$$` fence — enriched's native md4c span parser
- * does not promote it to the AndroidMath block renderer. The splitter
- * needs to recognise that shape and hand the expression to a dedicated
- * segment so the renderer can draw it as a block equation.
+ * Web (`v0.17.4-myswy.2`, commit `6317112916`) renders display math (`$$...$$`)
+ * via KaTeX and strict single-dollar inline math (`$...$`) via
+ * `packages/ui/markdown/math.ts` (`remarkStrictSingleDollarMath`). Mobile pairs
+ * `lib/markdown/math.ts` (`escapeNonMathSingleDollars` in `preprocess.ts`) with
+ * `md4c`'s `latexMath` flag so only valid strict single-dollar inline formulas
+ * reach the native inline math renderer while currency/shell `$` stays prose.
+ *
+ * Block math, though, arrives at the splitter as a PARAGRAPH token whose whole
+ * body is one `$$` fence — enriched's native md4c span parser does not promote
+ * it to the AndroidMath block renderer. The splitter needs to recognise that
+ * shape and hand the expression to a dedicated segment so the renderer can draw
+ * it as a block equation.
  */
 const BLOCK_MATH_RE = /^\$\$[ \t]*\n?([\s\S]+?)\n?[ \t]*\$\$$/;
 

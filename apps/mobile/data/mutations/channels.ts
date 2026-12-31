@@ -16,6 +16,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
   RegisterDingTalkBYORequest,
   RegisterSlackBYORequest,
+  RegisterTelegramRequest,
   RegisterWecomBYORequest,
 } from "@multica/core/types";
 import { api } from "@/data/api";
@@ -23,7 +24,9 @@ import {
   dingtalkKeys,
   larkKeys,
   slackKeys,
+  telegramKeys,
   wecomKeys,
+  weixinKeys,
 } from "@/data/queries/integrations";
 import { useWorkspaceStore } from "@/data/workspace-store";
 
@@ -121,5 +124,35 @@ export function useDisconnectWecomInstallation() {
     mutationFn: (installationId: string) =>
       api.deleteWecomInstallation(wsId ?? "", installationId),
     onSuccess: () => qc.invalidateQueries({ queryKey: wecomKeys.all(wsId) }),
+  });
+}
+
+export function useDisconnectWeixinInstallation() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  return useMutation({
+    mutationFn: (installationId: string) =>
+      api.deleteWeixinInstallation(wsId ?? "", installationId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: weixinKeys.all(wsId) }),
+  });
+}
+
+export function useRegisterTelegramBot() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  return useMutation({
+    mutationFn: (vars: { agentId: string; body: RegisterTelegramRequest }) =>
+      api.registerTelegramBot(wsId ?? "", vars.agentId, vars.body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: telegramKeys.all(wsId) }),
+  });
+}
+
+export function useDisconnectTelegramInstallation() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  return useMutation({
+    mutationFn: (installationId: string) =>
+      api.deleteTelegramInstallation(wsId ?? "", installationId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: telegramKeys.all(wsId) }),
   });
 }

@@ -41,7 +41,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Link, Stack } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { Project } from "@multica/core/types";
+import type { Project, Squad } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
@@ -49,13 +49,17 @@ import { ProjectIcon } from "@/components/ui/project-icon";
 import {
   dashboardAgentRunTimeOptions,
   dashboardFailuresByAgentOptions,
+  dashboardFailuresBySquadOptions,
   dashboardFailuresDailyOptions,
   dashboardRunTimeDailyOptions,
+  dashboardSquadRunTimeOptions,
   dashboardUsageByAgentOptions,
+  dashboardUsageBySquadOptions,
   dashboardUsageDailyOptions,
 } from "@/data/queries/usage";
 import { api } from "@/data/api";
 import { projectListOptions } from "@/data/queries/projects";
+import { squadListOptions } from "@/data/queries/squads";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   aggregateByAgent,
@@ -121,6 +125,19 @@ import {
 } from "@/lib/usage-errors";
 import { FAILURE_CLASSES, type FailureClass } from "@/lib/failure-class";
 import { LEADERBOARD_LIMIT, leaderboardView } from "@/lib/usage-leaderboard";
+import {
+  ALL_SQUADS,
+  DELETED_SQUADS_ROW_ID,
+  STANDALONE_SQUAD,
+  aggregateSquadDashboardRows,
+  aggregateSquadFailures,
+  computeSquadCostSummary,
+  isSyntheticSquadRow,
+  resolveSquadFilterParam,
+  sortSquadFailures,
+  type SquadDashboardRow,
+  type SquadFailureRow,
+} from "@/lib/usage-squad";
 import {
   trendLegendSegments,
   trendStackSegments,
@@ -194,8 +211,11 @@ export default function UsagePage() {
   // web's ALL_PROJECTS->null derivation (dashboard-page.tsx). A project id
   // that no longer resolves counts as no filter — same reading web applies.
   const [projectValue, setProjectValue] = useState<string | null>(null);
+  const [squadValue, setSquadValue] = useState<string>(ALL_SQUADS);
+  const [leaderboardGroupBy, setLeaderboardGroupBy] = useState<"agent" | "squad">("agent");
   const [rangeModalOpen, setRangeModalOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [squadModalOpen, setSquadModalOpen] = useState(false);
 
   // The viewing timezone every rollup is sliced on (iteration 169). Same
   // source as the settings page's picker: the stored preference, else the
@@ -228,24 +248,82 @@ export default function UsagePage() {
   const selectedProject =
     projects.find((p) => p.id === effectiveProjectId) ?? null;
 
+  const squadsQuery = useQuery({
+    ...squadListOptions(wsId),
+    enabled: !!wsId,
+  });
+  const squads = useMemo(() => squadsQuery.data ?? [], [squadsQuery.data]);
+  const squadFilterParam = useMemo(
+    () => resolveSquadFilterParam(squadValue, squads),
+    [squadValue, squads],
+  );
+  const selectedSquad = useMemo(() => {
+    if (!squadFilterParam || squadFilterParam === STANDALONE_SQUAD) return null;
+    return squads.find((s) => s.id === squadFilterParam) ?? null;
+  }, [squadFilterParam, squads]);
+
   const daily = useQuery(
-    dashboardUsageDailyOptions(wsId, chartDays, effectiveProjectId, viewTZ),
+    dashboardUsageDailyOptions(
+      wsId,
+      chartDays,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
   );
   const byAgent = useQuery(
-    dashboardUsageByAgentOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
+    dashboardUsageByAgentOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
   );
+  const bySquad = useQuery({
+    ...dashboardUsageBySquadOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
+    enabled: !!wsId && squadFilterParam === null,
+  });
   // Run-time / task-count rollups power the Time/Tasks metric toggle, the
   // Run time / Tasks KPI tiles and the leaderboard's run-time column
   // (iteration 45). Fetched up front like the token rollups — smaller than
   // the failure payloads, and the KPI row always shows them.
   const runTime = useQuery({
-    ...dashboardAgentRunTimeOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
+    ...dashboardAgentRunTimeOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
     // These power the KPI row and the Time/Tasks trend; the Errors tab
     // shows neither, so skip the per-second refetch while it is open.
     enabled: !!wsId && mode !== "errors",
   });
+  const squadRunTime = useQuery({
+    ...dashboardSquadRunTimeOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
+    enabled: !!wsId && mode !== "errors" && squadFilterParam === null,
+  });
   const runTimeDaily = useQuery({
-    ...dashboardRunTimeDailyOptions(wsId, chartDays, effectiveProjectId, viewTZ),
+    ...dashboardRunTimeDailyOptions(
+      wsId,
+      chartDays,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
     enabled: !!wsId && mode !== "errors",
   });
   // include_archived so a retired agent keeps its name on the leaderboard
@@ -259,12 +337,34 @@ export default function UsagePage() {
   // Failures rollups only fetched while the Errors tab is visible; switching
   // tabs back to it after a range change refetches via the days key.
   const failuresDaily = useQuery({
-    ...dashboardFailuresDailyOptions(wsId, chartDays, effectiveProjectId, viewTZ),
+    ...dashboardFailuresDailyOptions(
+      wsId,
+      chartDays,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
     enabled: !!wsId && mode === "errors",
   });
   const failuresByAgent = useQuery({
-    ...dashboardFailuresByAgentOptions(wsId, effectiveRange, effectiveProjectId, viewTZ),
+    ...dashboardFailuresByAgentOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
     enabled: !!wsId && mode === "errors",
+  });
+  const failuresBySquad = useQuery({
+    ...dashboardFailuresBySquadOptions(
+      wsId,
+      effectiveRange,
+      effectiveProjectId,
+      viewTZ,
+      squadFilterParam,
+    ),
+    enabled: !!wsId && mode === "errors" && squadFilterParam === null,
   });
 
   const errorsLoading = failuresDaily.isLoading || failuresByAgent.isLoading;
@@ -383,6 +483,33 @@ export default function UsagePage() {
     () => deletedAgentCount(mergedAgentRows, knownAgentIds),
     [mergedAgentRows, knownAgentIds],
   );
+  const knownSquadIds = useMemo(
+    () => (squadsQuery.data ? new Set(squadsQuery.data.map((s) => s.id)) : null),
+    [squadsQuery.data],
+  );
+  const squadRows = useMemo(
+    () =>
+      aggregateSquadDashboardRows(
+        bySquad.data ?? [],
+        squadRunTime.data ?? [],
+        knownAgentIds,
+        knownSquadIds,
+      ),
+    [bySquad.data, squadRunTime.data, knownAgentIds, knownSquadIds],
+  );
+  const squadCostSummary = useMemo(
+    () => computeSquadCostSummary(squadFilterParam, squadRows, totals.cost),
+    [squadFilterParam, squadRows, totals.cost],
+  );
+  const squadName = useMemo(() => {
+    const byId = new Map(squads.map((s) => [s.id, s.name]));
+    return (squadId: string): string => {
+      if (squadId === DELETED_SQUADS_ROW_ID) return t("usage.deletedSquads");
+      return byId.get(squadId) ?? t("usage.unknownSquad");
+    };
+  }, [squads, t]);
+  const showSquadFilter = squads.length > 0 || squadRows.length > 0;
+  const allowSquadGrouping = squadFilterParam === null && showSquadFilter;
 
   const agentName = useMemo(() => {
     const byId = new Map((agents.data ?? []).map((a) => [a.id, a.name]));
@@ -417,6 +544,10 @@ export default function UsagePage() {
     () => aggregateAgentFailures(failuresByAgent.data ?? [], agents.data),
     [failuresByAgent.data, agents.data],
   );
+  const squadOffenderRows = useMemo(
+    () => aggregateSquadFailures(failuresBySquad.data ?? [], knownSquadIds),
+    [failuresBySquad.data, knownSquadIds],
+  );
 
   // The chart's bar scale follows whichever grain is on screen, so it is
   // derived inside TrendSection from the rows it actually draws rather than
@@ -430,10 +561,13 @@ export default function UsagePage() {
       latestUpdatedAt([
         daily.dataUpdatedAt,
         byAgent.dataUpdatedAt,
+        bySquad.dataUpdatedAt,
         runTime.dataUpdatedAt,
+        squadRunTime.dataUpdatedAt,
         runTimeDaily.dataUpdatedAt,
         failuresDaily.dataUpdatedAt,
         failuresByAgent.dataUpdatedAt,
+        failuresBySquad.dataUpdatedAt,
       ]),
       viewTZ,
     );
@@ -445,14 +579,18 @@ export default function UsagePage() {
   }, [
     daily.dataUpdatedAt,
     byAgent.dataUpdatedAt,
+    bySquad.dataUpdatedAt,
     runTime.dataUpdatedAt,
+    squadRunTime.dataUpdatedAt,
     runTimeDaily.dataUpdatedAt,
     failuresDaily.dataUpdatedAt,
     failuresByAgent.dataUpdatedAt,
+    failuresBySquad.dataUpdatedAt,
     viewTZ,
     t,
   ]);
 
+  const hasActiveFilter = effectiveProjectId !== null || squadFilterParam !== null;
   const showEmpty =
     !isLoading &&
     !error &&
@@ -479,18 +617,25 @@ export default function UsagePage() {
               onPress={() => {
                 void daily.refetch();
                 void byAgent.refetch();
+                if (squadFilterParam === null) {
+                  void bySquad.refetch();
+                  void squadRunTime.refetch();
+                }
                 void runTime.refetch();
                 void runTimeDaily.refetch();
                 if (mode === "errors") {
                   void failuresDaily.refetch();
                   void failuresByAgent.refetch();
+                  if (squadFilterParam === null) {
+                    void failuresBySquad.refetch();
+                  }
                 }
               }}
             >
               <Text>{t("workspace.retry")}</Text>
             </Button>
           </View>
-        ) : showEmpty ? (
+        ) : showEmpty && !hasActiveFilter ? (
           <View className="flex-1 items-center justify-center px-6 gap-1">
             <Ionicons name="bar-chart-outline" size={32} color={muted} />
             <Text className="text-body text-muted-foreground text-center mt-2">
@@ -515,31 +660,26 @@ export default function UsagePage() {
                 onRefresh={() => {
                   void daily.refetch();
                   void byAgent.refetch();
+                  if (squadFilterParam === null) {
+                    void bySquad.refetch();
+                    void squadRunTime.refetch();
+                  }
                   void runTime.refetch();
                   void runTimeDaily.refetch();
                   if (mode === "errors") {
                     void failuresDaily.refetch();
                     void failuresByAgent.refetch();
+                    if (squadFilterParam === null) {
+                      void failuresBySquad.refetch();
+                    }
                   }
                 }}
               />
             }
           >
-            {/* Time range segmented control + page-level project filter
-                (iteration 87) — web dashboard TimeRangeFilter / ProjectFilter
-                parity, phone-sized. */}
-            <View className="flex-row items-center justify-between gap-2 px-4 pt-3 pb-1">
-              {/*
-                A compact trigger showing only the ACTIVE range, opening the
-                picker — the same shape web uses (dashboard-filters.tsx: a
-                DropdownMenu whose trigger prints `current.label`, not a row of
-                pills). Six side-by-side pills cannot fit one phone width, and
-                the failure is not cosmetic: measured on device, 365天 was
-                clipped to "365" while 180天 sat next to it, so two different
-                ranges looked like the same two digits. A trigger that prints
-                one label cannot overflow, and it costs one tap — which is what
-                web already charges for the same control.
-              */}
+            {/* Time range + page-level project & squad filters — mirrors web
+                TimeRangeFilter / ProjectFilter / SquadFilter. */}
+            <View className="flex-row flex-wrap items-center gap-2 px-4 pt-3 pb-1">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("usage.periodLabel")}
@@ -579,6 +719,36 @@ export default function UsagePage() {
                 </Text>
                 <Ionicons name="chevron-down" size={12} color={muted} />
               </Pressable>
+              {showSquadFilter ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("usage.squadFilterLabel")}
+                  onPress={() => setSquadModalOpen(true)}
+                  className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-1 max-w-[150px]"
+                >
+                  <Ionicons
+                    name={squadFilterParam ? "people" : "people-outline"}
+                    size={13}
+                    color={muted}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    className={cn(
+                      "text-caption font-medium flex-shrink",
+                      squadFilterParam
+                        ? "text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {selectedSquad
+                      ? selectedSquad.name
+                      : squadFilterParam === STANDALONE_SQUAD
+                        ? t("usage.squadStandalone")
+                        : t("usage.squadAll")}
+                  </Text>
+                  <Ionicons name="chevron-down" size={12} color={muted} />
+                </Pressable>
+              ) : null}
             </View>
 
             {/* Which timezone the buckets were cut on, and when the figures
@@ -609,6 +779,16 @@ export default function UsagePage() {
                   icon="cash-outline"
                   label={t("usage.totalCostLabel", { days: effectiveRange })}
                   value={formatUsd(totals.cost)}
+                  hint={
+                    selectedSquad
+                      ? t("usage.costSquadHint", { name: selectedSquad.name })
+                      : squadCostSummary
+                        ? t("usage.costSquadShareHint", {
+                            cost: squadCostSummary.cost,
+                            pct: squadCostSummary.pct,
+                          })
+                        : undefined
+                  }
                 />
                 <KpiCard
                   icon="flash"
@@ -672,8 +852,13 @@ export default function UsagePage() {
             ) : mode === "leaderboard" ? (
               <LeaderboardSection
                 rows={agentRows}
+                squadRows={squadRows}
                 deletedAgents={deletedAgents}
                 agentName={agentName}
+                squadName={squadName}
+                groupBy={leaderboardGroupBy}
+                onGroupByChange={setLeaderboardGroupBy}
+                allowSquadGrouping={allowSquadGrouping}
                 colorScheme={colorScheme}
               />
             ) : (
@@ -688,7 +873,10 @@ export default function UsagePage() {
                 classRows={classRows}
                 reasonRows={reasonRows}
                 offenderRows={offenderRows}
+                squadOffenderRows={squadOffenderRows}
+                allowSquadGrouping={allowSquadGrouping}
                 agentName={agentName}
+                squadName={squadName}
                 colorScheme={colorScheme}
               />
             )}
@@ -713,6 +901,16 @@ export default function UsagePage() {
             setProjectModalOpen(false);
           }}
           onClose={() => setProjectModalOpen(false)}
+        />
+        <SquadPickerModal
+          visible={squadModalOpen}
+          squads={squads}
+          value={squadFilterParam ?? ALL_SQUADS}
+          onPick={(next) => {
+            setSquadValue(next);
+            setSquadModalOpen(false);
+          }}
+          onClose={() => setSquadModalOpen(false)}
         />
       </View>
     </>
@@ -856,6 +1054,117 @@ function ProjectPickerModal({
                           />
                         ) : (
                           <ProjectIcon icon={item.project.icon} size="sm" />
+                        )}
+                        <Text
+                          numberOfLines={1}
+                          className="flex-shrink text-body text-foreground"
+                        >
+                          {label}
+                        </Text>
+                      </View>
+                      {selected ? (
+                        <Ionicons name="checkmark" size={18} color={primary} />
+                      ) : null}
+                    </Pressable>
+                  );
+                }}
+              />
+            </View>
+          </Pressable>
+        </View>
+      </Pressable>
+    </Modal>
+  );
+}
+
+function SquadPickerModal({
+  visible,
+  squads,
+  value,
+  onPick,
+  onClose,
+}: {
+  visible: boolean;
+  squads: Squad[];
+  value: string;
+  onPick: (next: string) => void;
+  onClose: () => void;
+}) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  const primary = palette.primary;
+  const muted = palette.mutedForeground;
+  const rows: (
+    | { kind: "all" }
+    | { kind: "standalone" }
+    | { kind: "squad"; squad: Squad }
+  )[] = [
+    { kind: "all" },
+    { kind: "standalone" },
+    ...[...squads]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((squad) => ({ kind: "squad" as const, squad })),
+  ];
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <Pressable className="flex-1 bg-black/40" onPress={onClose}>
+        <View className="flex-1 items-center justify-center px-6">
+          <Pressable onPress={() => {}} className="w-full max-w-sm">
+            <View className="bg-popover rounded-2xl overflow-hidden">
+              <View className="px-4 py-3 border-b border-border">
+                <Text className="text-title-sm font-semibold text-foreground">
+                  {t("usage.squadFilterLabel")}
+                </Text>
+              </View>
+              <FlatList
+                data={rows}
+                className="max-h-96"
+                keyboardShouldPersistTaps="handled"
+                keyExtractor={(r) =>
+                  r.kind === "all"
+                    ? ALL_SQUADS
+                    : r.kind === "standalone"
+                      ? STANDALONE_SQUAD
+                      : `s:${r.squad.id}`
+                }
+                renderItem={({ item }) => {
+                  const target =
+                    item.kind === "all"
+                      ? ALL_SQUADS
+                      : item.kind === "standalone"
+                        ? STANDALONE_SQUAD
+                        : item.squad.id;
+                  const selected = value === target;
+                  const label =
+                    item.kind === "all"
+                      ? t("usage.squadAll")
+                      : item.kind === "standalone"
+                        ? t("usage.squadStandalone")
+                        : item.squad.name;
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => onPick(target)}
+                      className="flex-row items-center justify-between px-4 py-3 active:bg-secondary"
+                    >
+                      <View className="flex-1 flex-row items-center gap-2 pr-2">
+                        {item.kind === "squad" ? (
+                          <ActorAvatar type="squad" id={item.squad.id} size={20} />
+                        ) : (
+                          <Ionicons
+                            name={
+                              item.kind === "all"
+                                ? "people-outline"
+                                : "person-outline"
+                            }
+                            size={16}
+                            color={muted}
+                          />
                         )}
                         <Text
                           numberOfLines={1}
@@ -1602,14 +1911,24 @@ const LEADERBOARD_SORT_LABEL: Record<LeaderboardMetric, string> = {
 
 function LeaderboardSection({
   rows,
+  squadRows,
   deletedAgents,
   agentName,
+  squadName,
+  groupBy,
+  onGroupByChange,
+  allowSquadGrouping,
   colorScheme,
 }: {
   rows: AgentDashboardRow[];
+  squadRows: SquadDashboardRow[];
   /** Distinct agents folded into the deleted bucket — drives the caption. */
   deletedAgents: number;
   agentName: (agentId: string) => string;
+  squadName: (squadId: string) => string;
+  groupBy: "agent" | "squad";
+  onGroupByChange: (next: "agent" | "squad") => void;
+  allowSquadGrouping: boolean;
   colorScheme: "light" | "dark";
 }) {
   const { t } = useTranslation();
@@ -1619,6 +1938,9 @@ function LeaderboardSection({
   const less = t("usage.lessThanMinute");
   const [sortBy, setSortBy] = useState<LeaderboardMetric>("tokens");
   const [showAll, setShowAll] = useState(false);
+  const [expandedSquads, setExpandedSquads] = useState<Record<string, boolean>>({});
+
+  const effectiveGroupBy: "agent" | "squad" = allowSquadGrouping ? groupBy : "agent";
 
   // Re-rank when the sort metric changes (web parity).
   const sorted = useMemo(() => {
@@ -1626,27 +1948,48 @@ function LeaderboardSection({
     return rows.slice().sort((a, b) => metric(b) - metric(a));
   }, [rows, sortBy]);
 
+  const sortedSquads = useMemo(() => {
+    const metric = LEADERBOARD_METRIC[sortBy];
+    return squadRows
+      .slice()
+      .sort(
+        (a, b) =>
+          metric(b as unknown as AgentDashboardRow) -
+          metric(a as unknown as AgentDashboardRow),
+      );
+  }, [squadRows, sortBy]);
+
   // Measured across every row so a bar means the same thing in any ranking —
   // the leader always fills the track, and a bar keeps its width when the tail
   // is expanded rather than re-scaling under the reader (web parity).
   const maxValue = useMemo(() => {
     const metric = LEADERBOARD_METRIC[sortBy];
+    if (effectiveGroupBy === "squad") {
+      return sortedSquads.reduce(
+        (m, r) => Math.max(m, metric(r as unknown as AgentDashboardRow)),
+        0,
+      );
+    }
     return sorted.reduce((m, r) => Math.max(m, metric(r)), 0);
-  }, [sorted, sortBy]);
+  }, [effectiveGroupBy, sorted, sortedSquads, sortBy]);
 
   // Window the ranked tail behind a toggle, and count what the caption names.
   const view = useMemo(
     () => leaderboardView(sorted, showAll, deletedAgents),
     [sorted, showAll, deletedAgents],
   );
+  const visibleSquads = useMemo(() => {
+    if (showAll || sortedSquads.length <= LEADERBOARD_LIMIT) return sortedSquads;
+    return sortedSquads.slice(0, LEADERBOARD_LIMIT);
+  }, [sortedSquads, showAll]);
+  const namedSquadCount = useMemo(
+    () => sortedSquads.filter((r) => !isSyntheticSquadRow(r.squadId)).length,
+    [sortedSquads],
+  );
+  const squadCollapsible = sortedSquads.length > LEADERBOARD_LIMIT;
 
-  if (rows.length === 0) {
-    return (
-      <View className="mt-6 items-center">
-        <Text className="text-caption text-muted-foreground">{t("usage.noData")}</Text>
-      </View>
-    );
-  }
+  const isEmpty =
+    effectiveGroupBy === "squad" ? sortedSquads.length === 0 : rows.length === 0;
 
   return (
     <View className="mt-3 px-4">
@@ -1656,124 +1999,346 @@ function LeaderboardSection({
             {t("usage.leaderboardTitle")}
           </Text>
           <View className="flex-row items-center gap-2">
-            <Text className="text-micro text-muted-foreground">
-              {view.deletedCount > 0
-                ? t("usage.leaderboardCaptionDeleted", {
-                    count: view.namedCount,
-                    deleted: view.deletedCount,
-                  })
-                : t("usage.leaderboardCaption", { count: view.namedCount })}
-            </Text>
-            {/* The caption already states how many agents the window covers,
-                so the toggle carries a count only while collapsing — spelling
-                the total out twice reads as two different numbers once the
-                deleted bucket splits the caption (web parity). */}
-            {view.collapsible ? (
-              <Pressable onPress={() => setShowAll((v) => !v)} hitSlop={8}>
-                <Text className="text-micro text-muted-foreground underline">
-                  {showAll
-                    ? t("usage.leaderboardShowLess", { count: LEADERBOARD_LIMIT })
-                    : t("usage.leaderboardShowAll")}
+            {effectiveGroupBy === "squad" ? (
+              <>
+                <Text className="text-micro text-muted-foreground">
+                  {t("usage.leaderboardSquadCaption", { count: namedSquadCount })}
                 </Text>
-              </Pressable>
-            ) : null}
+                {squadCollapsible ? (
+                  <Pressable onPress={() => setShowAll((v) => !v)} hitSlop={8}>
+                    <Text className="text-micro text-muted-foreground underline">
+                      {showAll
+                        ? t("usage.leaderboardShowLess", { count: LEADERBOARD_LIMIT })
+                        : t("usage.leaderboardShowAll")}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <Text className="text-micro text-muted-foreground">
+                  {view.deletedCount > 0
+                    ? t("usage.leaderboardCaptionDeleted", {
+                        count: view.namedCount,
+                        deleted: view.deletedCount,
+                      })
+                    : t("usage.leaderboardCaption", { count: view.namedCount })}
+                </Text>
+                {view.collapsible ? (
+                  <Pressable onPress={() => setShowAll((v) => !v)} hitSlop={8}>
+                    <Text className="text-micro text-muted-foreground underline">
+                      {showAll
+                        ? t("usage.leaderboardShowLess", { count: LEADERBOARD_LIMIT })
+                        : t("usage.leaderboardShowAll")}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            )}
           </View>
         </View>
-        <View className="flex-row flex-wrap items-center gap-1 border-b border-border/60 px-3 py-2">
-          {(Object.keys(LEADERBOARD_METRIC) as LeaderboardMetric[]).map((m) => (
-            <SortPill
-              key={m}
-              active={sortBy === m}
-              label={t(LEADERBOARD_SORT_LABEL[m])}
-              onPress={() => setSortBy(m)}
-            />
-          ))}
+        <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+          <View className="flex-row flex-wrap items-center gap-1">
+            {(Object.keys(LEADERBOARD_METRIC) as LeaderboardMetric[]).map((m) => (
+              <SortPill
+                key={m}
+                active={sortBy === m}
+                label={t(LEADERBOARD_SORT_LABEL[m])}
+                onPress={() => setSortBy(m)}
+              />
+            ))}
+          </View>
+          {allowSquadGrouping ? (
+            <View className="flex-row items-center gap-1">
+              <SortPill
+                active={effectiveGroupBy === "agent"}
+                label={t("usage.leaderboardGroupAgent")}
+                onPress={() => onGroupByChange("agent")}
+              />
+              <SortPill
+                active={effectiveGroupBy === "squad"}
+                label={t("usage.leaderboardGroupSquad")}
+                onPress={() => onGroupByChange("squad")}
+              />
+            </View>
+          ) : null}
         </View>
-        {view.rows.map((r, idx) => {
-          const synthetic = isSyntheticAgentRow(r.agentId);
-          const deleted = r.agentId === DELETED_AGENTS_ROW_ID;
-          const value = LEADERBOARD_METRIC[sortBy](r);
-          const pct = maxValue > 0 ? (value / maxValue) * 100 : 0;
-          return (
-            <View
-              key={r.agentId}
-              className={cn(
-                "flex-row items-center gap-2 px-3 py-2.5",
-                idx > 0 && "border-t border-border/60",
-              )}
-            >
-              <View className="w-5">
-                {synthetic ? (
-                  <Ionicons name="archive-outline" size={16} color={muted} />
-                ) : (
-                  <ActorAvatar type="agent" id={r.agentId} size={20} />
-                )}
-              </View>
-              <View className="flex-1">
-                <Text className="text-caption font-medium text-foreground" numberOfLines={1}>
-                  {agentName(r.agentId)}
-                </Text>
-                <View className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                  <View
-                    style={{
-                      width: `${Math.max(pct, value > 0 ? 4 : 0)}%`,
-                      height: "100%",
-                      borderRadius: 999,
-                      backgroundColor: brand,
-                      opacity: synthetic ? 0.45 : 0.8,
-                    }}
-                  />
-                </View>
-              </View>
-              <View className="w-12 items-end">
-                <Text className="text-caption font-medium text-foreground" numberOfLines={1}>
-                  {formatTokens(r.tokens)}
-                </Text>
-                <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                  {t("usage.metricTokens")}
-                </Text>
-              </View>
-              <View className="w-16 items-end">
-                <Text
-                  className={cn(
-                    "text-caption tabular-nums",
-                    sortBy === "cost" ? "font-semibold text-foreground" : "text-muted-foreground",
-                  )}
-                  numberOfLines={1}
+        {isEmpty ? (
+          <View className="py-8 items-center">
+            <Text className="text-caption text-muted-foreground">
+              {t("usage.noData")}
+            </Text>
+          </View>
+        ) : effectiveGroupBy === "squad" ? (
+          visibleSquads.map((r, idx) => {
+            const synthetic = isSyntheticSquadRow(r.squadId);
+            const value = LEADERBOARD_METRIC[sortBy](
+              r as unknown as AgentDashboardRow,
+            );
+            const pct = maxValue > 0 ? (value / maxValue) * 100 : 0;
+            const expanded = !!expandedSquads[r.squadId];
+            return (
+              <View
+                key={r.squadId}
+                className={cn(idx > 0 && "border-t border-border/60")}
+              >
+                <Pressable
+                  onPress={() =>
+                    setExpandedSquads((prev) => ({
+                      ...prev,
+                      [r.squadId]: !prev[r.squadId],
+                    }))
+                  }
+                  className="flex-row items-center gap-2 px-3 py-2.5 active:bg-secondary/50"
                 >
-                  {`$${r.cost.toFixed(2)}`}
-                </Text>
-                <Text className="text-micro text-muted-foreground" numberOfLines={1}>
-                  {t("usage.metricCost")}
-                </Text>
-              </View>
-              <View className="w-12 items-end">
-                {deleted ? (
-                  <Text className="text-caption text-muted-foreground">—</Text>
-                ) : (
-                  <>
-                    <Text className="text-caption text-muted-foreground" numberOfLines={1}>
+                  <Ionicons
+                    name={expanded ? "chevron-down" : "chevron-forward"}
+                    size={14}
+                    color={muted}
+                  />
+                  <View className="w-5">
+                    {synthetic ? (
+                      <Ionicons name="archive-outline" size={16} color={muted} />
+                    ) : (
+                      <ActorAvatar type="squad" id={r.squadId} size={20} />
+                    )}
+                  </View>
+                  <View className="flex-1">
+                    <Text
+                      className="text-caption font-medium text-foreground"
+                      numberOfLines={1}
+                    >
+                      {squadName(r.squadId)}
+                    </Text>
+                    <View className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <View
+                        style={{
+                          width: `${Math.max(pct, value > 0 ? 4 : 0)}%`,
+                          height: "100%",
+                          borderRadius: 999,
+                          backgroundColor: brand,
+                          opacity: synthetic ? 0.45 : 0.8,
+                        }}
+                      />
+                    </View>
+                  </View>
+                  <View className="w-12 items-end">
+                    <Text
+                      className="text-caption font-medium text-foreground"
+                      numberOfLines={1}
+                    >
+                      {formatTokens(r.tokens)}
+                    </Text>
+                    <Text
+                      className="text-micro text-muted-foreground"
+                      numberOfLines={1}
+                    >
+                      {t("usage.metricTokens")}
+                    </Text>
+                  </View>
+                  <View className="w-16 items-end">
+                    <Text
+                      className={cn(
+                        "text-caption tabular-nums",
+                        sortBy === "cost"
+                          ? "font-semibold text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                      numberOfLines={1}
+                    >
+                      {`$${r.cost.toFixed(2)}`}
+                    </Text>
+                    <Text
+                      className="text-micro text-muted-foreground"
+                      numberOfLines={1}
+                    >
+                      {t("usage.metricCost")}
+                    </Text>
+                  </View>
+                  <View className="w-12 items-end">
+                    <Text
+                      className="text-caption text-muted-foreground"
+                      numberOfLines={1}
+                    >
                       {formatDuration(r.seconds, less)}
                     </Text>
-                    <Text className="text-micro text-muted-foreground/70">{t("usage.timeLabel")}</Text>
-                  </>
-                )}
-              </View>
-              <View className="w-10 items-end">
-                {deleted ? (
-                  <Text className="text-caption text-muted-foreground">—</Text>
-                ) : (
-                  <>
-                    <Text className="text-caption text-muted-foreground" numberOfLines={1}>
+                    <Text className="text-micro text-muted-foreground/70">
+                      {t("usage.timeLabel")}
+                    </Text>
+                  </View>
+                  <View className="w-10 items-end">
+                    <Text
+                      className="text-caption text-muted-foreground"
+                      numberOfLines={1}
+                    >
                       {r.taskCount}
                     </Text>
-                    <Text className="text-micro text-muted-foreground/70">{t("usage.tasksShort")}</Text>
-                  </>
-                )}
+                    <Text className="text-micro text-muted-foreground/70">
+                      {t("usage.tasksShort")}
+                    </Text>
+                  </View>
+                </Pressable>
+                {expanded && r.members.length > 0 ? (
+                  <View className="bg-muted/30 border-t border-border/50">
+                    {r.members.map((m, mIdx) => {
+                      const mSynthetic = isSyntheticAgentRow(m.agentId);
+                      const mDeleted = m.agentId === DELETED_AGENTS_ROW_ID;
+                      return (
+                        <View
+                          key={`${r.squadId}-${m.agentId}`}
+                          className={cn(
+                            "flex-row items-center gap-2 pl-9 pr-3 py-2",
+                            mIdx > 0 && "border-t border-border/40",
+                          )}
+                        >
+                          <View className="w-5">
+                            {mSynthetic ? (
+                              <Ionicons
+                                name="archive-outline"
+                                size={14}
+                                color={muted}
+                              />
+                            ) : (
+                              <ActorAvatar type="agent" id={m.agentId} size={18} />
+                            )}
+                          </View>
+                          <Text
+                            className="flex-1 text-micro text-foreground"
+                            numberOfLines={1}
+                          >
+                            {agentName(m.agentId)}
+                          </Text>
+                          <Text className="w-12 text-right text-micro tabular-nums text-muted-foreground">
+                            {formatTokens(m.tokens)}
+                          </Text>
+                          <Text className="w-16 text-right text-micro tabular-nums text-muted-foreground">
+                            {`$${m.cost.toFixed(2)}`}
+                          </Text>
+                          <Text className="w-12 text-right text-micro tabular-nums text-muted-foreground">
+                            {mDeleted ? "—" : formatDuration(m.seconds, less)}
+                          </Text>
+                          <Text className="w-10 text-right text-micro tabular-nums text-muted-foreground">
+                            {mDeleted ? "—" : m.taskCount}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
               </View>
-            </View>
-          );
-        })}
+            );
+          })
+        ) : (
+          view.rows.map((r, idx) => {
+            const synthetic = isSyntheticAgentRow(r.agentId);
+            const deleted = r.agentId === DELETED_AGENTS_ROW_ID;
+            const value = LEADERBOARD_METRIC[sortBy](r);
+            const pct = maxValue > 0 ? (value / maxValue) * 100 : 0;
+            return (
+              <View
+                key={r.agentId}
+                className={cn(
+                  "flex-row items-center gap-2 px-3 py-2.5",
+                  idx > 0 && "border-t border-border/60",
+                )}
+              >
+                <View className="w-5">
+                  {synthetic ? (
+                    <Ionicons name="archive-outline" size={16} color={muted} />
+                  ) : (
+                    <ActorAvatar type="agent" id={r.agentId} size={20} />
+                  )}
+                </View>
+                <View className="flex-1">
+                  <Text
+                    className="text-caption font-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {agentName(r.agentId)}
+                  </Text>
+                  <View className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <View
+                      style={{
+                        width: `${Math.max(pct, value > 0 ? 4 : 0)}%`,
+                        height: "100%",
+                        borderRadius: 999,
+                        backgroundColor: brand,
+                        opacity: synthetic ? 0.45 : 0.8,
+                      }}
+                    />
+                  </View>
+                </View>
+                <View className="w-12 items-end">
+                  <Text
+                    className="text-caption font-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {formatTokens(r.tokens)}
+                  </Text>
+                  <Text
+                    className="text-micro text-muted-foreground"
+                    numberOfLines={1}
+                  >
+                    {t("usage.metricTokens")}
+                  </Text>
+                </View>
+                <View className="w-16 items-end">
+                  <Text
+                    className={cn(
+                      "text-caption tabular-nums",
+                      sortBy === "cost"
+                        ? "font-semibold text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                    numberOfLines={1}
+                  >
+                    {`$${r.cost.toFixed(2)}`}
+                  </Text>
+                  <Text
+                    className="text-micro text-muted-foreground"
+                    numberOfLines={1}
+                  >
+                    {t("usage.metricCost")}
+                  </Text>
+                </View>
+                <View className="w-12 items-end">
+                  {deleted ? (
+                    <Text className="text-caption text-muted-foreground">—</Text>
+                  ) : (
+                    <>
+                      <Text
+                        className="text-caption text-muted-foreground"
+                        numberOfLines={1}
+                      >
+                        {formatDuration(r.seconds, less)}
+                      </Text>
+                      <Text className="text-micro text-muted-foreground/70">
+                        {t("usage.timeLabel")}
+                      </Text>
+                    </>
+                  )}
+                </View>
+                <View className="w-10 items-end">
+                  {deleted ? (
+                    <Text className="text-caption text-muted-foreground">—</Text>
+                  ) : (
+                    <>
+                      <Text
+                        className="text-caption text-muted-foreground"
+                        numberOfLines={1}
+                      >
+                        {r.taskCount}
+                      </Text>
+                      <Text className="text-micro text-muted-foreground/70">
+                        {t("usage.tasksShort")}
+                      </Text>
+                    </>
+                  )}
+                </View>
+              </View>
+            );
+          })
+        )}
       </View>
     </View>
   );
@@ -1806,7 +2371,10 @@ function ErrorsSection({
   classRows,
   reasonRows,
   offenderRows,
+  squadOffenderRows,
+  allowSquadGrouping,
   agentName,
+  squadName,
   colorScheme,
 }: {
   days: number;
@@ -1819,7 +2387,10 @@ function ErrorsSection({
   classRows: FailureClassRow[];
   reasonRows: FailureReasonRow[];
   offenderRows: AgentFailureRow[];
+  squadOffenderRows: SquadFailureRow[];
+  allowSquadGrouping: boolean;
   agentName: (agentId: string) => string;
+  squadName: (squadId: string) => string;
   colorScheme: "light" | "dark";
 }) {
   const palette = useThemePalette();
@@ -1889,7 +2460,14 @@ function ErrorsSection({
             reasonRows={reasonRows}
             colorScheme={colorScheme}
           />
-          <OffendersCard rows={offenderRows} agentName={agentName} colorScheme={colorScheme} />
+          <OffendersCard
+            rows={offenderRows}
+            squadRows={squadOffenderRows}
+            allowSquadGrouping={allowSquadGrouping}
+            agentName={agentName}
+            squadName={squadName}
+            colorScheme={colorScheme}
+          />
         </>
       )}
     </View>
@@ -2085,27 +2663,50 @@ function ReasonList({
 }
 
 /** Top Offenders list: rank, stacked per-class bars, Failed/Rate sort toggle,
- *  TOP-8 collapse and small-sample disclaimers (web parity). */
+ *  By-agent / By-squad grouping switch, TOP-8 collapse and small-sample disclaimers. */
 function OffendersCard({
   rows,
+  squadRows,
+  allowSquadGrouping,
   agentName,
+  squadName,
   colorScheme,
 }: {
   rows: AgentFailureRow[];
+  squadRows: SquadFailureRow[];
+  allowSquadGrouping: boolean;
   agentName: (agentId: string) => string;
+  squadName: (squadId: string) => string;
   colorScheme: "light" | "dark";
 }) {
   const { t } = useTranslation();
   const [showAll, setShowAll] = useState(false);
   const [sortBy, setSortBy] = useState<OffenderSort>("failed");
+  const [groupBy, setGroupBy] = useState<"agent" | "squad">("agent");
+
+  const effectiveGroupBy: "agent" | "squad" = allowSquadGrouping ? groupBy : "agent";
 
   const sorted = useMemo(() => sortAgentFailures(rows, sortBy), [rows, sortBy]);
+  const sortedSquads = useMemo(
+    () => sortSquadFailures(squadRows, sortBy),
+    [squadRows, sortBy],
+  );
   // The leader fills the track, measured over every row rather than the
   // visible ones (web parity) so a bar means the same thing collapsed and
   // expanded.
-  const leader = sorted[0];
-  const maxValue = leader ? OFFENDER_METRIC[sortBy](leader) : 0;
+  const leader =
+    effectiveGroupBy === "squad" ? sortedSquads[0] : sorted[0];
+  const maxValue = leader
+    ? sortBy === "failed"
+      ? leader.failed
+      : leader.rate
+    : 0;
   const visible = showAll ? sorted : sorted.slice(0, TOP_OFFENDER_LIMIT);
+  const visibleSquads = showAll
+    ? sortedSquads
+    : sortedSquads.slice(0, TOP_OFFENDER_LIMIT);
+  const activeCount =
+    effectiveGroupBy === "squad" ? sortedSquads.length : sorted.length;
   const offenderName = (agentId: string) =>
     agentId === UNRESOLVED_AGENTS_ROW_ID
       ? t("usage.errors.otherAgents")
@@ -2114,8 +2715,26 @@ function OffendersCard({
   return (
     <View className="rounded-xl border border-border bg-card">
       <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 pb-2 pt-3">
-        <Text className="text-caption font-medium text-foreground">{t("usage.errors.byAgent")}</Text>
-        <View className="flex-row items-center gap-1.5">
+        <Text className="text-caption font-medium text-foreground">
+          {effectiveGroupBy === "squad"
+            ? t("usage.errors.bySquad")
+            : t("usage.errors.byAgent")}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          {allowSquadGrouping ? (
+            <View className="flex-row items-center gap-1 mr-1">
+              <SortPill
+                active={effectiveGroupBy === "agent"}
+                label={t("usage.errors.groupAgent")}
+                onPress={() => setGroupBy("agent")}
+              />
+              <SortPill
+                active={effectiveGroupBy === "squad"}
+                label={t("usage.errors.groupSquad")}
+                onPress={() => setGroupBy("squad")}
+              />
+            </View>
+          ) : null}
           <Text className="text-micro text-muted-foreground">{t("usage.errors.sortLabel")}</Text>
           <SortPill
             active={sortBy === "failed"}
@@ -2129,12 +2748,14 @@ function OffendersCard({
           />
         </View>
       </View>
-      {sorted.length > 0 ? (
+      {activeCount > 0 ? (
         <View className="px-4">
           <View className="flex-row items-center gap-2 border-b border-border/60 py-2">
             <View className="w-5" />
             <Text className="flex-1 text-micro font-medium text-muted-foreground">
-              {t("usage.errors.headerAgent")}
+              {effectiveGroupBy === "squad"
+                ? t("usage.errors.headerSquad")
+                : t("usage.errors.headerAgent")}
             </Text>
             <Text
               className={cn(
@@ -2156,26 +2777,154 @@ function OffendersCard({
               {t("usage.errors.headerRate")}
             </Text>
           </View>
-          {visible.map((row) => (
-            <OffenderRow
-              key={row.agentId}
-              row={row}
-              name={offenderName(row.agentId)}
-              maxValue={maxValue}
-              sortBy={sortBy}
-              colorScheme={colorScheme}
-            />
-          ))}
-          {sorted.length > TOP_OFFENDER_LIMIT ? (
+          {effectiveGroupBy === "squad"
+            ? visibleSquads.map((row) => (
+                <SquadOffenderRow
+                  key={row.squadId}
+                  row={row}
+                  name={squadName(row.squadId)}
+                  maxValue={maxValue}
+                  sortBy={sortBy}
+                />
+              ))
+            : visible.map((row) => (
+                <OffenderRow
+                  key={row.agentId}
+                  row={row}
+                  name={offenderName(row.agentId)}
+                  maxValue={maxValue}
+                  sortBy={sortBy}
+                  colorScheme={colorScheme}
+                />
+              ))}
+          {activeCount > TOP_OFFENDER_LIMIT ? (
             <Pressable onPress={() => setShowAll((v) => !v)} className="py-2.5" hitSlop={8}>
               <Text className="text-center text-micro text-muted-foreground underline">
                 {showAll
                   ? t("usage.errors.showLess", { count: TOP_OFFENDER_LIMIT })
-                  : t("usage.errors.showAll", { count: sorted.length })}
+                  : t("usage.errors.showAll", { count: activeCount })}
               </Text>
             </Pressable>
           ) : null}
         </View>
+      ) : (
+        <View className="py-6 items-center">
+          <Text className="text-caption text-muted-foreground">
+            {t("usage.noData")}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function SquadOffenderRow({
+  row,
+  name,
+  maxValue,
+  sortBy,
+}: {
+  row: SquadFailureRow;
+  name: string;
+  maxValue: number;
+  sortBy: OffenderSort;
+}) {
+  const palette = useThemePalette();
+  const { t } = useTranslation();
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const colors = failureClassColors(palette.destructive, palette.card);
+  const synthetic = isSyntheticSquadRow(row.squadId);
+
+  const segments = FAILURE_CLASSES.filter((c) => row.classes[c] > 0);
+  const value = sortBy === "failed" ? row.failed : row.rate;
+  const pct = maxValue > 0 ? Math.min(100, (value / maxValue) * 100) : 0;
+  const weakSample = row.total < MIN_RATE_SAMPLE;
+
+  return (
+    <View className="border-b border-border/60 py-2.5">
+      <View className="flex-row items-center gap-2">
+        <View className="w-5">
+          {synthetic ? (
+            <Ionicons name="archive-outline" size={16} color={palette.mutedForeground} />
+          ) : (
+            <ActorAvatar type="squad" id={row.squadId} size={20} />
+          )}
+        </View>
+        <View className="flex-1">
+          {synthetic || !wsSlug ? (
+            <Text
+              className={cn(
+                "text-caption",
+                synthetic
+                  ? "italic text-muted-foreground"
+                  : "font-medium text-foreground",
+              )}
+              numberOfLines={1}
+            >
+              {name}
+            </Text>
+          ) : (
+            <Link href={`/${wsSlug}/more/squads/${row.squadId}`} asChild>
+              <Pressable accessibilityRole="link">
+                <Text
+                  className="text-caption font-medium text-foreground"
+                  numberOfLines={1}
+                >
+                  {name}
+                </Text>
+              </Pressable>
+            </Link>
+          )}
+          <View className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <View
+              style={{
+                width: `${pct}%`,
+                height: "100%",
+                flexDirection: "row",
+                overflow: "hidden",
+                borderRadius: 999,
+              }}
+            >
+              {segments.map((c) => (
+                <View
+                  key={c}
+                  style={{
+                    flex: row.classes[c] / row.failed,
+                    backgroundColor: colors[c],
+                  }}
+                />
+              ))}
+            </View>
+          </View>
+        </View>
+        <Text
+          className={cn(
+            "w-12 text-right text-caption tabular-nums",
+            sortBy === "failed"
+              ? "font-semibold text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
+          {row.failed}
+        </Text>
+        <Text className="w-12 text-right text-caption tabular-nums text-muted-foreground">
+          {row.total}
+        </Text>
+        <Text
+          className={cn(
+            "w-14 text-right text-caption tabular-nums",
+            sortBy === "rate" && !weakSample
+              ? "font-semibold text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
+          {formatRate(row.failed, row.total)}
+        </Text>
+      </View>
+      {weakSample ? (
+        <Text className="mt-1 text-micro text-muted-foreground/70">
+          {t("usage.errors.lowSample", { count: MIN_RATE_SAMPLE })}
+        </Text>
       ) : null}
     </View>
   );

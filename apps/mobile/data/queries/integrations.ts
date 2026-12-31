@@ -221,12 +221,41 @@ export const wecomInstallationsOptions = (wsId: string | null) =>
     enabled: !!wsId,
   });
 
-/** Listing shape shared by the four channel endpoints. Kept structural so the
+export const weixinKeys = {
+  all: (wsId: string | null) => ["weixin", wsId] as const,
+  installations: (wsId: string | null) =>
+    [...weixinKeys.all(wsId), "installations"] as const,
+  login: (wsId: string | null, id: string) =>
+    [...weixinKeys.all(wsId), "login", id] as const,
+};
+
+export const weixinInstallationsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: weixinKeys.installations(wsId),
+    queryFn: () => api.listWeixinInstallations(wsId ?? ""),
+    enabled: !!wsId,
+  });
+
+export const telegramKeys = {
+  all: (wsId: string | null) => ["telegram", wsId] as const,
+  installations: (wsId: string | null) =>
+    [...telegramKeys.all(wsId), "installations"] as const,
+};
+
+export const telegramInstallationsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: telegramKeys.installations(wsId),
+    queryFn: () => api.listTelegramInstallations(wsId ?? ""),
+    enabled: !!wsId,
+  });
+
+/** Listing shape shared by the six channel endpoints. Kept structural so the
  *  per-channel schemas stay interchangeable here. */
 export interface ChannelListing<T> {
   installations: T[];
   configured?: boolean;
   install_supported?: boolean;
+  scan_install_supported?: boolean;
 }
 
 /** Derived per-agent channel state used by the agent Integrations page to pick
@@ -246,11 +275,13 @@ export function channelState<
 ): {
   configured: boolean;
   installSupported: boolean;
+  scanInstallSupported: boolean;
   activeInstall: T | null;
 } {
   return {
     configured: listing?.configured === true,
     installSupported: listing?.install_supported === true,
+    scanInstallSupported: listing?.scan_install_supported === true,
     activeInstall: disconnectTarget(listing?.installations, agentId),
   };
 }

@@ -1058,6 +1058,12 @@ export interface DashboardUsageByAgent {
   task_count: number;
 }
 
+// Per-(squad, agent, model) token totals for the workspace dashboard's Squad
+// grouping. Empty `squad_id` identifies standalone (non-squad-triggered) runs.
+export interface DashboardUsageBySquad extends DashboardUsageByAgent {
+  squad_id: string;
+}
+
 // Per-agent total terminal-task run-time + counts. Powers the workspace
 // dashboard's "time by agent" list. failed_count is a subset of
 // task_count (failed tasks still contribute to total_seconds because
@@ -1066,12 +1072,19 @@ export interface DashboardAgentRunTime {
   agent_id: string;
   total_seconds: number;
   task_count: number;
+  metered_task_count?: number;
   failed_count: number;
   // Runs the user stopped mid-flight. Disjoint from `failed_count`, and
   // both are subsets of `task_count` — the succeeded count is the
   // remainder. A stopped run still occupied an agent and still spent
   // tokens, so its seconds belong in `total_seconds`.
   cancelled_count: number;
+}
+
+// Per-(squad, agent) terminal-task run-time + counts. Empty `squad_id`
+// identifies standalone runs.
+export interface DashboardSquadRunTime extends DashboardAgentRunTime {
+  squad_id: string;
 }
 
 // One (date) bucket of terminal-task run-time + counts for the workspace
@@ -1111,6 +1124,12 @@ export interface DashboardFailureByAgent {
   agent_id: string;
   failure_reason: string;
   task_count: number;
+}
+
+// Per-(squad, agent, failure_reason) terminal-task counts for the Errors tab's
+// Squad grouping. Empty `squad_id` identifies standalone runs.
+export interface DashboardFailureBySquad extends DashboardFailureByAgent {
+  squad_id: string;
 }
 
 export type RuntimeUpdateStatus =

@@ -23,6 +23,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { api, MAX_FILE_SIZE, type FileAsset } from "@/data/api";
 import { pickAttachmentMarkdownUrl } from "@/lib/description-upload";
 import { useTranslation } from "@/lib/i18n/react";
+import { formatStorageLimitErrorMessage } from "@/lib/storage-usage";
 
 export interface FileAttachResult {
   /** Attachment id from the server. Callers MUST carry this to the mutation
@@ -43,7 +44,7 @@ export interface UploadContext {
 }
 
 export function useFileAttach() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [uploading, setUploading] = useState(false);
 
   const upload = useCallback(
@@ -74,14 +75,15 @@ export function useFileAttach() {
       } catch (err) {
         Alert.alert(
           t("common.uploadFailed"),
-          err instanceof Error ? err.message : t("common.unknownError"),
+          formatStorageLimitErrorMessage(err, t, locale) ??
+            (err instanceof Error ? err.message : t("common.unknownError")),
         );
         return null;
       } finally {
         setUploading(false);
       }
     },
-    [t],
+    [t, locale],
   );
 
   const pickAndUploadImage = useCallback(

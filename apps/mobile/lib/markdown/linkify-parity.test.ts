@@ -53,8 +53,6 @@ const SHARED_LITERALS: Array<[string, string]> = [
   ["file path prefixes", "~\\\\/|\\\\.\\\\/"],
   ["fenced code regex", "/```[\\s\\S]*?```/g"],
   ["display math regex", "/\\$\\$[\\s\\S]*?\\$\\$/g"],
-  ["inline math regex", "/(?<!\\$)\\$(?!\\$)([^$\\n]+)\\$(?!\\$)/g"],
-  ["inline code regex", "/(?<!`)`(?!`)([^`\\n]+)`(?!`)/g"],
 ];
 
 describe("the mobile linkify mirror carries upstream's detectors", () => {
@@ -101,5 +99,10 @@ describe("the mobile linkify mirror carries upstream's detectors", () => {
   it("uses the same library for URL detection, so boundaries cannot diverge", () => {
     expect(upstream).toContain("from 'linkify-it'");
     expect(mirror).toContain("from 'linkify-it'");
+  });
+
+  it("uses strict single-dollar inline math from ./math (aligned with web v0.17.4-myswy.2)", () => {
+    expect(mirror).toContain("matchSingleDollarMathAt");
+    expect(mirror).not.toContain("inlineMathRegex");
   });
 });

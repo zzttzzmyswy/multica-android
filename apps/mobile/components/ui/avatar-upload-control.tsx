@@ -33,6 +33,7 @@ import type { FileAsset } from "@/data/api";
 import { ActionSheet } from "@/lib/action-sheet";
 import { resolveAttachmentUrl } from "@/lib/attachment-url";
 import { useTranslation } from "@/lib/i18n/react";
+import { formatStorageLimitErrorMessage } from "@/lib/storage-usage";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB — matches what's reasonable on cellular.
@@ -108,7 +109,7 @@ export function AvatarUploadControl({
   onRemove?: () => void | Promise<unknown>;
   accessibilityLabel?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const theme = useThemePalette();
   const [busy, setBusy] = useState(false);
 
@@ -151,7 +152,8 @@ export function AvatarUploadControl({
       // Only the upload can land here — see persistedByCaller.
       Alert.alert(
         t("avatar.uploadFailedTitle"),
-        err instanceof Error ? err.message : t("avatar.uploadFailedMessage"),
+        formatStorageLimitErrorMessage(err, t, locale) ??
+          (err instanceof Error ? err.message : t("avatar.uploadFailedMessage")),
       );
     } finally {
       setBusy(false);

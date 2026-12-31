@@ -16,6 +16,7 @@ import { usePinsRealtime } from "@/data/realtime/use-pins-realtime";
 import { useDocsRealtime } from "@/data/realtime/use-docs-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
 import { useConnectedAppsRealtime } from "@/data/realtime/use-connected-apps-realtime";
+import { useWorkspaceRealtime } from "@/data/realtime/use-workspace-realtime";
 import { useMobileNotifications } from "@/data/realtime/use-mobile-notifications";
 import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefetch";
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
@@ -103,6 +104,7 @@ function RealtimeSubscriptions() {
   useWorkspacePresencePrefetch();
   usePresenceRealtime();
   useConnectedAppsRealtime();
+  useWorkspaceRealtime();
   useMobileNotifications();
   return null;
 }

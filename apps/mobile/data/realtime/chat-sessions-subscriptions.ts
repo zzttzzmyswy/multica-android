@@ -102,6 +102,15 @@ export function planChatSessionsSubscriptions(
       invalidatePendingTasks();
       if (payload.chat_session_id) invalidateSessions();
     }),
+    // chat:session_created fires when a new conversation is started from web,
+    // desktop, or an IM channel. Cancel any pre-commit in-flight sessions fetch
+    // before invalidating so the stale response cannot overwrite the new row.
+    ws.on("chat:session_created", (payload) => {
+      if (payload?.workspace_id && payload.workspace_id !== wsId) return;
+      void qc
+        .cancelQueries({ queryKey: chatKeys.sessions(wsId) })
+        .then(() => invalidateSessions());
+    }),
     // chat:session_read clears the unread flag (could be triggered from
     // web/desktop on the same account).
     ws.on("chat:session_read", invalidateSessions),

@@ -29,6 +29,8 @@ export interface ChannelInstall {
   bot_open_id?: string;
   bot_user_id?: string;
   bot_id?: string;
+  bot_username?: string;
+  user_id?: string;
 }
 
 export interface ChannelListingLike<T extends ChannelInstall> {
@@ -68,7 +70,16 @@ const EMPTY: ChannelRowState = {
  *  format has none (DingTalk). Blank identifiers are dropped rather than
  *  rendered as an empty chip. */
 function botLabel(install: ChannelInstall): string {
-  return (install.bot_open_id || install.bot_user_id || install.bot_id || "").trim();
+  if (install.bot_username && install.bot_username.trim()) {
+    return `@${install.bot_username.trim().replace(/^@/, "")}`;
+  }
+  return (
+    install.bot_open_id ||
+    install.bot_user_id ||
+    install.bot_id ||
+    install.user_id ||
+    ""
+  ).trim();
 }
 
 /**
