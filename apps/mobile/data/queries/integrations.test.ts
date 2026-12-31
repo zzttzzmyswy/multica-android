@@ -120,7 +120,21 @@ describe("channelState — configured / install_supported / per-agent filter", (
     expect(state).toEqual({
       configured: false,
       installSupported: false,
+      scanInstallSupported: false,
       activeInstall: null,
     });
+  });
+
+  it("propagates scan_install_supported when true", () => {
+    const state = channelState(
+      {
+        configured: true,
+        install_supported: true,
+        scan_install_supported: true,
+        installations: [],
+      },
+      "a-1",
+    );
+    expect(state.scanInstallSupported).toBe(true);
   });
 });

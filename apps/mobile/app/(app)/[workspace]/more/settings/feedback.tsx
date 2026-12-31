@@ -43,6 +43,7 @@ import {
 } from "@/lib/feedback-draft";
 import { THEME } from "@/lib/theme";
 import { useTranslation } from "@/lib/i18n/react";
+import { formatStorageLimitErrorMessage } from "@/lib/storage-usage";
 import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
@@ -65,7 +66,7 @@ function makeLocalId(): string {
 }
 
 export default function FeedbackPage() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const theme = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const pathname = usePathname();
@@ -129,20 +130,23 @@ export default function FeedbackPage() {
         const md = `![${result.filename}](${mdUrl})`;
         setMessage((prev) => (prev ? `${prev}\n${md}` : md));
       } catch (err) {
+        const message =
+          formatStorageLimitErrorMessage(err, t, locale) ??
+          (err instanceof Error ? err.message : undefined);
         setAttachments((prev) =>
           prev.map((it) =>
             it.localId === localId
               ? {
                   ...it,
                   status: "failed" as const,
-                  error: err instanceof Error ? err.message : undefined,
+                  error: message,
                 }
               : it,
           ),
         );
       }
     },
-    [],
+    [t, locale],
   );
 
   const onPickFile = useCallback(async () => {

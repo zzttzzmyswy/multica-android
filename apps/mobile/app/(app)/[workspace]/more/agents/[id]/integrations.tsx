@@ -40,6 +40,9 @@ import { Button } from "@/components/ui/button";
 import { CatalogStatus } from "@/components/catalog/catalog-status";
 import { LarkInstallDialog, type LarkRegion } from "@/components/agent/lark-install-dialog";
 import { ChannelByoDialog } from "@/components/agent/channel-byo-dialog";
+import { WeixinInstallSheet } from "@/components/agent/weixin-install-sheet";
+import { TelegramInstallSheet } from "@/components/agent/telegram-install-sheet";
+import { WecomInstallSheet } from "@/components/agent/wecom-install-sheet";
 import {
   DingTalkBotGroups,
   shouldMountGroupInventory,
@@ -52,7 +55,9 @@ import {
   useDisconnectDingTalkInstallation,
   useDisconnectLarkInstallation,
   useDisconnectSlackInstallation,
+  useDisconnectTelegramInstallation,
   useDisconnectWecomInstallation,
+  useDisconnectWeixinInstallation,
 } from "@/data/mutations/channels";
 import { agentListAllOptions } from "@/data/queries/agents";
 import {
@@ -60,8 +65,14 @@ import {
   slackInstallationsOptions,
   dingtalkInstallationsOptions,
   wecomInstallationsOptions,
+  weixinInstallationsOptions,
+  telegramInstallationsOptions,
   channelState,
 } from "@/data/queries/integrations";
+import {
+  canManageChannel,
+  type MessagingChannel,
+} from "@/lib/im-channel-flows";
 import { memberListOptions } from "@/data/queries/members";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useAuthStore } from "@/data/auth-store";
@@ -74,9 +85,9 @@ import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 
-type ChannelKey = "lark" | "slack" | "dingtalk" | "wecom";
+type ChannelKey = MessagingChannel;
 
-/** Structural union of the four installation shapes — the connected card only
+/** Structural union of the six installation shapes — the connected card only
  *  reads the fields each channel actually carries. */
 interface BoundInstall {
   id: string;
@@ -89,6 +100,9 @@ interface BoundInstall {
   team_id?: string;
   bot_user_id?: string;
   bot_id?: string;
+  bot_name?: string;
+  bot_username?: string;
+  user_id?: string;
 }
 
 /** Per-agent channel state as consumed by the page (channelState's generic
@@ -96,6 +110,7 @@ interface BoundInstall {
 interface ChannelStateView {
   configured: boolean;
   installSupported: boolean;
+  scanInstallSupported: boolean;
   activeInstall: BoundInstall | null;
 }
 
@@ -110,6 +125,8 @@ const CHANNELS: ChannelConfig[] = [
   { key: "slack", icon: "chatbox-ellipses-outline", descriptionKey: "agents.integrations.slackDescription" },
   { key: "dingtalk", icon: "chatbubbles-outline", descriptionKey: "agents.integrations.dingtalkDescription" },
   { key: "wecom", icon: "business-outline", descriptionKey: "agents.integrations.wecomDescription" },
+  { key: "weixin", icon: "chatbubble-ellipses-outline", descriptionKey: "agents.integrations.weixinDescription" },
+  { key: "telegram", icon: "paper-plane-outline", descriptionKey: "agents.integrations.telegramDescription" },
 ];
 
 const CHANNEL_NAME_KEY: Record<ChannelKey, string> = {
@@ -117,6 +134,8 @@ const CHANNEL_NAME_KEY: Record<ChannelKey, string> = {
   slack: "agents.integrations.slackName",
   dingtalk: "agents.integrations.dingtalkName",
   wecom: "agents.integrations.wecomName",
+  weixin: "agents.integrations.weixinName",
+  telegram: "agents.integrations.telegramName",
 };
 
 /** The bind CTA per channel. One key each rather than a "{channel}" template,
@@ -127,6 +146,8 @@ const BIND_CTA_KEY: Record<ChannelKey, string> = {
   slack: "agents.integrations.slackBind",
   dingtalk: "agents.integrations.dingtalkBind",
   wecom: "agents.integrations.wecomBind",
+  weixin: "agents.integrations.weixinBind",
+  telegram: "agents.integrations.telegramBind",
 };
 
 export default function AgentIntegrationsPage() {
@@ -139,13 +160,18 @@ export default function AgentIntegrationsPage() {
   // Which bind flow is open, if any. Lark needs a region chosen first, so it
   // is held separately from the BYO channels.
   const [larkRegion, setLarkRegion] = useState<LarkRegion | null>(null);
-  const [byoChannel, setByoChannel] = useState<"slack" | "dingtalk" | "wecom" | null>(null);
+  const [byoChannel, setByoChannel] = useState<"slack" | "dingtalk" | null>(null);
+  const [wecomSheetOpen, setWecomSheetOpen] = useState(false);
+  const [weixinSheetOpen, setWeixinSheetOpen] = useState(false);
+  const [telegramSheetOpen, setTelegramSheetOpen] = useState(false);
 
   const agents = useQuery(agentListAllOptions(wsId));
   const lark = useQuery(larkInstallationsOptions(wsId));
   const slack = useQuery(slackInstallationsOptions(wsId));
   const dingtalk = useQuery(dingtalkInstallationsOptions(wsId));
   const wecom = useQuery(wecomInstallationsOptions(wsId));
+  const weixin = useQuery(weixinInstallationsOptions(wsId));
+  const telegram = useQuery(telegramInstallationsOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const currentUserId = useAuthStore((s) => s.user?.id ?? null);
 
@@ -153,6 +179,8 @@ export default function AgentIntegrationsPage() {
   const disconnectSlack = useDisconnectSlackInstallation();
   const disconnectDingtalk = useDisconnectDingTalkInstallation();
   const disconnectWecom = useDisconnectWecomInstallation();
+  const disconnectWeixin = useDisconnectWeixinInstallation();
+  const disconnectTelegram = useDisconnectTelegramInstallation();
   const disconnectMutations: Record<
     ChannelKey,
     { mutate: (id: string, opts: { onError: (e: unknown) => void }) => void }
@@ -161,6 +189,8 @@ export default function AgentIntegrationsPage() {
     slack: disconnectSlack,
     dingtalk: disconnectDingtalk,
     wecom: disconnectWecom,
+    weixin: disconnectWeixin,
+    telegram: disconnectTelegram,
   };
 
   const agent = agents.data?.find((a) => a.id === id) ?? null;
@@ -174,34 +204,35 @@ export default function AgentIntegrationsPage() {
     currentMember?.role === "owner" || currentMember?.role === "admin";
   const isAgentOwner =
     !!currentUserId && agent?.owner_id != null && agent.owner_id === currentUserId;
-  // Lark bind/manage authorizes the agent owner OR a workspace owner/admin
-  // (server/internal/handler/lark.go canManageAgent); Slack / DingTalk / WeCom
-  // install/revoke stay owner/admin-only at the router — mirroring web.
+  // Permission matrix aligned with web `OWNER_OR_ADMIN_CHANNELS`:
+  // lark / slack / dingtalk / weixin allow agent owner OR workspace owner/admin;
+  // wecom / telegram stay workspace owner/admin only.
+  const roleContext = { isWorkspaceAdmin, isAgentOwner };
   const canManage: Record<ChannelKey, boolean> = {
-    lark: isWorkspaceAdmin || isAgentOwner,
-    slack: isWorkspaceAdmin,
-    dingtalk: isWorkspaceAdmin,
-    wecom: isWorkspaceAdmin,
+    lark: canManageChannel("lark", roleContext),
+    slack: canManageChannel("slack", roleContext),
+    dingtalk: canManageChannel("dingtalk", roleContext),
+    wecom: canManageChannel("wecom", roleContext),
+    weixin: canManageChannel("weixin", roleContext),
+    telegram: canManageChannel("telegram", roleContext),
   };
   const canManageAny = CHANNELS.some((c) => canManage[c.key]);
 
-  // Each channel's listing is its own read, and `channelState` reads
-  // `configured` off it — so a failed listing made the card claim the channel
-  // simply is not set up, which is a different fact from "we could not ask".
-  // Each channel therefore carries its own load state (MYS-1908), rendered as
-  // a per-card failure instead of blanking the page: the other channels'
-  // cards stay usable.
   const channelReads: Record<ChannelKey, CatalogState> = {
     lark: recordRead(lark.data ?? null, [lark]).state,
     slack: recordRead(slack.data ?? null, [slack]).state,
     dingtalk: recordRead(dingtalk.data ?? null, [dingtalk]).state,
     wecom: recordRead(wecom.data ?? null, [wecom]).state,
+    weixin: recordRead(weixin.data ?? null, [weixin]).state,
+    telegram: recordRead(telegram.data ?? null, [telegram]).state,
   };
   const channelRetry: Record<ChannelKey, () => void> = {
     lark: () => void lark.refetch(),
     slack: () => void slack.refetch(),
     dingtalk: () => void dingtalk.refetch(),
     wecom: () => void wecom.refetch(),
+    weixin: () => void weixin.refetch(),
+    telegram: () => void telegram.refetch(),
   };
 
   const state: Record<ChannelKey, ChannelStateView> = {
@@ -209,6 +240,8 @@ export default function AgentIntegrationsPage() {
     slack: channelState(slack.data, id),
     dingtalk: channelState(dingtalk.data, id),
     wecom: channelState(wecom.data, id),
+    weixin: channelState(weixin.data, id),
+    telegram: channelState(telegram.data, id),
   };
 
   const openBindInBrowser = () => {
@@ -311,9 +344,19 @@ export default function AgentIntegrationsPage() {
               state={state[channel.key]}
               loadState={channelReads[channel.key]}
               onRetry={channelRetry[channel.key]}
-              onBind={() =>
-                channel.key === "lark" ? startLarkBind() : setByoChannel(channel.key)
-              }
+              onBind={() => {
+                if (channel.key === "lark") {
+                  startLarkBind();
+                } else if (channel.key === "weixin") {
+                  setWeixinSheetOpen(true);
+                } else if (channel.key === "telegram") {
+                  setTelegramSheetOpen(true);
+                } else if (channel.key === "wecom") {
+                  setWecomSheetOpen(true);
+                } else {
+                  setByoChannel(channel.key);
+                }
+              }}
               onBindInBrowser={openBindInBrowser}
               onDisconnect={(install) => confirmDisconnect(channel.key, install)}
               resolveActorName={resolveActorName}
@@ -344,6 +387,30 @@ export default function AgentIntegrationsPage() {
           channel={byoChannel}
           agentId={agent.id}
           onClose={() => setByoChannel(null)}
+        />
+      ) : null}
+
+      {wecomSheetOpen && wsId ? (
+        <WecomInstallSheet
+          wsId={wsId}
+          agentId={agent.id}
+          scanSupported={state.wecom.scanInstallSupported}
+          onClose={() => setWecomSheetOpen(false)}
+        />
+      ) : null}
+
+      {weixinSheetOpen && wsId ? (
+        <WeixinInstallSheet
+          wsId={wsId}
+          agentId={agent.id}
+          onClose={() => setWeixinSheetOpen(false)}
+        />
+      ) : null}
+
+      {telegramSheetOpen && wsId ? (
+        <TelegramInstallSheet
+          agentId={agent.id}
+          onClose={() => setTelegramSheetOpen(false)}
         />
       ) : null}
     </ScrollView>
@@ -524,7 +591,39 @@ function ConnectedCard({
         </>
       ) : null}
       {channelKey === "wecom" ? (
-        <InfoRow label={t("agents.integrations.botIdLabel")} value={install.bot_id} mono />
+        <>
+          {install.bot_name ? (
+            <InfoRow
+              label={t("agents.integrations.botNameLabel")}
+              value={install.bot_name}
+            />
+          ) : null}
+          <InfoRow label={t("agents.integrations.botIdLabel")} value={install.bot_id} mono />
+        </>
+      ) : null}
+      {channelKey === "weixin" ? (
+        <>
+          <InfoRow label={t("agents.integrations.botIdLabel")} value={install.bot_id} mono />
+          {install.user_id ? (
+            <InfoRow
+              label={t("agents.integrations.weixinUserIdLabel")}
+              value={install.user_id}
+              mono
+            />
+          ) : null}
+        </>
+      ) : null}
+      {channelKey === "telegram" ? (
+        <>
+          {install.bot_username ? (
+            <InfoRow
+              label={t("agents.integrations.botUsernameLabel")}
+              value={`@${install.bot_username.replace(/^@/, "")}`}
+              mono
+            />
+          ) : null}
+          <InfoRow label={t("agents.integrations.botIdLabel")} value={install.bot_id} mono />
+        </>
       ) : null}
       {/* The installer is a property VALUE, so it is subject to the name rule
        *  the same way a detail page's "Owner" row is: until the MEMBER

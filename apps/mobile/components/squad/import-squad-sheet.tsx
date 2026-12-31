@@ -44,6 +44,7 @@ import { TextField } from "@/components/ui/text-field";
 import { AutosizeTextArea } from "@/components/ui/autosize-textarea";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { useTranslation } from "@/lib/i18n/react";
+import { formatStorageLimitErrorMessage } from "@/lib/storage-usage";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { cn } from "@/lib/utils";
 
@@ -102,7 +103,7 @@ interface Props {
 }
 
 export function ImportSquadSheet({ visible, initialArchive, onClose }: Props) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const palette = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
@@ -331,9 +332,10 @@ export function ImportSquadSheet({ visible, initialArchive, onClose }: Props) {
       }
     } catch (err) {
       setError(
-        err instanceof Error && err.message
-          ? err.message
-          : t("squads.import.failed"),
+        formatStorageLimitErrorMessage(err, t, locale) ??
+          (err instanceof Error && err.message
+            ? err.message
+            : t("squads.import.failed")),
       );
       setSubmitting(false);
     }

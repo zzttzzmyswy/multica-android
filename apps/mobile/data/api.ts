@@ -121,12 +121,20 @@ import type {
   ListDingTalkGroupsResponse,
   ListDingTalkGroupsParams,
   ListWecomInstallationsResponse,
+  BeginWecomInstallResponse,
+  WecomInstallStatusResponse,
   RegisterSlackBYORequest,
   RegisterDingTalkBYORequest,
   RegisterWecomBYORequest,
   SlackInstallation,
   DingTalkInstallation,
   WecomInstallation,
+  WeixinInstallation,
+  ListWeixinInstallationsResponse,
+  WeixinLogin,
+  TelegramInstallation,
+  ListTelegramInstallationsResponse,
+  RegisterTelegramRequest,
   ListIssuesParams,
   ListIssuesResponse,
   ListLabelsResponse,
@@ -177,10 +185,13 @@ import type {
   WorkspaceRuntimeRateLimitsResponse,
   DashboardAgentRunTime,
   DashboardFailureByAgent,
+  DashboardFailureBySquad,
   DashboardFailureDaily,
   DashboardRunTimeDaily,
+  DashboardSquadRunTime,
   DashboardUsageDaily,
   DashboardUsageByAgent,
+  DashboardUsageBySquad,
   SearchIssuesResponse,
   SearchProjectsResponse,
   SendChatMessageResponse,
@@ -296,6 +307,9 @@ import type {
   ComposioToolkit,
   ComposioConnectInitResponse,
   AppCallUsage,
+  StorageUsage,
+  StorageCleanupPreview,
+  StorageCleanupResult,
   WorkspaceFeatures,
 } from "@multica/core/types";
 import type {
@@ -435,14 +449,20 @@ import {
   CronPreviewResponseSchema,
   DashboardFailureDailyListSchema,
   DashboardFailureByAgentListSchema,
+  DashboardFailureBySquadListSchema,
   DashboardAgentRunTimeListSchema,
+  DashboardSquadRunTimeListSchema,
   DashboardRunTimeDailyListSchema,
   EMPTY_DASHBOARD_AGENT_RUN_TIME,
+  EMPTY_DASHBOARD_SQUAD_RUN_TIME,
   EMPTY_DASHBOARD_RUN_TIME_DAILY,
   EMPTY_DASHBOARD_FAILURE_DAILY,
   EMPTY_DASHBOARD_FAILURE_BY_AGENT,
+  EMPTY_DASHBOARD_FAILURE_BY_SQUAD,
   DashboardUsageDailyListSchema,
   DashboardUsageByAgentListSchema,
+  DashboardUsageBySquadListSchema,
+  EMPTY_DASHBOARD_USAGE_BY_SQUAD,
   EMPTY_RUNTIME_USAGE,
   EMPTY_RUNTIME_USAGE_BY_AGENT,
   RuntimeUsageListSchema,
@@ -602,6 +622,18 @@ import {
   EMPTY_LIST_DINGTALK_INSTALLATIONS_RESPONSE,
   ListWecomInstallationsResponseSchema,
   EMPTY_LIST_WECOM_INSTALLATIONS_RESPONSE,
+  BeginWecomInstallResponseSchema,
+  MALFORMED_BEGIN_WECOM_INSTALL_RESPONSE,
+  WecomInstallStatusResponseSchema,
+  MALFORMED_WECOM_INSTALL_STATUS_RESPONSE,
+  ListWeixinInstallationsResponseSchema,
+  EMPTY_LIST_WEIXIN_INSTALLATIONS_RESPONSE,
+  WeixinLoginSchema,
+  INVALID_WEIXIN_LOGIN,
+  TelegramInstallationSchema,
+  EMPTY_TELEGRAM_INSTALLATION,
+  ListTelegramInstallationsResponseSchema,
+  EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE,
   BeginLarkInstallResponseSchema,
   EMPTY_BEGIN_LARK_INSTALL_RESPONSE,
   LarkInstallStatusResponseSchema,
@@ -673,6 +705,12 @@ import {
   LarkAuthPollResponseSchema,
   AppCallUsageSchema,
   EMPTY_APP_CALL_USAGE,
+  StorageUsageSchema,
+  EMPTY_STORAGE_USAGE,
+  StorageCleanupPreviewSchema,
+  EMPTY_STORAGE_CLEANUP_PREVIEW,
+  StorageCleanupResultSchema,
+  EMPTY_STORAGE_CLEANUP_RESULT,
   WorkspaceFeaturesSchema,
   EMPTY_WORKSPACE_FEATURES,
   failedRuntimeUpdate,
@@ -1016,11 +1054,13 @@ function dashboardRollupUrl(
   days: number,
   projectId: string | null | undefined,
   tz: string,
+  squadId?: string | null,
 ): string {
-  const base = `${path}?days=${days}`;
-  const scoped = projectId ? `${base}&project_id=${projectId}` : base;
-  if (!tz) return scoped;
-  return `${scoped}&tz=${encodeURIComponent(tz)}`;
+  let url = `${path}?days=${days}`;
+  if (projectId) url += `&project_id=${projectId}`;
+  if (tz) url += `&tz=${encodeURIComponent(tz)}`;
+  if (squadId) url += `&squad_id=${encodeURIComponent(squadId)}`;
+  return url;
 }
 
 /**
@@ -3589,6 +3629,155 @@ class ApiClient {
     );
   }
 
+  // WeCom QR scan-code install (v0.17.4-myswy.1) — mirrors
+  // `packages/core/api/client.ts:beginWecomInstall` / `getWecomInstallStatus`.
+  async beginWecomInstall(
+    workspaceId: string,
+    agentId: string,
+    idempotencyKey: string,
+  ): Promise<BeginWecomInstallResponse> {
+    const search = new URLSearchParams({ agent_id: agentId });
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/wecom/install/begin?${search.toString()}`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+      },
+    );
+    return parseWithFallback(
+      raw,
+      BeginWecomInstallResponseSchema,
+      MALFORMED_BEGIN_WECOM_INSTALL_RESPONSE,
+      { endpoint: "POST /api/workspaces/:id/wecom/install/begin" },
+    );
+  }
+
+  async getWecomInstallStatus(
+    workspaceId: string,
+    sessionId: string,
+  ): Promise<WecomInstallStatusResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/wecom/install/${encodeURIComponent(sessionId)}`,
+    );
+    return parseWithFallback(
+      raw,
+      WecomInstallStatusResponseSchema,
+      MALFORMED_WECOM_INSTALL_STATUS_RESPONSE,
+      { endpoint: "GET /api/workspaces/:id/wecom/install/:sessionId" },
+    );
+  }
+
+  // WeChat (Weixin iLink QR login) — mirrors `packages/core/api/client.ts`.
+  async listWeixinInstallations(
+    workspaceId: string,
+  ): Promise<ListWeixinInstallationsResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/weixin/installations`,
+    );
+    return parseWithFallback(
+      raw,
+      ListWeixinInstallationsResponseSchema,
+      EMPTY_LIST_WEIXIN_INSTALLATIONS_RESPONSE,
+      { endpoint: "GET /api/workspaces/:id/weixin/installations" },
+    );
+  }
+
+  async beginWeixinLogin(
+    workspaceId: string,
+    agentId: string,
+  ): Promise<WeixinLogin> {
+    const search = new URLSearchParams({ agent_id: agentId });
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/weixin/logins?${search.toString()}`,
+      { method: "POST" },
+    );
+    return parseWithFallback(raw, WeixinLoginSchema, INVALID_WEIXIN_LOGIN, {
+      endpoint: "POST /api/workspaces/:id/weixin/logins",
+    });
+  }
+
+  async pollWeixinLogin(
+    workspaceId: string,
+    loginId: string,
+    verifyCode = "",
+    signal?: AbortSignal,
+  ): Promise<WeixinLogin> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/weixin/logins/${encodeURIComponent(loginId)}/poll`,
+      {
+        method: "POST",
+        body: JSON.stringify({ verify_code: verifyCode }),
+        signal,
+      },
+    );
+    return parseWithFallback(raw, WeixinLoginSchema, INVALID_WEIXIN_LOGIN, {
+      endpoint: "POST /api/workspaces/:id/weixin/logins/:loginId/poll",
+    });
+  }
+
+  async cancelWeixinLogin(
+    workspaceId: string,
+    loginId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/workspaces/${workspaceId}/weixin/logins/${encodeURIComponent(loginId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async deleteWeixinInstallation(
+    workspaceId: string,
+    installationId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/workspaces/${workspaceId}/weixin/installations/${encodeURIComponent(installationId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // Telegram BYO Bot — mirrors `packages/core/api/client.ts`.
+  async listTelegramInstallations(
+    workspaceId: string,
+  ): Promise<ListTelegramInstallationsResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/telegram/installations`,
+    );
+    return parseWithFallback(
+      raw,
+      ListTelegramInstallationsResponseSchema,
+      EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE,
+      { endpoint: "GET /api/workspaces/:id/telegram/installations" },
+    );
+  }
+
+  async registerTelegramBot(
+    workspaceId: string,
+    agentId: string,
+    body: RegisterTelegramRequest,
+  ): Promise<TelegramInstallation> {
+    const search = new URLSearchParams({ agent_id: agentId });
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/telegram/install?${search.toString()}`,
+      { method: "POST", body: JSON.stringify(body) },
+    );
+    return parseWithFallback(
+      raw,
+      TelegramInstallationSchema,
+      EMPTY_TELEGRAM_INSTALLATION,
+      { endpoint: "POST /api/workspaces/:id/telegram/install" },
+    );
+  }
+
+  async deleteTelegramInstallation(
+    workspaceId: string,
+    installationId: string,
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/workspaces/${workspaceId}/telegram/installations/${encodeURIComponent(installationId)}`,
+      { method: "DELETE" },
+    );
+  }
+
   // Saved issue views (iteration-65) — server-backed filter snapshots with
   // display defaults, mirroring packages/core/api/client.ts:3331-3405 and
   // web's view-bar (packages/views/issues/components/view-bar.tsx). `query`
@@ -3770,10 +3959,16 @@ class ApiClient {
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardUsageDaily[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/usage/daily", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/usage/daily",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -3790,10 +3985,16 @@ class ApiClient {
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardUsageByAgent[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/usage/by-agent", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/usage/by-agent",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -3806,18 +4007,48 @@ class ApiClient {
     );
   }
 
+  async getDashboardUsageBySquad(
+    days: number,
+    projectId: string | null,
+    tz: string,
+    opts?: { signal?: AbortSignal; squadId?: string | null },
+  ): Promise<DashboardUsageBySquad[]> {
+    const raw = await this.fetch<unknown>(
+      dashboardRollupUrl(
+        "/api/dashboard/usage/by-squad",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
+      {
+        signal: opts?.signal,
+      },
+    );
+    return parseWithFallback(
+      raw,
+      DashboardUsageBySquadListSchema,
+      EMPTY_DASHBOARD_USAGE_BY_SQUAD,
+      { endpoint: "getDashboardUsageBySquad" },
+    );
+  }
+
   // Dashboard failure rollups (iteration-44 Errors tab) — mirror
-  // packages/core/api/client.ts getDashboardFailuresDaily/ByAgent. The empty
-  // `failure_reason` string is the *succeeded* bucket; a drift response
-  // degrades to [] so the Errors view renders its no-data state.
+  // packages/core/api/client.ts getDashboardFailuresDaily/ByAgent/BySquad.
   async getDashboardFailuresDaily(
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardFailureDaily[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/failures/daily", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/failures/daily",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -3834,10 +4065,16 @@ class ApiClient {
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardFailureByAgent[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/failures/by-agent", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/failures/by-agent",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -3850,18 +4087,48 @@ class ApiClient {
     );
   }
 
+  async getDashboardFailuresBySquad(
+    days: number,
+    projectId: string | null,
+    tz: string,
+    opts?: { signal?: AbortSignal; squadId?: string | null },
+  ): Promise<DashboardFailureBySquad[]> {
+    const raw = await this.fetch<unknown>(
+      dashboardRollupUrl(
+        "/api/dashboard/failures/by-squad",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
+      {
+        signal: opts?.signal,
+      },
+    );
+    return parseWithFallback(
+      raw,
+      DashboardFailureBySquadListSchema,
+      EMPTY_DASHBOARD_FAILURE_BY_SQUAD,
+      { endpoint: "getDashboardFailuresBySquad" },
+    );
+  }
+
   // Dashboard run-time rollups (iteration-45 Time/Tasks dimension) — mirror
-  // packages/core/api/client.ts getDashboardAgentRunTime / getDashboardRunTimeDaily.
-  // cancelled_count defaults to 0 so an older backend's rows carry no
-  // cancelled segment — exactly what that backend measured.
+  // packages/core/api/client.ts getDashboardAgentRunTime / SquadRunTime / RunTimeDaily.
   async getDashboardAgentRunTime(
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardAgentRunTime[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/agent-runtime", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/agent-runtime",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -3874,14 +4141,46 @@ class ApiClient {
     );
   }
 
+  async getDashboardSquadRunTime(
+    days: number,
+    projectId: string | null,
+    tz: string,
+    opts?: { signal?: AbortSignal; squadId?: string | null },
+  ): Promise<DashboardSquadRunTime[]> {
+    const raw = await this.fetch<unknown>(
+      dashboardRollupUrl(
+        "/api/dashboard/squad-runtime",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
+      {
+        signal: opts?.signal,
+      },
+    );
+    return parseWithFallback(
+      raw,
+      DashboardSquadRunTimeListSchema,
+      EMPTY_DASHBOARD_SQUAD_RUN_TIME,
+      { endpoint: "getDashboardSquadRunTime" },
+    );
+  }
+
   async getDashboardRunTimeDaily(
     days: number,
     projectId: string | null,
     tz: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; squadId?: string | null },
   ): Promise<DashboardRunTimeDaily[]> {
     const raw = await this.fetch<unknown>(
-      dashboardRollupUrl("/api/dashboard/runtime/daily", days, projectId, tz),
+      dashboardRollupUrl(
+        "/api/dashboard/runtime/daily",
+        days,
+        projectId,
+        tz,
+        opts?.squadId,
+      ),
       {
         signal: opts?.signal,
       },
@@ -9027,6 +9326,60 @@ class ApiClient {
       AppCallUsageSchema,
       EMPTY_APP_CALL_USAGE,
       { signal: opts?.signal, endpoint: "GET /api/workspaces/:id/app-call-usage" },
+    );
+  }
+
+  // Attachment storage usage & admin cleanup (MUL-9489 / MUL-11338).
+  async getStorageUsage(
+    workspaceId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<StorageUsage> {
+    return this.fetchValidated(
+      `/api/workspaces/${workspaceId}/storage-usage`,
+      StorageUsageSchema,
+      EMPTY_STORAGE_USAGE,
+      { signal: opts?.signal, endpoint: "GET /api/workspaces/:id/storage-usage" },
+    );
+  }
+
+  async previewStorageCleanup(
+    workspaceId: string,
+    olderThanDays: readonly number[],
+  ): Promise<StorageCleanupPreview> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/storage-cleanup/preview`,
+      {
+        method: "POST",
+        body: JSON.stringify({ older_than_days: olderThanDays }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      StorageCleanupPreviewSchema,
+      EMPTY_STORAGE_CLEANUP_PREVIEW,
+      { endpoint: "POST /api/workspaces/:id/storage-cleanup/preview" },
+    );
+  }
+
+  async runStorageCleanup(
+    workspaceId: string,
+    run: { previewId: string; olderThanDays: number },
+  ): Promise<StorageCleanupResult> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/storage-cleanup`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          preview_id: run.previewId,
+          older_than_days: run.olderThanDays,
+        }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      StorageCleanupResultSchema,
+      EMPTY_STORAGE_CLEANUP_RESULT,
+      { endpoint: "POST /api/workspaces/:id/storage-cleanup" },
     );
   }
 

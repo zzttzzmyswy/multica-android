@@ -321,3 +321,47 @@ export interface AppCallMemberUsage {
   userId: string | null;
   calls: number;
 }
+
+/**
+ * The plan's attachment storage limit (MUL-9489). `off` means no limit
+ * applies, which is also every self-hosted workspace; the figures are null
+ * then. Bytes are counted across every attachment in the workspace.
+ */
+export interface StorageUsage {
+  action: "off" | "observe" | "enforce";
+  /** Null also while a limit applies, when the server could not read usage in time. */
+  usedBytes: number | null;
+  limitBytes: number | null;
+  /** Set only under enforce: observe never refuses an upload. */
+  reached: boolean | null;
+}
+
+/** What a cleanup of attachments older than `olderThanDays` would delete. */
+export interface StorageCleanupOption {
+  olderThanDays: number;
+  attachmentCount: number;
+  /** How many done or closed issues those attachments belong to. */
+  issueCount: number;
+  totalBytes: number;
+}
+
+/**
+ * A storage cleanup preview. The server pins the attachments it counted under
+ * `previewId`; a cleanup run against it deletes only those.
+ */
+export interface StorageCleanupPreview {
+  previewId: string;
+  options: StorageCleanupOption[];
+}
+
+/**
+ * One cleanup request. `hasMore` means call again for the rest;
+ * `remainingCount` is what the previewed set still holds once the server is
+ * done, rows it skipped because someone else was writing them.
+ */
+export interface StorageCleanupResult {
+  deletedCount: number;
+  freedBytes: number;
+  hasMore: boolean;
+  remainingCount: number;
+}

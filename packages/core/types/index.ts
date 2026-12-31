@@ -50,10 +50,13 @@ export type {
   RuntimeUsageByHour,
   DashboardUsageDaily,
   DashboardUsageByAgent,
+  DashboardUsageBySquad,
   DashboardAgentRunTime,
+  DashboardSquadRunTime,
   DashboardRunTimeDaily,
   DashboardFailureDaily,
   DashboardFailureByAgent,
+  DashboardFailureBySquad,
   RuntimeUpdate,
   RuntimeUpdateStatus,
   RuntimeModel,
@@ -348,7 +351,20 @@ export type {
   ListWecomInstallationsResponse,
   RegisterWecomBYORequest,
   RedeemWecomBindingTokenResponse,
+  BeginWecomInstallResponse,
+  WecomInstallStatusResponse,
 } from "./wecom";
+export type {
+  WeixinInstallation,
+  ListWeixinInstallationsResponse,
+  WeixinLogin,
+} from "./weixin";
+export type {
+  TelegramInstallation,
+  ListTelegramInstallationsResponse,
+  RegisterTelegramRequest,
+  RedeemTelegramBindingTokenResponse,
+} from "./telegram";
 export type {
   Autopilot,
   AutopilotStatus,
@@ -435,6 +451,10 @@ export type {
   WorkspaceFeatures,
   AppCallUsage,
   AppCallMemberUsage,
+  StorageUsage,
+  StorageCleanupOption,
+  StorageCleanupPreview,
+  StorageCleanupResult,
 } from "./billing";
 export type {
   AppAccountScope,

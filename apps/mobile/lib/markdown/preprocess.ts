@@ -30,6 +30,7 @@ import {
   preprocessIssueIdentifiers,
   type ResolvedIdentifiers,
 } from "./issue-identifiers";
+import { escapeNonMathSingleDollars } from "./math";
 
 // File-card line matcher, kept in sync with web's parser in
 // `packages/ui/markdown/file-cards.ts` (NEW_FILE_CARD_RE + FILE_CARD_URL_PATTERN):
@@ -347,13 +348,15 @@ export function preprocessMobileMarkdown(
       )
     : preprocessMentionShortcodes(input);
 
-  return preprocessSkillLinks(
-    preprocessTaskListStrikethrough(
-      preprocessFileCards(
-        preprocessEntityLinks(
-          withIdentifiers,
-          options?.appOrigin ?? null,
-          options?.currentSlug ?? null,
+  return escapeNonMathSingleDollars(
+    preprocessSkillLinks(
+      preprocessTaskListStrikethrough(
+        preprocessFileCards(
+          preprocessEntityLinks(
+            withIdentifiers,
+            options?.appOrigin ?? null,
+            options?.currentSlug ?? null,
+          ),
         ),
       ),
     ),

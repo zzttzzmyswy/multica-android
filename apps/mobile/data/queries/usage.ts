@@ -56,16 +56,40 @@ function dashboardRollup<TQueryFnData, TQueryKey extends readonly unknown[]>(
   });
 }
 
+function dashboardKey(
+  report: string,
+  wsId: string | null,
+  days: number,
+  projectId: string | null,
+  tz: string,
+  squadId: string | null = null,
+) {
+  return squadId === null
+    ? (["dashboard", report, wsId, days, projectId, tz] as const)
+    : (["dashboard", report, wsId, days, projectId, tz, squadId] as const);
+}
+
+function rollupOpts(signal: AbortSignal, squadId: string | null) {
+  return squadId !== null ? { signal, squadId } : { signal };
+}
+
 export const dashboardUsageDailyOptions = (
   wsId: string | null,
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "usage-daily", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardUsageDaily(days, projectId, tz, { signal }),
+    dashboardKey("usage-daily", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardUsageDaily(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );
 
 export const dashboardUsageByAgentOptions = (
@@ -73,27 +97,60 @@ export const dashboardUsageByAgentOptions = (
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "usage-by-agent", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardUsageByAgent(days, projectId, tz, { signal }),
+    dashboardKey("usage-by-agent", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardUsageByAgent(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
+  );
+
+export const dashboardUsageBySquadOptions = (
+  wsId: string | null,
+  days: number,
+  projectId: string | null,
+  tz: string,
+  squadId: string | null = null,
+) =>
+  dashboardRollup(
+    wsId,
+    dashboardKey("usage-by-squad", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardUsageBySquad(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );
 
 // Dashboard failure rollups for the Errors tab (iteration 44). Same contract
-// as the usage rollups above: days + projectId + tz part of the key so the
-// range toggle, project filter and timezone change refetch and each
-// combination stays cached.
+// as the usage rollups above: days + projectId + tz + squadId part of the key
+// so the range toggle, project/squad filters and timezone change refetch and
+// each combination stays cached.
 export const dashboardFailuresDailyOptions = (
   wsId: string | null,
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "failures-daily", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardFailuresDaily(days, projectId, tz, { signal }),
+    dashboardKey("failures-daily", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardFailuresDaily(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );
 
 export const dashboardFailuresByAgentOptions = (
@@ -101,27 +158,79 @@ export const dashboardFailuresByAgentOptions = (
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "failures-by-agent", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardFailuresByAgent(days, projectId, tz, { signal }),
+    dashboardKey("failures-by-agent", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardFailuresByAgent(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
+  );
+
+export const dashboardFailuresBySquadOptions = (
+  wsId: string | null,
+  days: number,
+  projectId: string | null,
+  tz: string,
+  squadId: string | null = null,
+) =>
+  dashboardRollup(
+    wsId,
+    dashboardKey("failures-by-squad", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardFailuresBySquad(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );
 
 // Dashboard run-time rollups for the Time/Tasks dimension (iteration 45).
-// Same contract as the usage/failures rollups above: days + projectId + tz
-// part of the key so the range toggle, project filter and timezone change
+// Same contract as the usage/failures rollups above: days + projectId + tz +
+// squadId part of the key so the range toggle, filters and timezone change
 // refetch.
 export const dashboardAgentRunTimeOptions = (
   wsId: string | null,
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "agent-runtime", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardAgentRunTime(days, projectId, tz, { signal }),
+    dashboardKey("agent-runtime", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardAgentRunTime(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
+  );
+
+export const dashboardSquadRunTimeOptions = (
+  wsId: string | null,
+  days: number,
+  projectId: string | null,
+  tz: string,
+  squadId: string | null = null,
+) =>
+  dashboardRollup(
+    wsId,
+    dashboardKey("squad-runtime", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardSquadRunTime(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );
 
 export const dashboardRunTimeDailyOptions = (
@@ -129,9 +238,16 @@ export const dashboardRunTimeDailyOptions = (
   days: number,
   projectId: string | null,
   tz: string,
+  squadId: string | null = null,
 ) =>
   dashboardRollup(
     wsId,
-    ["dashboard", "runtime-daily", wsId, days, projectId, tz] as const,
-    ({ signal }) => api.getDashboardRunTimeDaily(days, projectId, tz, { signal }),
+    dashboardKey("runtime-daily", wsId, days, projectId, tz, squadId),
+    ({ signal }) =>
+      api.getDashboardRunTimeDaily(
+        days,
+        projectId,
+        tz,
+        rollupOpts(signal, squadId),
+      ),
   );

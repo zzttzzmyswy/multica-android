@@ -30,7 +30,9 @@ export type WSEventType =
   | "task:running"
   | "task:waiting_local_directory"
   | "task:progress"
+  | "task:usage"
   | "task:completed"
+  | "task:owner_completed"
   | "task:failed"
   | "task:message"
   | "task:cancelled"
@@ -73,6 +75,7 @@ export type WSEventType =
   | "chat:quick_actions"
   | "chat:cancel_finalized"
   | "chat:wakeup_changed"
+  | "chat:session_created"
   | "chat:session_read"
   | "chat:session_deleted"
   | "chat:session_updated"
@@ -80,6 +83,9 @@ export type WSEventType =
   | "project:updated"
   | "project:deleted"
   | "project:access_revoked"
+  | "project_resource:created"
+  | "project_resource:updated"
+  | "project_resource:deleted"
   | "squad:created"
   | "squad:updated"
   | "squad:deleted"
@@ -103,6 +109,21 @@ export type WSEventType =
   | "invitation:revoked"
   | "github_installation:created"
   | "github_installation:deleted"
+  | "vcs_connection:created"
+  | "vcs_connection:deleted"
+  | "lark_installation:created"
+  | "lark_installation:revoked"
+  | "slack_installation:created"
+  | "slack_installation:revoked"
+  | "dingtalk_installation:created"
+  | "dingtalk_installation:revoked"
+  | "dingtalk_installation:binding_updated"
+  | "wecom_installation:created"
+  | "wecom_installation:revoked"
+  | "weixin_installation:created"
+  | "weixin_installation:revoked"
+  | "telegram_installation:created"
+  | "telegram_installation:revoked"
   | "pull_request:linked"
   | "pull_request:updated"
   | "pull_request:unlinked"
@@ -383,6 +404,19 @@ export interface TaskCompletedPayload {
   status: string;
 }
 
+export interface TaskUsageUpdatedPayload {
+  task_id: string;
+  issue_id?: string;
+  chat_session_id?: string;
+  doc_id?: string;
+}
+
+export interface TaskOwnerCompletedPayload {
+  task_id: string;
+  agent_id: string;
+  issue_id: string;
+}
+
 export interface TaskFailedPayload {
   task_id: string;
   agent_id: string;
@@ -551,6 +585,14 @@ export interface ChatCancelFinalizedPayload {
   elapsed_ms?: number;
 }
 
+export interface ChatSessionCreatedPayload {
+  workspace_id: string;
+  chat_session_id: string;
+  agent_id?: string;
+  creator_id?: string;
+  title?: string;
+}
+
 export interface ChatSessionReadPayload {
   chat_session_id: string;
 }
@@ -576,6 +618,12 @@ export interface ProjectDeletedPayload {
 
 export interface ProjectAccessRevokedPayload {
   project_id: string;
+}
+
+export interface ProjectResourceEventPayload {
+  project_id?: string;
+  resource_id?: string;
+  resource?: { id?: string; project_id?: string };
 }
 
 export interface InvitationCreatedPayload {
@@ -618,6 +666,7 @@ export interface WSEventPayloadMap {
   "issue_attachments:changed": IssueAttachmentsChangedPayload;
   "issue_labels:changed": IssueLabelsChangedPayload;
   "issue_unread:changed": IssueUnreadChangedPayload;
+  "issue_metadata:changed": IssueMetadataChangedPayload;
   "issue_properties:changed": IssuePropertiesChangedPayload;
   "property:created": PropertyChangedPayload;
   "property:updated": PropertyChangedPayload;
@@ -641,10 +690,12 @@ export interface WSEventPayloadMap {
   "task:running": TaskRunningPayload;
   "task:waiting_local_directory": TaskWaitingLocalDirectoryPayload;
   "task:completed": TaskCompletedPayload;
+  "task:owner_completed": TaskOwnerCompletedPayload;
   "task:failed": TaskFailedPayload;
   "task:message": TaskMessagePayload;
   "task:cancelled": TaskCancelledPayload;
   "task:progress": unknown;
+  "task:usage": TaskUsageUpdatedPayload;
   "inbox:new": InboxNewPayload;
   "inbox:read": InboxReadPayload;
   "inbox:unread": InboxUnreadPayload;
@@ -669,6 +720,7 @@ export interface WSEventPayloadMap {
   "chat:quick_actions": ChatQuickActionsPayload;
   "chat:cancel_finalized": ChatCancelFinalizedPayload;
   "chat:wakeup_changed": ChatWakeupChangedPayload;
+  "chat:session_created": ChatSessionCreatedPayload;
   "chat:session_read": ChatSessionReadPayload;
   "chat:session_deleted": ChatSessionDeletedPayload;
   "chat:session_updated": unknown;
@@ -676,6 +728,9 @@ export interface WSEventPayloadMap {
   "project:updated": ProjectUpdatedPayload;
   "project:deleted": ProjectDeletedPayload;
   "project:access_revoked": ProjectAccessRevokedPayload;
+  "project_resource:created": ProjectResourceEventPayload;
+  "project_resource:updated": ProjectResourceEventPayload;
+  "project_resource:deleted": ProjectResourceEventPayload;
   "invitation:created": InvitationCreatedPayload;
   "invitation:accepted": InvitationAcceptedPayload;
   "invitation:declined": InvitationDeclinedPayload;
@@ -699,6 +754,21 @@ export interface WSEventPayloadMap {
   "pin:reordered": unknown;
   "github_installation:created": unknown;
   "github_installation:deleted": unknown;
+  "vcs_connection:created": unknown;
+  "vcs_connection:deleted": unknown;
+  "lark_installation:created": unknown;
+  "lark_installation:revoked": unknown;
+  "slack_installation:created": unknown;
+  "slack_installation:revoked": unknown;
+  "dingtalk_installation:created": unknown;
+  "dingtalk_installation:revoked": unknown;
+  "dingtalk_installation:binding_updated": unknown;
+  "wecom_installation:created": unknown;
+  "wecom_installation:revoked": unknown;
+  "weixin_installation:created": unknown;
+  "weixin_installation:revoked": unknown;
+  "telegram_installation:created": unknown;
+  "telegram_installation:revoked": unknown;
   "pull_request:linked": unknown;
   "pull_request:updated": unknown;
   "pull_request:unlinked": unknown;

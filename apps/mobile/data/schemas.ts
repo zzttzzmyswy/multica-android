@@ -39,9 +39,12 @@ import type {
   CronPreviewResponse,
   DashboardAgentRunTime,
   DashboardFailureByAgent,
+  DashboardFailureBySquad,
   DashboardFailureDaily,
   DashboardRunTimeDaily,
+  DashboardSquadRunTime,
   DashboardUsageByAgent,
+  DashboardUsageBySquad,
   DashboardUsageDaily,
   InboxItem,
   SnoozedInboxIssue,
@@ -132,6 +135,13 @@ import type {
   ListDingTalkGroupsResponse,
   WecomInstallation,
   ListWecomInstallationsResponse,
+  BeginWecomInstallResponse,
+  WecomInstallStatusResponse,
+  WeixinInstallation,
+  ListWeixinInstallationsResponse,
+  WeixinLogin,
+  TelegramInstallation,
+  ListTelegramInstallationsResponse,
   Workspace,
   WorkspaceMcpServer,
   WorkspaceRuntimeRateLimitsResponse,
@@ -185,6 +195,10 @@ import type {
   LarkAuthBeginResponse,
   LarkAuthPollResponse,
   AppCallUsage,
+  StorageUsage,
+  StorageCleanupOption,
+  StorageCleanupPreview,
+  StorageCleanupResult,
   ComposioToolkit,
   ComposioConnectInitResponse,
   WorkspaceFeatures,
@@ -3701,6 +3715,27 @@ export const DashboardUsageByAgentListSchema = z
   .array(DashboardUsageByAgentSchema)
   .default([]);
 
+export const DashboardUsageBySquadSchema: z.ZodType<DashboardUsageBySquad> = z
+  .object({
+    squad_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    provider: z.string().default(""),
+    model: z.string().default(""),
+    input_tokens: z.number().default(0),
+    output_tokens: z.number().default(0),
+    cache_read_tokens: z.number().default(0),
+    cache_write_tokens: z.number().default(0),
+    ...CostSplitShape,
+    task_count: z.number().default(0),
+  })
+  .loose();
+
+export const DashboardUsageBySquadListSchema = z
+  .array(DashboardUsageBySquadSchema)
+  .default([]);
+
+export const EMPTY_DASHBOARD_USAGE_BY_SQUAD: DashboardUsageBySquad[] = [];
+
 // Runtime-level usage rollups (iteration-93 runtime detail usage section).
 // Mirrors core's RuntimeUsageSchema / RuntimeUsageByAgentSchema
 // (packages/core/api/schemas.ts:1290) — unlike the dashboard schemas, the
@@ -3863,6 +3898,21 @@ export const DashboardFailureByAgentListSchema = z
 
 export const EMPTY_DASHBOARD_FAILURE_BY_AGENT: DashboardFailureByAgent[] = [];
 
+export const DashboardFailureBySquadSchema: z.ZodType<DashboardFailureBySquad> = z
+  .object({
+    squad_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    failure_reason: z.string().default(""),
+    task_count: z.number().default(0),
+  })
+  .loose();
+
+export const DashboardFailureBySquadListSchema = z
+  .array(DashboardFailureBySquadSchema)
+  .default([]);
+
+export const EMPTY_DASHBOARD_FAILURE_BY_SQUAD: DashboardFailureBySquad[] = [];
+
 // Dashboard run-time rollups (iteration-45 Time/Tasks dimension). Mirrors
 // core's DashboardAgentRunTimeSchema / DashboardRunTimeDailySchema
 // field-for-field (packages/core/api/schemas.ts:1237) — cancelled_count
@@ -3884,6 +3934,24 @@ export const DashboardAgentRunTimeListSchema = z
   .default([]);
 
 export const EMPTY_DASHBOARD_AGENT_RUN_TIME: DashboardAgentRunTime[] = [];
+
+export const DashboardSquadRunTimeSchema: z.ZodType<DashboardSquadRunTime> = z
+  .object({
+    squad_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    total_seconds: z.number().default(0),
+    task_count: z.number().default(0),
+    metered_task_count: z.number().optional().catch(undefined),
+    failed_count: z.number().default(0),
+    cancelled_count: z.number().default(0),
+  })
+  .loose();
+
+export const DashboardSquadRunTimeListSchema = z
+  .array(DashboardSquadRunTimeSchema)
+  .default([]);
+
+export const EMPTY_DASHBOARD_SQUAD_RUN_TIME: DashboardSquadRunTime[] = [];
 
 export const DashboardRunTimeDailySchema: z.ZodType<DashboardRunTimeDaily> = z
   .object({
@@ -4277,6 +4345,7 @@ const WecomInstallationObjectSchema = z
     workspace_id: z.string().default(""),
     agent_id: z.string().default(""),
     bot_id: z.string().default(""),
+    bot_name: z.string().optional(),
     installer_user_id: z.string().default(""),
     status: z.string().default("revoked"),
   })
@@ -4291,8 +4360,154 @@ export const ListWecomInstallationsResponseSchema: z.ZodType<ListWecomInstallati
       installations: z.array(WecomInstallationSchema).default([]),
       configured: z.boolean().default(false),
       install_supported: z.boolean().optional(),
+      scan_install_supported: z.boolean().optional(),
     })
     .loose() as unknown as z.ZodType<ListWecomInstallationsResponse>;
+
+export const BeginWecomInstallResponseSchema: z.ZodType<BeginWecomInstallResponse> =
+  z
+    .object({
+      session_id: z.string(),
+      status: z.string().default("error"),
+      poll_interval_seconds: z.number().optional().default(1),
+    })
+    .loose();
+
+export const MALFORMED_BEGIN_WECOM_INSTALL_RESPONSE: BeginWecomInstallResponse = {
+  session_id: "",
+  status: "error",
+  poll_interval_seconds: 1,
+};
+
+export const WecomInstallStatusResponseSchema: z.ZodType<WecomInstallStatusResponse> =
+  z
+    .object({
+      status: z.string().default("error"),
+      qr_code_url: z.string().optional(),
+      expires_in_seconds: z.number().optional(),
+      poll_interval_seconds: z.number().optional().default(2),
+      installation_id: z.string().optional(),
+      error_reason: z.string().optional(),
+    })
+    .loose();
+
+export const MALFORMED_WECOM_INSTALL_STATUS_RESPONSE: WecomInstallStatusResponse = {
+  status: "error",
+  poll_interval_seconds: 2,
+  error_reason: "internal_error",
+};
+
+// WeChat (Weixin iLink QR login) schemas — mirrors `packages/core/weixin/schema.ts`.
+export const WeixinInstallationSchema: z.ZodType<WeixinInstallation> = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    bot_id: z.string().default(""),
+    user_id: z.string().default(""),
+    installer_user_id: z.string().default(""),
+    status: z.string().default("revoked"),
+    installed_at: z.string().default(""),
+  })
+  .loose();
+
+export const ListWeixinInstallationsResponseSchema: z.ZodType<ListWeixinInstallationsResponse> =
+  z
+    .object({
+      installations: z.array(WeixinInstallationSchema).default([]),
+      configured: z.boolean().default(false),
+      install_supported: z.boolean().optional(),
+    })
+    .loose();
+
+export const EMPTY_LIST_WEIXIN_INSTALLATIONS_RESPONSE: ListWeixinInstallationsResponse = {
+  installations: [],
+  configured: false,
+};
+
+export const isWeixinVerificationRequired = (status?: string) =>
+  status?.includes("need_verifycode") === true;
+
+export const WeixinLoginSchema: z.ZodType<WeixinLogin> = z
+  .object({
+    id: z.string().min(1),
+    status: z
+      .union([
+        z.enum([
+          "wait",
+          "scaned",
+          "scaned_but_redirect",
+          "confirmed",
+          "expired",
+          "verify_code_blocked",
+          "binded_redirect",
+          "cancelled",
+          "error",
+        ]),
+        z.string().refine(isWeixinVerificationRequired),
+      ])
+      .catch("error"),
+    qr_code_url: z.string().optional(),
+    installation_id: z.string().optional(),
+    expires_at: z.string().default(""),
+  })
+  .loose()
+  .refine((login) => login.status !== "confirmed" || !!login.installation_id);
+
+export const INVALID_WEIXIN_LOGIN: WeixinLogin = {
+  id: "",
+  status: "error",
+  expires_at: "",
+};
+
+export const isWeixinLoginPending = (status?: string) =>
+  status === "wait" ||
+  status === "scaned" ||
+  isWeixinVerificationRequired(status) ||
+  status === "scaned_but_redirect";
+
+// Telegram BYO Bot schemas — mirrors `packages/core/api/schemas.ts`.
+export const TelegramInstallationSchema: z.ZodType<TelegramInstallation> = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string().default(""),
+    agent_id: z.string().default(""),
+    bot_id: z.string().default(""),
+    bot_username: z.string().default(""),
+    installer_user_id: z.string().default(""),
+    status: z.string().default("revoked"),
+    installed_at: z.string().default(""),
+    created_at: z.string().default(""),
+    updated_at: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_TELEGRAM_INSTALLATION: TelegramInstallation = {
+  id: "",
+  workspace_id: "",
+  agent_id: "",
+  bot_id: "",
+  bot_username: "",
+  installer_user_id: "",
+  status: "revoked",
+  installed_at: "",
+  created_at: "",
+  updated_at: "",
+};
+
+export const ListTelegramInstallationsResponseSchema: z.ZodType<ListTelegramInstallationsResponse> =
+  z
+    .object({
+      installations: z.array(TelegramInstallationSchema).default([]),
+      configured: z.boolean().default(false),
+      install_supported: z.boolean().optional(),
+    })
+    .loose();
+
+export const EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE: ListTelegramInstallationsResponse = {
+  installations: [],
+  configured: false,
+};
 
 export const EMPTY_WECOM_INSTALLATION: WecomInstallation = {
   id: "",
@@ -5591,6 +5806,97 @@ export const EMPTY_APP_CALL_USAGE: AppCallUsage = {
   reached: null,
   resetAt: null,
   members: [],
+};
+
+// Attachment storage usage & cleanup (MUL-9489 / MUL-11338) — mirrors
+// `web/main:packages/core/api/schemas.ts`.
+export const StorageUsageSchema: z.ZodType<StorageUsage> = z
+  .object({
+    action: z.enum(["off", "observe", "enforce"]).catch("off"),
+    used_bytes: z.number().int().nonnegative().nullable().catch(null).default(null),
+    limit_bytes: z.number().int().nonnegative().nullable().catch(null).default(null),
+    reached: z.boolean().nullable().catch(null).default(null),
+  })
+  .loose()
+  .transform(
+    (value): StorageUsage =>
+      value.action === "off" || value.limit_bytes === null
+        ? { action: "off", usedBytes: null, limitBytes: null, reached: null }
+        : {
+            action: value.action,
+            usedBytes: value.used_bytes,
+            limitBytes: value.limit_bytes,
+            reached:
+              value.action === "enforce" && value.used_bytes !== null
+                ? (value.reached ?? false)
+                : null,
+          },
+  );
+
+export const EMPTY_STORAGE_USAGE: StorageUsage = {
+  action: "off",
+  usedBytes: null,
+  limitBytes: null,
+  reached: null,
+};
+
+export const StorageCleanupOptionSchema: z.ZodType<StorageCleanupOption> = z
+  .object({
+    older_than_days: z.number().int().nonnegative().catch(0).default(0),
+    attachment_count: z.number().int().nonnegative().catch(0).default(0),
+    issue_count: z.number().int().nonnegative().catch(0).default(0),
+    total_bytes: z.number().int().nonnegative().catch(0).default(0),
+  })
+  .loose()
+  .transform(
+    (value): StorageCleanupOption => ({
+      olderThanDays: value.older_than_days,
+      attachmentCount: value.attachment_count,
+      issueCount: value.issue_count,
+      totalBytes: value.total_bytes,
+    }),
+  );
+
+export const StorageCleanupPreviewSchema: z.ZodType<StorageCleanupPreview> = z
+  .object({
+    preview_id: z.string().catch("").default(""),
+    options: z.array(StorageCleanupOptionSchema).catch([]).default([]),
+  })
+  .loose()
+  .transform(
+    (value): StorageCleanupPreview => ({
+      previewId: value.preview_id,
+      options: value.options,
+    }),
+  );
+
+export const EMPTY_STORAGE_CLEANUP_PREVIEW: StorageCleanupPreview = {
+  previewId: "",
+  options: [],
+};
+
+export const StorageCleanupResultSchema: z.ZodType<StorageCleanupResult> = z
+  .object({
+    deleted_count: z.number().int().nonnegative().catch(0).default(0),
+    freed_bytes: z.number().int().nonnegative().catch(0).default(0),
+    has_more: z.boolean().catch(false).default(false),
+    remaining_count: z.number().int().nonnegative().catch(0).default(0),
+  })
+  .loose()
+  .transform(
+    (value): StorageCleanupResult => ({
+      deletedCount: value.deleted_count,
+      freedBytes: value.freed_bytes,
+      hasMore: value.has_more,
+      remainingCount: value.remaining_count,
+    }),
+  );
+
+export const EMPTY_STORAGE_CLEANUP_RESULT: StorageCleanupResult = {
+  deletedCount: 0,
+  freedBytes: 0,
+  hasMore: false,
+  remainingCount: 0,
 };
 
 const WorkspaceFeatureStateSchema = z

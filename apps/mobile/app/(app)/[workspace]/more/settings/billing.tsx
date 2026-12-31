@@ -46,6 +46,13 @@ import {
 } from "@/data/queries/workspace-subscriptions";
 import { appCallUsageOptions } from "@/data/queries/connected-apps";
 import { resolveAppCallRow } from "@/lib/connected-apps";
+import { storageUsageOptions } from "@/data/queries/storage";
+import {
+  formatStorageBytes,
+  resolveStorageRow,
+  storageUsageProgress,
+} from "@/lib/storage-usage";
+import { StorageCleanupSheet } from "@/components/settings/storage-cleanup-sheet";
 import { useActorLookup } from "@/data/use-actor-name";
 import { actorNameText } from "@/lib/actor-name-state";
 import {
@@ -129,6 +136,8 @@ export default function BillingScreen() {
   const theme = useThemePalette();
   const { resolveActorName } = useActorLookup();
   const [appCallsExpanded, setAppCallsExpanded] = useState(false);
+  const [cleanupSheetOpen, setCleanupSheetOpen] = useState(false);
+  const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
 
   const { data: members = [], isFetched: membersFetched } = useQuery(
     memberListOptions(wsId),
@@ -160,6 +169,7 @@ export default function BillingScreen() {
     setPortalUnavailable(false);
     setActionError(null);
     setReconcileMessage(null);
+    setCleanupMessage(null);
     setSyncState("idle");
   }, [wsId]);
 
@@ -188,6 +198,15 @@ export default function BillingScreen() {
     appCallUsageQuery.data,
     appCallUsageQuery.isError,
     entitlements?.limits?.appToolCalls,
+  );
+  const storageUsageQuery = useQuery({
+    ...storageUsageOptions(wsId),
+    enabled: !!wsId && billingEnabled,
+  });
+  const storageRow = resolveStorageRow(
+    storageUsageQuery.data,
+    storageUsageQuery.isError,
+    entitlements?.limits?.storageBytes,
   );
   const screenState = billingScreenState({
     enabled: billingEnabled,
@@ -807,6 +826,101 @@ export default function BillingScreen() {
                 )}
               </>
             ) : null}
+            {storageRow ? (
+              <>
+                <Separator />
+                {storageRow.kind === "unavailable" ? (
+                  <InfoRow
+                    label={t("billing.limitsStorage")}
+                    description={t("billing.limitsStorageUnavailable")}
+                    value={
+                      <View className="items-end gap-1.5">
+                        {storageRow.limitBytes !== null ? (
+                          <Text className="text-body font-medium tabular-nums text-foreground">
+                            {formatStorageBytes(storageRow.limitBytes, locale)}
+                          </Text>
+                        ) : null}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={storageUsageQuery.isFetching}
+                          onPress={() => void storageUsageQuery.refetch()}
+                        >
+                          <Text>{t("billing.actionRetry")}</Text>
+                        </Button>
+                      </View>
+                    }
+                  />
+                ) : (
+                  <View className="gap-2">
+                    <InfoRow
+                      label={t("billing.limitsStorage")}
+                      description={t("billing.limitsStorageDescription")}
+                      value={
+                        <Text
+                          className={cn(
+                            "text-body font-medium tabular-nums",
+                            storageRow.reached
+                              ? "text-destructive"
+                              : "text-foreground",
+                          )}
+                        >
+                          {formatStorageBytes(storageRow.usedBytes, locale)}
+                          {" / "}
+                          {formatStorageBytes(storageRow.limitBytes, locale)}
+                        </Text>
+                      }
+                    />
+                    <View className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                      <View
+                        style={{
+                          width: `${Math.round(
+                            storageUsageProgress(
+                              storageRow.usedBytes,
+                              storageRow.limitBytes,
+                            ),
+                          )}%`,
+                        }}
+                        className={cn(
+                          "h-full rounded-full",
+                          storageRow.reached ? "bg-destructive" : "bg-primary",
+                        )}
+                      />
+                    </View>
+                    {storageRow.reached ? (
+                      <Text className="text-caption text-destructive">
+                        {t("billing.limitsStorageReached")}
+                      </Text>
+                    ) : null}
+                    {cleanupMessage ? (
+                      <Text className="text-caption text-emerald-600 dark:text-emerald-400">
+                        {cleanupMessage}
+                      </Text>
+                    ) : null}
+                    {canManage ? (
+                      <View className="pt-0.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="self-start"
+                          onPress={() => {
+                            setCleanupMessage(null);
+                            setCleanupSheetOpen(true);
+                          }}
+                        >
+                          <Ionicons
+                            name="trash-outline"
+                            size={14}
+                            color={theme.mutedForeground}
+                          />
+                          <Text>{t("billing.storageCleanup.action")}</Text>
+                        </Button>
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+              </>
+            ) : null}
           </View>
         </Section>
 
@@ -852,6 +966,21 @@ export default function BillingScreen() {
           </View>
         </Section>
       </View>
+
+      <StorageCleanupSheet
+        visible={cleanupSheetOpen}
+        wsId={wsId}
+        usage={storageUsageQuery.data}
+        onClose={() => setCleanupSheetOpen(false)}
+        onCleaned={(result) => {
+          const size = formatStorageBytes(result.freedBytes, locale);
+          setCleanupMessage(
+            result.remainingCount > 0 || result.hasMore
+              ? t("billing.storageCleanup.partial", { size })
+              : t("billing.storageCleanup.success", { size }),
+          );
+        }}
+      />
     </ScrollView>
   );
 }

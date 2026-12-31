@@ -87,6 +87,7 @@ import { ActionSheet } from "@/lib/action-sheet";
 import { stripMarkdown } from "@/lib/strip-markdown";
 import { Text } from "@/components/ui/text";
 import { useTranslation } from "@/lib/i18n/react";
+import { formatStorageLimitErrorMessage } from "@/lib/storage-usage";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { IconButton } from "@/components/ui/icon-button";
 import { SkillSuggestionBar } from "@/components/composer/skill-suggestion-bar";
@@ -321,7 +322,7 @@ export function MessageComposer({
   restoreReady = false,
   onRestoreApplied,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const theme = useThemePalette();
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
@@ -760,7 +761,9 @@ export function MessageComposer({
           ),
         );
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Unknown error";
+        const message =
+          formatStorageLimitErrorMessage(err, t, locale) ??
+          (err instanceof Error ? err.message : "Unknown error");
         setAttachments((prev) =>
           prev.map((it) =>
             it.localId === localId
@@ -770,7 +773,7 @@ export function MessageComposer({
         );
       }
     },
-    [uploadContext],
+    [uploadContext, t, locale],
   );
 
   const onImagePress = useCallback(async () => {
