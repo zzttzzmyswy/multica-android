@@ -44,8 +44,9 @@
  */
 import { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import type { WorkspaceSystemWakeup } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -53,9 +54,11 @@ import { Switch } from "@/components/ui/switch";
 import { AutosizeTextArea } from "@/components/ui/autosize-textarea";
 import { Separator } from "@/components/ui/separator";
 import { workspaceSystemWakeupsOptions } from "@/data/queries/workspace-wakeups";
+import { pausedWakeupsOptions } from "@/data/queries/issue-wakeups";
 import { useUpdateWorkspaceSystemWakeup } from "@/data/mutations/workspace-wakeups";
 import { useCurrentMemberRole } from "@/data/use-current-member-role";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { canManageRole } from "@/lib/member-guards";
 import {
   WAKEUP_SYSTEM_INSTRUCTION_MAX_BYTES,
@@ -66,12 +69,15 @@ import { useTranslation } from "@/lib/i18n/react";
 
 export default function WakeupsSettingsScreen() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useTranslation();
+  const theme = useThemePalette();
   const { role } = useCurrentMemberRole();
   const canManage = canManageRole(role);
   const { data: rules, isLoading, isError, refetch } = useQuery(
     workspaceSystemWakeupsOptions(wsId),
   );
+  const { data: pausedWakeups = [] } = useQuery(pausedWakeupsOptions(wsId));
   // The only platform rule today. `find` rather than `[0]`: the endpoint
   // returns a list, and reading it positionally would silently show the wrong
   // rule the day a second one exists.
@@ -87,6 +93,34 @@ export default function WakeupsSettingsScreen() {
       <Text className="text-body text-muted-foreground px-1">
         {t("settings.wakeups.description")}
       </Text>
+
+      {pausedWakeups.length > 0 ? (
+        <View className="rounded-lg border border-warning/40 bg-warning/10 p-3.5 gap-2">
+          <View className="flex-row items-center gap-2">
+            <Ionicons name="warning-outline" size={16} color={theme.warning} />
+            <Text className="flex-1 text-body font-medium text-foreground">
+              {t("settings.wakeups.pausedTitle", {
+                count: pausedWakeups.length,
+              })}
+            </Text>
+          </View>
+          <Text className="text-caption text-muted-foreground">
+            {t("settings.wakeups.pausedDescription")}
+          </Text>
+          {wsSlug ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-start"
+              onPress={() => router.push(`/${wsSlug}/more/autopilots` as never)}
+            >
+              <Text className="text-caption">
+                {t("settings.wakeups.pausedOpenList")}
+              </Text>
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
 
       {isLoading ? (
         <View className="py-8 items-center">

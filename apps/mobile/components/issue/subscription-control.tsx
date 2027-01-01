@@ -36,8 +36,10 @@ import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { issueSubscribersOptions } from "@/data/queries/issues";
 import {
   useToggleIssueSubscribe,
+  useUndoUnsubscribeIssue,
   useUnsubscribeIssueSubtree,
 } from "@/data/mutations/issues";
+import type { ActionToastState } from "@/components/ui/action-toast";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useTranslation } from "@/lib/i18n/react";
@@ -54,9 +56,11 @@ interface Props {
    *  subtree entry. `null`/`undefined` = unknown → keep the menu so we never
    *  pick the scope for the user (web MUL-5714). */
   childCount: number | null | undefined;
+  /** Optional toast emitter hosted by the parent screen (for Undo action). */
+  onNotify?: (toast: Omit<ActionToastState, "key">) => void;
 }
 
-export function SubscriptionControl({ issueId, childCount }: Props) {
+export function SubscriptionControl({ issueId, childCount, onNotify }: Props) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const { t } = useTranslation();
@@ -66,6 +70,7 @@ export function SubscriptionControl({ issueId, childCount }: Props) {
   const subscribersQuery = useQuery(issueSubscribersOptions(wsId, issueId));
   const toggleSubscribe = useToggleIssueSubscribe(issueId);
   const unsubscribeSubtree = useUnsubscribeIssueSubtree(issueId);
+  const undoUnsubscribe = useUndoUnsubscribeIssue(issueId);
 
   // Serialize direct toggles — see file header.
   const actionInFlight = useRef(false);
@@ -81,17 +86,39 @@ export function SubscriptionControl({ issueId, childCount }: Props) {
     });
   };
 
+  const offerUndoUnsubscribe = (subtree: boolean) => {
+    if (!onNotify) return;
+    onNotify({
+      message: subtree
+        ? t("subscription.unsubscribedSubtreeToast")
+        : t("subscription.unsubscribedToast"),
+      actionLabel: t("subscription.undoAction"),
+      onAction: () => {
+        undoUnsubscribe.mutate(undefined, {
+          onSuccess: () => {
+            onNotify({ message: t("subscription.undoRestoredToast") });
+          },
+        });
+      },
+    });
+  };
+
   /** One target toggle, serialized — shared by the button and the picker. */
   const toggleTarget = (
     targetId: string,
     userType: "member" | "agent",
     subscribed: boolean,
   ) => {
+    const isSelfUnsubscribe =
+      subscribed && userType === "member" && !!userId && targetId === userId;
     run((release) =>
       toggleSubscribe.mutate(
         { userId: targetId, userType, subscribed },
         {
           onSettled: release,
+          onSuccess: () => {
+            if (isSelfUnsubscribe) offerUndoUnsubscribe(false);
+          },
           onError: () =>
             Alert.alert(
               t("subscription.updateFailedTitle"),
@@ -124,6 +151,7 @@ export function SubscriptionControl({ issueId, childCount }: Props) {
             run((release) =>
               unsubscribeSubtree.mutate(undefined, {
                 onSettled: release,
+                onSuccess: () => offerUndoUnsubscribe(true),
                 onError: () =>
                   Alert.alert(
                     t("subscription.unsubscribeSubtreeFailedTitle"),
@@ -141,7 +169,10 @@ export function SubscriptionControl({ issueId, childCount }: Props) {
     }
   };
 
-  const busy = toggleSubscribe.isPending || unsubscribeSubtree.isPending;
+  const busy =
+    toggleSubscribe.isPending ||
+    unsubscribeSubtree.isPending ||
+    undoUnsubscribe.isPending;
 
   return (
     <View className="flex-row items-center gap-1.5">

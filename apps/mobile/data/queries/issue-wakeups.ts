@@ -80,3 +80,33 @@ export const workspaceWaitingSummariesOptions = (wsId: string | null) =>
     enabled: !!wsId,
     retry: shouldRetryInboxQuery,
   });
+
+/**
+ * Workspace-wide active wakeup summaries (`GET /api/issue-wakeup-summaries`),
+ * mirroring `packages/core/issues/wakeups.ts`.
+ */
+export const workspaceWakeupSummariesKey = (wsId: string | null) =>
+  ["issue-wakeup-summaries", wsId] as const;
+
+export const workspaceWakeupSummariesOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: workspaceWakeupSummariesKey(wsId),
+    queryFn: ({ signal }) => api.listIssueWakeupSummaries({ signal }),
+    enabled: !!wsId,
+    staleTime: WAKEUP_STALE_MS,
+  });
+
+/**
+ * Rules the platform paused on open issues (`GET /api/issue-wakeup-paused`),
+ * mirroring `packages/core/issues/wakeups.ts`.
+ */
+export const pausedWakeupsKey = (wsId: string | null) =>
+  ["issue-wakeup-paused", wsId] as const;
+
+export const pausedWakeupsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: pausedWakeupsKey(wsId),
+    queryFn: ({ signal }) => api.listPausedWakeups({ signal }),
+    enabled: !!wsId,
+    staleTime: WAKEUP_STALE_MS,
+  });

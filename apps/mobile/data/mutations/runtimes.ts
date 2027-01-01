@@ -149,3 +149,24 @@ export function useInitiateRuntimeUpdate() {
     },
   });
 }
+
+export function useEnsureRuntimeCLITool() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: ({
+      runtimeId,
+      tool = "lark-cli",
+    }: {
+      runtimeId: string;
+      tool?: string;
+    }) => api.ensureRuntimeCLITool(runtimeId, tool),
+    onSettled: () => {
+      if (!wsId) return;
+      void qc.invalidateQueries({
+        queryKey: runtimeListOptions(wsId).queryKey,
+      });
+    },
+  });
+}

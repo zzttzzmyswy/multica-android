@@ -43,6 +43,8 @@ import { useAgentPresence } from "@/lib/use-agent-presence";
 import { PresenceDot } from "@/components/ui/presence-dot";
 import { useTranslation } from "@/lib/i18n/react";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import { getDisplayBaseUrl } from "@/data/server-config";
+import { resolveAgentAvatarUri } from "@/lib/agent-avatar";
 
 // `system` actors are server-side automation (state changes triggered by the
 // platform itself, not a member or an agent). InboxItem.actor_type carries
@@ -173,10 +175,9 @@ function BareAvatar({
   const emoji = rawUrl?.startsWith("emoji:")
     ? rawUrl.slice("emoji:".length).trim() || null
     : null;
-  const url =
-    !emoji && rawUrl && /^(https?:|data:|file:|asset:)/.test(rawUrl)
-      ? rawUrl
-      : null;
+  const url = !emoji
+    ? resolveAgentAvatarUri(rawUrl, getDisplayBaseUrl())
+    : null;
 
   if (emoji) {
     return (

@@ -36,6 +36,7 @@ import { agentTaskKeys } from "@/data/queries/agent-tasks";
 import { chatKeys } from "@/data/queries/chat";
 import { serverConfigOptions } from "@/data/queries/config";
 import { issueKeys } from "@/data/queries/issues";
+import { invalidateInboxSummary } from "@/data/realtime/inbox-ws-updaters";
 import {
   refreshSubscribedIssues,
   subscribedIssueKeys,
@@ -1412,6 +1413,33 @@ export function useUnsubscribeIssueSubtree(issueId: string) {
         queryKey: issueKeys.subscribersAll(wsId),
       });
       void refreshSubscribedIssues(qc, wsId);
+    },
+  });
+}
+
+/**
+ * Reverses the caller's own issue unsubscribe (`POST /api/issues/:id/unsubscribe/undo`),
+ * restoring the subscription with its original reason (or inherited project
+ * subscription) instead of creating a brand-new manual subscription.
+ */
+export function useUndoUnsubscribeIssue(issueId: string) {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "subscription.undoFailed",
+    },
+    mutationFn: () => api.undoUnsubscribeFromIssue(issueId),
+    onSettled: () => {
+      qc.invalidateQueries({
+        queryKey: issueKeys.subscribersAll(wsId),
+      });
+      void refreshSubscribedIssues(qc, wsId);
+      if (wsId) {
+        qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+      }
+      invalidateInboxSummary(qc);
     },
   });
 }

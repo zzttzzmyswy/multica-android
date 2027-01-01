@@ -70,3 +70,9 @@ export const runtimeModelsOptions = (runtimeId: string | null | undefined) =>
     gcTime: RUNTIME_MODELS_GC_TIME_MS,
     retry: false,
   });
+
+export const runtimeRestartKey = (
+  wsId: string | null,
+  ownerId: string,
+  daemonOrRuntimeId: string,
+) => ["runtimes", wsId, "restart", ownerId, daemonOrRuntimeId] as const;

@@ -53,8 +53,8 @@
  *  - Feedback is a native Alert (no toast infra on mobile — same choice as
  *    more/autopilots/new.tsx).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, ActivityIndicator, Pressable, View } from "react-native";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Alert, ActivityIndicator, Image, Pressable, View } from "react-native";
 import { router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { Agent } from "@multica/core/types";
@@ -71,7 +71,6 @@ import {
   type AgentDraft,
 } from "@multica/core/agents";
 import { runtimeDisplayLabel } from "@multica/core/runtimes";
-import type { RuntimeModelServiceTier, RuntimeModelThinkingLevel } from "@multica/core/types";
 import { useQuery } from "@tanstack/react-query";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -103,7 +102,13 @@ import {
   modelOverrideOptions,
   shouldShowOverrides,
 } from "@/lib/runtime-models";
-import { formatAvatarEmoji, parseAvatarEmoji } from "@/lib/agent-avatar";
+import {
+  formatAvatarEmoji,
+  parseAvatarEmoji,
+  resolveAgentAvatarUri,
+} from "@/lib/agent-avatar";
+import { getDisplayBaseUrl } from "@/data/server-config";
+import { agentAvatarSuggestionOptions } from "@/data/queries/agents";
 import {
   useCreateAgent,
   useSetAgentSkills,
@@ -213,6 +218,30 @@ export function ManualAgentForm({
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
 
+  // Server-suggested default avatar (iteration 333, web
+  // `use-create-agent-form.ts` parity). Only active in fresh create mode; any
+  // manual pick stops late suggestion responses from overwriting the user's
+  // choice. Tapping "Shuffle" fetches a fresh recommendation.
+  const avatarFormId = useId();
+  const [avatarSuggestionNonce, setAvatarSuggestionNonce] = useState(0);
+  const [suggestedAvatarUrl, setSuggestedAvatarUrl] = useState<string | null>(
+    null,
+  );
+  const [manualAvatarChosen, setManualAvatarChosen] = useState(false);
+  const shouldSuggestAvatar =
+    !isEdit && !isDuplicate && !manualAvatarChosen && !draft.avatarUrl;
+  const avatarSuggestionQuery = useQuery({
+    ...agentAvatarSuggestionOptions(
+      wsId,
+      `${avatarFormId}:${avatarSuggestionNonce}`,
+    ),
+    enabled: !!wsId && shouldSuggestAvatar,
+  });
+  useEffect(() => {
+    if (!shouldSuggestAvatar || !avatarSuggestionQuery.data) return;
+    setSuggestedAvatarUrl(avatarSuggestionQuery.data);
+  }, [shouldSuggestAvatar, avatarSuggestionQuery.data]);
+
   const { data: runtimes = [], isLoading: runtimesLoading, isPending: runtimesPending } = useQuery(
     runtimeListOptions(wsId),
   );
@@ -244,7 +273,10 @@ export function ManualAgentForm({
     ...runtimeModelsOptions(selectedRuntime?.id ?? null),
     enabled: Boolean(selectedRuntime?.id) && runtimeOnline,
   });
-  const catalogModels = modelsQuery.data?.models ?? [];
+  const catalogModels = useMemo(
+    () => modelsQuery.data?.models ?? [],
+    [modelsQuery.data?.models],
+  );
   const catalogSupported = modelsQuery.data?.supported ?? true;
   // Capability options advertised by the exact selected model; the thinking /
   // speed pickers list exactly these (fail-closed — a model that does not
@@ -438,9 +470,16 @@ export function ManualAgentForm({
         };
         router.back();
       } else {
+        const effectiveDraft =
+          !isDuplicate &&
+          !draft.avatarUrl &&
+          !manualAvatarChosen &&
+          suggestedAvatarUrl
+            ? { ...draft, avatarUrl: suggestedAvatarUrl }
+            : draft;
         const created = await createAgent.mutateAsync(
           buildCreateAgentRequest({
-            draft,
+            draft: effectiveDraft,
             runtimeId: draft.runtimeId,
             template: "mobile-manual",
             duplicateSource: duplicateSource ?? null,
@@ -487,9 +526,12 @@ export function ManualAgentForm({
     canCreate,
     gate.accessInvalid,
     isEdit,
+    isDuplicate,
     agent,
     draft,
     duplicateSource,
+    manualAvatarChosen,
+    suggestedAvatarUrl,
     canEditAccess,
     skillsChanged,
     // `startersReady` gates the save and the alert below picks the starters
@@ -506,6 +548,11 @@ export function ManualAgentForm({
   ]);
 
   const avatarEmoji = parseAvatarEmoji(draft.avatarUrl);
+  const effectiveAvatarRaw =
+    draft.avatarUrl ?? (!isEdit && !isDuplicate && !manualAvatarChosen ? suggestedAvatarUrl : null);
+  const avatarImageUri = !avatarEmoji
+    ? resolveAgentAvatarUri(effectiveAvatarRaw, getDisplayBaseUrl())
+    : null;
 
   return (
     <View className="px-4 pt-4 pb-10 gap-6">
@@ -537,18 +584,52 @@ export function ManualAgentForm({
 
       {/* Avatar + name */}
       <View className="flex-row gap-4 items-center">
-        <Pressable
-          onPress={() => setEmojiPickerOpen(true)}
-          accessibilityLabel={t("agents.new.avatarChange")}
-          className="bg-secondary rounded-full items-center justify-center border border-border"
-          style={{ width: 56, height: 56 }}
-        >
-          {avatarEmoji ? (
-            <Text style={{ fontSize: 28 }}>{avatarEmoji}</Text>
-          ) : (
-            <Ionicons name="hardware-chip-outline" size={24} color={theme.mutedForeground} />
-          )}
-        </Pressable>
+        <View className="items-center gap-1">
+          <Pressable
+            onPress={() => setEmojiPickerOpen(true)}
+            accessibilityLabel={t("agents.new.avatarChange")}
+            className="bg-secondary rounded-full items-center justify-center border border-border overflow-hidden"
+            style={{ width: 56, height: 56 }}
+          >
+            {avatarEmoji ? (
+              <Text style={{ fontSize: 28 }}>{avatarEmoji}</Text>
+            ) : avatarImageUri ? (
+              <Image
+                source={{ uri: avatarImageUri }}
+                style={{ width: 56, height: 56, borderRadius: 28 }}
+              />
+            ) : (
+              <Ionicons name="hardware-chip-outline" size={24} color={theme.mutedForeground} />
+            )}
+          </Pressable>
+          {!isEdit && !isDuplicate ? (
+            <Pressable
+              onPress={() => {
+                setManualAvatarChosen(false);
+                if (draft.avatarUrl) set("avatarUrl", null);
+                setAvatarSuggestionNonce((n) => n + 1);
+              }}
+              disabled={isSubmitting || avatarSuggestionQuery.isFetching}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t("agents.new.avatarShuffle")}
+              className="flex-row items-center gap-0.5 py-0.5 active:opacity-70"
+            >
+              {avatarSuggestionQuery.isFetching ? (
+                <ActivityIndicator size={10} color={theme.mutedForeground} />
+              ) : (
+                <Ionicons
+                  name="shuffle-outline"
+                  size={12}
+                  color={theme.mutedForeground}
+                />
+              )}
+              <Text className="text-micro text-muted-foreground">
+                {t("agents.new.avatarShuffle")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
         <View className="flex-1 gap-1">
           <TextField
             value={draft.name}
@@ -571,7 +652,10 @@ export function ManualAgentForm({
       <AgentEmojiPickerSheet
         visible={emojiPickerOpen}
         selected={avatarEmoji}
-        onPick={(emoji) => set("avatarUrl", formatAvatarEmoji(emoji))}
+        onPick={(emoji) => {
+          setManualAvatarChosen(true);
+          set("avatarUrl", formatAvatarEmoji(emoji));
+        }}
         onClose={() => setEmojiPickerOpen(false)}
       />
 

@@ -87,6 +87,7 @@ import {
   useMarkIssueUnread,
 } from "@/data/mutations/issue-unread";
 import { useMarkIssueReadWhileViewing } from "@/lib/use-mark-issue-read-while-viewing";
+import { useMarkIssueInboxReadWhileViewing } from "@/lib/use-mark-issue-inbox-read-while-viewing";
 import { useAuthStore } from "@/data/auth-store";
 import { useIssueRealtime } from "@/data/realtime/use-issue-realtime";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -841,6 +842,7 @@ export default function IssueDetail() {
   const markIssueRead = useMarkIssueRead(wsId);
   const markIssueUnread = useMarkIssueUnread(wsId);
   useMarkIssueReadWhileViewing(wsId, id);
+  useMarkIssueInboxReadWhileViewing(wsId, id, !fromInbox);
   const createSubIssue = useCreateSubIssue();
 
   // "Copy local workdir path" — web parity
@@ -1274,6 +1276,7 @@ export default function IssueDetail() {
             onUnmarkDuplicate={onUnmarkDuplicate}
             unmarkingDuplicate={unmarkDuplicate.isPending}
             onOffscreenOpenQuestionChange={setOffscreenQuestion}
+            onShowToast={showToast}
           />
           {/* In-page find bar. Floats over the timeline so the reader keeps
               seeing the document it is scrolling — a sheet would cover the

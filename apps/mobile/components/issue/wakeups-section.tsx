@@ -58,8 +58,10 @@ import {
 import {
   useDisableIssueWakeup,
   useEnableIssueWakeup,
+  useRestoreIssueWakeup,
   useUpdateIssueSystemWakeup,
 } from "@/data/mutations/issue-wakeups";
+import type { ActionToastState } from "@/components/ui/action-toast";
 import {
   wakeupControlState,
   wakeupRunFacts,
@@ -89,6 +91,8 @@ interface Props {
    *  is what web seeds (`issue-detail.tsx:2873`). Omitted on an issue with a
    *  member assignee or none, where the form asks for one. */
   defaultAgentId?: string;
+  /** Optional parent toast callback for Undo after disabling a wakeup. */
+  onNotify?: (toast: Omit<ActionToastState, "key">) => void;
 }
 
 /** The `t` + catalog bundle every text helper in `wakeup-presentation` needs.
@@ -96,7 +100,12 @@ interface Props {
  *  section and the run rows that now name a rule's condition cannot assemble
  *  two different bundles for the same sentence (MYS-2300). */
 
-export function WakeupsSection({ issueId, closed = false, defaultAgentId }: Props) {
+export function WakeupsSection({
+  issueId,
+  closed = false,
+  defaultAgentId,
+  onNotify,
+}: Props) {
   const { t } = useTranslation();
   const theme = useThemePalette();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -107,6 +116,14 @@ export function WakeupsSection({ issueId, closed = false, defaultAgentId }: Prop
   // Mounted only while open: the form owns a whole draft, and one left behind a
   // closed sheet would keep its sub-pickers' reads alive.
   const [createOpen, setCreateOpen] = useState(false);
+  // Inline undo fallback when mounted inside a standalone sheet without a host
+  // toast bar (`issue/[id]/wakeups.tsx`).
+  const [undoBanner, setUndoBanner] = useState<{
+    id: string;
+    revision: number;
+    label: string;
+  } | null>(null);
+  const restoreFallback = useRestoreIssueWakeup(issueId);
 
   const {
     data: rules = [],
@@ -138,6 +155,28 @@ export function WakeupsSection({ issueId, closed = false, defaultAgentId }: Prop
       onToggle={() =>
         setExpandedId((id) => (id === wakeup.id ? null : wakeup.id))
       }
+      onDisabled={(disabledWakeup) => {
+        const label = wakeupTrigger(text, disabledWakeup);
+        const revision = disabledWakeup.revision ?? 0;
+        if (onNotify) {
+          onNotify({
+            message: t("wakeups.disabledToast"),
+            actionLabel: t("wakeups.undoRestore"),
+            onAction: () => {
+              restoreFallback.mutate(
+                { id: disabledWakeup.id, revision },
+                {
+                  onSuccess: () => {
+                    onNotify({ message: t("wakeups.restoredToast") });
+                  },
+                },
+              );
+            },
+          });
+        } else {
+          setUndoBanner({ id: disabledWakeup.id, revision, label });
+        }
+      }}
     />
   );
 
@@ -195,6 +234,34 @@ export function WakeupsSection({ issueId, closed = false, defaultAgentId }: Prop
 
       {open ? (
         <View className="pt-0.5">
+          {undoBanner ? (
+            <View className="mb-1.5 flex-row items-center justify-between gap-2 rounded-lg border border-border bg-secondary/60 px-2.5 py-2">
+              <Text
+                className="flex-1 text-caption text-foreground"
+                numberOfLines={1}
+              >
+                {t("wakeups.disabledToast")}
+              </Text>
+              <Pressable
+                disabled={restoreFallback.isPending}
+                onPress={() => {
+                  const target = undoBanner;
+                  setUndoBanner(null);
+                  restoreFallback.mutate({
+                    id: target.id,
+                    revision: target.revision,
+                  });
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                className="rounded-md bg-brand/15 px-2 py-1 active:opacity-70"
+              >
+                <Text className="text-caption font-medium text-brand">
+                  {t("wakeups.undoRestore")}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           {isError ? (
             <Pressable
               onPress={() => void refetch()}
@@ -261,6 +328,7 @@ function WakeupRow({
   closed,
   expanded,
   onToggle,
+  onDisabled,
 }: {
   wakeup: IssueWakeup;
   task: AgentTask | undefined;
@@ -268,6 +336,7 @@ function WakeupRow({
   closed: boolean;
   expanded: boolean;
   onToggle: () => void;
+  onDisabled: (wakeup: IssueWakeup) => void;
 }) {
   const { t } = useTranslation();
   const intlLocale = useIntlLocale();
@@ -351,7 +420,11 @@ function WakeupRow({
           wakeup={wakeup}
           control={control}
           pending={pending}
-          onDisable={() => disable.mutate(wakeup.id)}
+          onDisable={() =>
+            disable.mutate(wakeup.id, {
+              onSuccess: () => onDisabled(wakeup),
+            })
+          }
           onEnable={(input) => {
             // The fence comes from the decision layer, not from `wakeup`:
             // `enableRevision` is non-null exactly when this control is

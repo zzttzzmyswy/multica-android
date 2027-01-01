@@ -70,6 +70,39 @@ export function dropInboxItemsByIssue(
 }
 
 /**
+ * Remove a permanently deleted inbox notification (`inbox:deleted`) from both
+ * the main and archived inbox caches and reconcile the cross-workspace unread
+ * summary immediately without waiting for the debounced refetch.
+ */
+export function dropInboxItemById(
+  qc: QueryClient,
+  wsId: string,
+  itemId: string,
+) {
+  if (!wsId || !itemId) return;
+  const listKey = inboxKeys.list(wsId);
+  const prev = qc.getQueryData<InboxItem[]>(listKey);
+  if (prev) {
+    const next = prev.filter((i) => i.id !== itemId);
+    if (next.length !== prev.length) {
+      qc.setQueryData<InboxItem[]>(listKey, next);
+      patchUnreadSummaryDelta(
+        qc,
+        wsId,
+        countActiveUnreadGroups(next) - countActiveUnreadGroups(prev),
+      );
+    }
+  }
+  const drop = (old: InboxItem[] | undefined) =>
+    old?.filter((i) => i.id !== itemId);
+  for (const [key, data] of qc.getQueriesData<ArchivedInboxCache>({
+    queryKey: inboxKeys.archived(wsId),
+  })) {
+    if (data) qc.setQueryData(key, mapArchivedInboxCache(data, drop));
+  }
+}
+
+/**
  * Refresh the cross-workspace unread summary (workspace-switcher dot).
  *
  * Separate from the workspace-scoped list invalidation above because the

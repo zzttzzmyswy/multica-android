@@ -29,7 +29,7 @@
  *     The batch is the only workspace-level write, and it is sequential for the
  *     reason `data/mutations/workspace-wakeups.ts` gives.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -43,6 +43,7 @@ import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
+import { ActionToast, type ActionToastState } from "@/components/ui/action-toast";
 import { PickerSheet } from "@/components/issue/pickers/picker-sheet";
 import { IssuePickerBody } from "@/components/issue/pickers/issue-picker-body";
 import { WakeupRowSheet } from "@/components/issue/wakeup-row-actions";
@@ -380,6 +381,29 @@ export function WorkspaceWakeupsTable({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [openRow, setOpenRow] = useState<WorkspaceWakeup | null>(null);
   const [createIssueId, setCreateIssueId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ActionToastState | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((next: Omit<ActionToastState, "key">) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ ...next, key: Date.now() });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
 
   // The search box drives the SERVER's `search`, so it is debounced before it
   // reaches the query key — otherwise every keystroke is its own request and
@@ -573,7 +597,22 @@ export function WorkspaceWakeupsTable({
               pending={c.batch.isPending || toggles.isPending(item.issue_id)}
               onToggleSelect={() => c.toggleSelect(item.id)}
               onOpen={() => setOpenRow(item)}
-              onToggleEnabled={(enabled) => toggles.setEnabled(item, enabled)}
+              onToggleEnabled={(enabled) =>
+                toggles.setEnabled(item, enabled, {
+                  onDisabled: () => {
+                    showToast({
+                      message: t("wakeups.disabledToast"),
+                      actionLabel: t("wakeups.undoRestore"),
+                      onAction: () => {
+                        toggles.restore(item, {
+                          onRestored: () =>
+                            showToast({ message: t("wakeups.restoredToast") }),
+                        });
+                      },
+                    });
+                  },
+                })
+              }
             />
           )}
           ListEmptyComponent={
@@ -773,6 +812,7 @@ export function WorkspaceWakeupsTable({
           </View>
         </View>
       </PickerSheet>
+      <ActionToast toast={toast} onDismiss={dismissToast} bottomOffset={56} />
     </View>
   );
 }

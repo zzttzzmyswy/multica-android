@@ -26,10 +26,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/data/auth-store";
 import { inboxKeys } from "@/data/queries/inbox";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
+import {
+  pausedWakeupsKey,
+  workspaceWaitingSummariesKey,
+  workspaceWakeupSummariesKey,
+} from "@/data/queries/issue-wakeups";
 import { subscribedIssueKeys } from "@/data/queries/subscribed-issues";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
+  dropInboxItemById,
   dropInboxItemsByIssue,
   invalidateInboxSummary,
   patchInboxIssueStatus,
@@ -70,6 +75,12 @@ export function useInboxRealtime() {
           qc.invalidateQueries({
             queryKey: workspaceWaitingSummariesKey(wsId),
           });
+          qc.invalidateQueries({
+            queryKey: workspaceWakeupSummariesKey(wsId),
+          });
+          qc.invalidateQueries({
+            queryKey: pausedWakeupsKey(wsId),
+          });
         }, 250);
       };
 
@@ -95,6 +106,12 @@ export function useInboxRealtime() {
         // An unarchive on web/desktop restores the item to the main list and
         // must drop it from the archived list on mobile too.
         ws.on("inbox:unarchived", invalidate),
+        ws.on("inbox:deleted", (payload) => {
+          if (payload?.item_id) {
+            dropInboxItemById(qc, wsId, payload.item_id);
+          }
+          invalidate();
+        }),
         ws.on("inbox:snoozed", invalidate),
         ws.on("inbox:unsnoozed", invalidate),
         ws.on("inbox:batch-read", invalidate),

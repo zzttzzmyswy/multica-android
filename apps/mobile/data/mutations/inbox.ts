@@ -34,6 +34,8 @@ import type {
 import { isInboxRowListed } from "@multica/core/inbox/snooze";
 import { api } from "@/data/api";
 import { inboxKeys } from "@/data/queries/inbox";
+import { issueKeys } from "@/data/queries/issue-keys";
+import { refreshSubscribedIssues } from "@/data/queries/subscribed-issues";
 import { invalidateInboxSummary } from "@/data/realtime/inbox-ws-updaters";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { deduplicateInboxItems } from "@/lib/inbox-display";
@@ -1067,4 +1069,129 @@ function patchSnoozedListRemove(
     previous.filter((row) => row.issue_id !== issueId),
   );
   return previous;
+}
+
+/**
+ * Permanently delete an inbox notification (`DELETE /api/inbox/:id`).
+ * Non-optimistic (matching web): keeps the row visible on failure.
+ */
+export function useDeleteInbox() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "inbox.deleteFailed",
+    },
+    mutationFn: (id: string) => api.deleteInbox(id),
+    onSuccess: () => {
+      if (wsId) {
+        void qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+      }
+      invalidateInboxSummary(qc);
+    },
+  });
+}
+
+/**
+ * Silently mark every unread inbox notification for one issue as read
+ * (`POST /api/inbox/issues/:issueId/read`). Background bookkeeping while
+ * viewing an issue outside Inbox: skips cache refresh when server reports
+ * `count === 0`.
+ */
+export function useMarkIssueInboxRead(wsId: string | null) {
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationFn: (issueId: string) => api.markIssueInboxRead(issueId),
+    onSuccess: (result) => {
+      if (result.count !== 0) {
+        if (wsId) {
+          void qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+        }
+        invalidateInboxSummary(qc);
+      }
+    },
+  });
+}
+
+/**
+ * Retry a failed quick-create task using its captured source context
+ * (`POST /api/tasks/:taskId/retry-source-context`).
+ */
+export function useRetrySourceContextQuickCreate() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: (taskId: string) => api.retrySourceContextQuickCreate(taskId),
+    onSettled: () => {
+      if (wsId) {
+        void qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+      }
+      invalidateInboxSummary(qc);
+    },
+  });
+}
+
+/**
+ * Unsubscribe from an issue (or its subtree) and archive the inbox row in one
+ * flow, mirroring web's `useUnsubscribeArchiveInbox`.
+ */
+export function useUnsubscribeAndArchiveInbox() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationFn: async ({
+      id,
+      issueId,
+      scope = "issue",
+    }: {
+      id: string;
+      issueId: string;
+      scope?: "issue" | "subtree";
+    }) => {
+      if (scope === "subtree") {
+        await api.unsubscribeIssueSubtree(issueId);
+      } else {
+        await api.unsubscribeIssue(issueId);
+      }
+      await api.archiveInbox(id);
+    },
+    onSettled: () => {
+      if (wsId) {
+        void qc.invalidateQueries({ queryKey: issueKeys.subscribersAll(wsId) });
+        void refreshSubscribedIssues(qc, wsId);
+        void qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) });
+      }
+      invalidateInboxSummary(qc);
+    },
+  });
+}
+
+/**
+ * Undo helper for `useUnsubscribeAndArchiveInbox` (plain function so it can run
+ * from a toast that outlives a view change): reverses the caller's unsubscribe
+ * via `/unsubscribe/undo`, restores the archived inbox row, and refreshes
+ * subscriber + inbox caches.
+ */
+export async function undoUnsubscribeArchiveInbox(
+  qc: QueryClient,
+  wsId: string | null,
+  { id, issueId }: { id: string; issueId: string },
+): Promise<void> {
+  try {
+    await api.undoUnsubscribeFromIssue(issueId);
+    await api.unarchiveInbox(id);
+  } finally {
+    if (wsId) {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: issueKeys.subscribersAll(wsId) }),
+        refreshSubscribedIssues(qc, wsId),
+        qc.invalidateQueries({ queryKey: inboxKeys.all(wsId) }),
+      ]);
+    }
+    invalidateInboxSummary(qc);
+  }
 }

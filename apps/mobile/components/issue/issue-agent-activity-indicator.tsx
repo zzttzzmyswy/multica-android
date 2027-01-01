@@ -26,8 +26,9 @@
  */
 import { memo, useCallback } from "react";
 import { View } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQuery } from "@tanstack/react-query";
-import type { AgentTask } from "@multica/core/types";
+import type { AgentTask, PausedWakeup } from "@multica/core/types";
 import {
   selectIssueTasks,
   summarizeIssueActivity,
@@ -36,12 +37,15 @@ import { Text } from "@/components/ui/text";
 import { AvatarStack, type StackActor } from "@/components/ui/avatar-stack";
 import { PulseDot } from "@/components/ui/pulse-dot";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
+import { pausedWakeupsOptions } from "@/data/queries/issue-wakeups";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   useIssueActivityContext,
+  usePausedWakeupIssuesContext,
   type IssueActivitySummary,
 } from "@/data/actor-display-context";
 import { useTranslation } from "@/lib/i18n/react";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -61,12 +65,18 @@ export const IssueAgentActivityIndicator = memo(
     ringClassName = "bg-background",
   }: Props) {
     const activityByIssue = useIssueActivityContext();
+    const pausedIssueIds = usePausedWakeupIssuesContext();
     if (activityByIssue) {
       const data = issueId ? activityByIssue.get(issueId) : undefined;
-      if (!data || data.agentIds.length === 0) return null;
-      return (
-        <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />
-      );
+      if (data && data.agentIds.length > 0) {
+        return (
+          <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />
+        );
+      }
+      if (issueId && pausedIssueIds?.has(issueId)) {
+        return <IssueWakeupPausedBadge />;
+      }
+      return null;
     }
     return (
       <IssueAgentActivityStandalone
@@ -90,9 +100,35 @@ function IssueAgentActivityStandalone({
       summarizeIssueActivity(selectIssueTasks(snapshot, issueId)),
     [issueId],
   );
+  const selectPaused = useCallback(
+    (rows: PausedWakeup[]) => rows.some((row) => row.issue_id === issueId),
+    [issueId],
+  );
   const { data } = useQuery({ ...agentTaskSnapshotOptions(wsId), select });
-  if (!data || data.agentIds.length === 0) return null;
-  return <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />;
+  const { data: paused = false } = useQuery({
+    ...pausedWakeupsOptions(wsId),
+    select: selectPaused,
+  });
+  if (data && data.agentIds.length > 0) {
+    return (
+      <IssueAgentActivityBadge data={data} ringClassName={ringClassName} />
+    );
+  }
+  if (paused) return <IssueWakeupPausedBadge />;
+  return null;
+}
+
+function IssueWakeupPausedBadge() {
+  const { t } = useTranslation();
+  const theme = useThemePalette();
+  return (
+    <View className="shrink-0 flex-row items-center gap-1">
+      <Ionicons name="warning-outline" size={12} color={theme.warning} />
+      <Text className="text-micro text-amber-600 dark:text-amber-500">
+        {t("wakeups.wait.paused")}
+      </Text>
+    </View>
+  );
 }
 
 function IssueAgentActivityBadge({
