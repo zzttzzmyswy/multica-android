@@ -37,6 +37,7 @@ import { TextField } from "@/components/ui/text-field";
 import { AutosizeTextArea } from "@/components/ui/autosize-textarea";
 import { AvatarUploadControl } from "@/components/ui/avatar-upload-control";
 import { Separator } from "@/components/ui/separator";
+import { PrivateProjectsSection } from "@/components/settings/private-projects-section";
 import { memberListOptions } from "@/data/queries/members";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { issueKeys } from "@/data/queries/issue-keys";
@@ -604,6 +605,10 @@ export default function WorkspaceSettingsScreen() {
           </View>
         ) : null}
       </SectionGroup>
+
+      {isOwner && membersReady ? (
+        <PrivateProjectsSection isOwner={isOwner} />
+      ) : null}
 
       {canManage && membersReady ? (
         <SectionGroup title={t("workspaceSettings.dangerZone")}>

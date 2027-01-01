@@ -47,6 +47,18 @@ import type {
   CreateMemberRequest,
   CreatePersonalAccessTokenRequest,
   CreatePersonalAccessTokenResponse,
+  McpOAuthClientInfo,
+  AuthorizeMcpOAuthRequest,
+  AuthorizeMcpOAuthResponse,
+  McpOAuthGrant,
+  ListMcpCallLogsParams,
+  ListMcpCallLogsResponse,
+  ListPrivateProjectsResponse,
+  RedeemLarkBindingTokenResponse,
+  RedeemSlackBindingTokenResponse,
+  RedeemDingTalkBindingTokenResponse,
+  RedeemWecomBindingTokenResponse,
+  RedeemTelegramBindingTokenResponse,
   CreatePropertyRequest,
   CreateIssueStatusRequest,
   CreateProjectRequest,
@@ -453,6 +465,25 @@ import {
   EMPTY_ISSUE_TREE_RESPONSE,
   EMPTY_ISSUE_DUPLICATES_RESPONSE,
   CreatePersonalAccessTokenResponseSchema,
+  WorkspacePinnedResponseSchema,
+  McpOAuthClientInfoSchema,
+  AuthorizeMcpOAuthResponseSchema,
+  McpOAuthGrantListSchema,
+  EMPTY_MCP_OAUTH_GRANT_LIST,
+  ListMcpCallLogsResponseSchema,
+  EMPTY_LIST_MCP_CALL_LOGS_RESPONSE,
+  ListPrivateProjectsResponseSchema,
+  EMPTY_LIST_PRIVATE_PROJECTS_RESPONSE,
+  RedeemLarkBindingTokenResponseSchema,
+  EMPTY_REDEEM_LARK_BINDING_TOKEN_RESPONSE,
+  RedeemSlackBindingTokenResponseSchema,
+  EMPTY_REDEEM_SLACK_BINDING_TOKEN_RESPONSE,
+  RedeemDingTalkBindingTokenResponseSchema,
+  EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE,
+  RedeemWecomBindingTokenResponseSchema,
+  EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE,
+  RedeemTelegramBindingTokenResponseSchema,
+  EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
   CronPreviewResponseSchema,
   DashboardFailureDailyListSchema,
   DashboardFailureByAgentListSchema,
@@ -1779,6 +1810,22 @@ class ApiClient {
     await this.fetch<void>(`/api/workspaces/${workspaceId}`, {
       method: "DELETE",
     });
+  }
+
+  async setWorkspacePinned(
+    workspaceId: string,
+    pinned: boolean,
+  ): Promise<{ pinned_at: string | null }> {
+    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/pin`, {
+      method: "PUT",
+      body: JSON.stringify({ pinned }),
+    });
+    return parseWithFallback(
+      raw,
+      WorkspacePinnedResponseSchema,
+      { pinned_at: null },
+      { endpoint: "PUT /api/workspaces/:id/pin" },
+    );
   }
 
   // --- Inbox ---
@@ -3793,6 +3840,84 @@ class ApiClient {
     await this.fetch<void>(
       `/api/workspaces/${workspaceId}/telegram/installations/${encodeURIComponent(installationId)}`,
       { method: "DELETE" },
+    );
+  }
+
+  // 5-channel IM human account binding token redemption (v0.17.4-myswy.2).
+  // HTTP status codes carry user-facing semantics: 410 expired/invalid,
+  // 409 already bound, 403 not a workspace member.
+  async redeemLarkBindingToken(
+    token: string,
+  ): Promise<RedeemLarkBindingTokenResponse> {
+    const raw = await this.fetch<unknown>("/api/lark/binding/redeem", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return parseWithFallback(
+      raw,
+      RedeemLarkBindingTokenResponseSchema,
+      EMPTY_REDEEM_LARK_BINDING_TOKEN_RESPONSE,
+      { endpoint: "POST /api/lark/binding/redeem" },
+    );
+  }
+
+  async redeemSlackBindingToken(
+    token: string,
+  ): Promise<RedeemSlackBindingTokenResponse> {
+    const raw = await this.fetch<unknown>("/api/slack/binding/redeem", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return parseWithFallback(
+      raw,
+      RedeemSlackBindingTokenResponseSchema,
+      EMPTY_REDEEM_SLACK_BINDING_TOKEN_RESPONSE,
+      { endpoint: "POST /api/slack/binding/redeem" },
+    );
+  }
+
+  async redeemDingTalkBindingToken(
+    token: string,
+  ): Promise<RedeemDingTalkBindingTokenResponse> {
+    const raw = await this.fetch<unknown>("/api/dingtalk/binding/redeem", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return parseWithFallback(
+      raw,
+      RedeemDingTalkBindingTokenResponseSchema,
+      EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE,
+      { endpoint: "POST /api/dingtalk/binding/redeem" },
+    );
+  }
+
+  async redeemWecomBindingToken(
+    token: string,
+  ): Promise<RedeemWecomBindingTokenResponse> {
+    const raw = await this.fetch<unknown>("/api/wecom/binding/redeem", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return parseWithFallback(
+      raw,
+      RedeemWecomBindingTokenResponseSchema,
+      EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE,
+      { endpoint: "POST /api/wecom/binding/redeem" },
+    );
+  }
+
+  async redeemTelegramBindingToken(
+    token: string,
+  ): Promise<RedeemTelegramBindingTokenResponse> {
+    const raw = await this.fetch<unknown>("/api/telegram/binding/redeem", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    return parseWithFallback(
+      raw,
+      RedeemTelegramBindingTokenResponseSchema,
+      EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
+      { endpoint: "POST /api/telegram/binding/redeem" },
     );
   }
 
@@ -6891,6 +7016,27 @@ class ApiClient {
     });
   }
 
+  // --- Owner private-project recovery (v0.17.4-myswy.2) ---
+  async listPrivateProjectsForOwner(opts?: {
+    signal?: AbortSignal;
+  }): Promise<ListPrivateProjectsResponse> {
+    return this.fetchValidated(
+      "/api/projects/private",
+      ListPrivateProjectsResponseSchema,
+      EMPTY_LIST_PRIVATE_PROJECTS_RESPONSE,
+      { ...opts, endpoint: "GET /api/projects/private" },
+    );
+  }
+
+  async joinPrivateProject(id: string): Promise<Project> {
+    const raw = await this.fetch<unknown>(`/api/projects/${id}/join`, {
+      method: "POST",
+    });
+    return parseWithFallback(raw, ProjectSchema, EMPTY_PROJECT, {
+      endpoint: "POST /api/projects/:id/join",
+    });
+  }
+
   // --- Project Workbench: proactive check-in & context compact (MUL-11612 / MUL-11913) ---
 
   async getProjectCheckin(
@@ -8467,6 +8613,94 @@ class ApiClient {
     await this.fetch<void>(
       `/api/tokens/${id}`,
       { method: "DELETE" },
+    );
+  }
+
+  // --- Multica MCP OAuth 2.1 & Call Logs (v0.17.4-myswy.2) ---
+
+  async getMcpOAuthClientInfo(
+    params: {
+      client_id: string;
+      redirect_uri: string;
+      resource?: string;
+      scope?: string;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<McpOAuthClientInfo> {
+    const query = new URLSearchParams({
+      client_id: params.client_id,
+      redirect_uri: params.redirect_uri,
+    });
+    if (params.resource) query.set("resource", params.resource);
+    if (params.scope) query.set("scope", params.scope);
+    const raw = await this.fetch<unknown>(
+      `/api/oauth/mcp/client?${query.toString()}`,
+      { signal: opts?.signal },
+    );
+    const parsed = McpOAuthClientInfoSchema.safeParse(raw);
+    if (!parsed.success || !parsed.data.client_id || !parsed.data.redirect_uri) {
+      throw new Error("Malformed response from GET /api/oauth/mcp/client");
+    }
+    return parsed.data;
+  }
+
+  async authorizeMcpOAuth(
+    data: AuthorizeMcpOAuthRequest,
+  ): Promise<AuthorizeMcpOAuthResponse> {
+    const raw = await this.fetch<unknown>("/api/oauth/mcp/authorize", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    const parsed = AuthorizeMcpOAuthResponseSchema.safeParse(raw);
+    if (!parsed.success || !parsed.data.redirect_to) {
+      throw new Error("Malformed response from POST /api/oauth/mcp/authorize");
+    }
+    return parsed.data;
+  }
+
+  async listMcpOAuthGrants(opts?: {
+    signal?: AbortSignal;
+  }): Promise<McpOAuthGrant[]> {
+    return this.fetchValidated(
+      "/api/oauth/mcp/grants",
+      McpOAuthGrantListSchema,
+      EMPTY_MCP_OAUTH_GRANT_LIST,
+      { ...opts, endpoint: "GET /api/oauth/mcp/grants" },
+    );
+  }
+
+  async revokeMcpOAuthGrant(id: string): Promise<void> {
+    await this.fetch<void>(`/api/oauth/mcp/grants/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listMcpCallLogs(
+    params?: ListMcpCallLogsParams,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ListMcpCallLogsResponse> {
+    const query = new URLSearchParams();
+    if (params?.scope) query.set("scope", params.scope);
+    if (params?.action && params.action !== "all") {
+      query.set("action", params.action);
+    }
+    if (params?.status && params.status !== "all") {
+      query.set("status", params.status);
+    }
+    if (params?.client) query.set("client", params.client);
+    if (params?.comment_id) query.set("comment_id", params.comment_id);
+    if (params?.before) query.set("before", params.before);
+    if (params?.include_clients === false) {
+      query.set("include_clients", "false");
+    }
+    if (params?.limit) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    const path = qs ? `/api/mcp/logs?${qs}` : "/api/mcp/logs";
+    return this.fetchValidated(
+      path,
+      ListMcpCallLogsResponseSchema,
+      EMPTY_LIST_MCP_CALL_LOGS_RESPONSE,
+      { ...opts, endpoint: "GET /api/mcp/logs" },
     );
   }
 

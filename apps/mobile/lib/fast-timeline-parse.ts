@@ -309,6 +309,8 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
     const raText = item.reply_actions_text;
     const hf = item.handoff_foldable;
     const pinAt = item.pinned_at;
+    const actSrc = item.actor_source;
+    const actSrcLabel = item.actor_source_label;
     const supTid = item.supplement_task_id;
     const supSt = item.supplement_status;
     const supErr = item.supplement_failure_reason;
@@ -329,6 +331,12 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       hf !== undefined && typeof hf !== "boolean";
     const badPinnedAt =
       pinAt !== undefined && pinAt !== null && typeof pinAt !== "string";
+    const badActorSource =
+      actSrc !== undefined && actSrc !== null && typeof actSrc !== "string";
+    const badActorSourceLabel =
+      actSrcLabel !== undefined &&
+      actSrcLabel !== null &&
+      typeof actSrcLabel !== "string";
     const badSupTid = supTid !== undefined && typeof supTid !== "string";
     const badSupSt =
       supSt !== undefined &&
@@ -345,6 +353,8 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       badReplyActionsText ||
       badHandoffFoldable ||
       badPinnedAt ||
+      badActorSource ||
+      badActorSourceLabel ||
       badSupTid ||
       badSupSt ||
       badSupErr ||
@@ -360,6 +370,8 @@ export function parseTimelineEntriesFast(raw: unknown): TimelineEntry[] | null {
       if (badReplyActionsText) copy.reply_actions_text = undefined;
       if (badHandoffFoldable) copy.handoff_foldable = undefined;
       if (badPinnedAt) copy.pinned_at = undefined;
+      if (badActorSource) copy.actor_source = undefined;
+      if (badActorSourceLabel) copy.actor_source_label = undefined;
       if (badSupTid) copy.supplement_task_id = undefined;
       if (badSupSt) copy.supplement_status = undefined;
       if (badSupErr) copy.supplement_failure_reason = undefined;

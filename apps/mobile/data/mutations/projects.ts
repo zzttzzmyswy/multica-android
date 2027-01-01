@@ -557,3 +557,32 @@ export function useCompactProjectChat(projectId: string, sessionId: string) {
     },
   });
 }
+
+/**
+ * Workspace owner joining a private project they could not see
+ * (`POST /api/projects/{id}/join`, v0.17.4-myswy.2).
+ * Refreshes the private-project overview, workspace project list/detail, and
+ * issues caches because project visibility just widened for this user.
+ */
+export function useJoinPrivateProject() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+
+  return useMutation({
+    mutationKey: ["joinPrivateProject", wsId] as const,
+    meta: { [WRITE_FAILURE_HANDLED_KEY]: true },
+    mutationFn: (id: string) => api.joinPrivateProject(id),
+    onSuccess: (project, id) => {
+      if (project.id) {
+        qc.setQueryData<Project>(projectKeys.detail(wsId, id), project);
+      }
+    },
+    onSettled: (_data, _err, id) => {
+      void qc.invalidateQueries({ queryKey: projectKeys.privateOverview(wsId) });
+      void qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
+      void qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, id) });
+      void qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    },
+  });
+}

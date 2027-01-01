@@ -843,6 +843,10 @@ export default function WorkspaceLayout() {
           options={{ title: t("screen.tokens"), headerBackTitle: t("screen.settings") }}
         />
         <Stack.Screen
+          name="more/settings/multica-mcp"
+          options={{ title: t("screen.multicaMcp"), headerBackTitle: t("screen.settings") }}
+        />
+        <Stack.Screen
           name="more/settings/security"
           options={{
             title: t("screen.security"),

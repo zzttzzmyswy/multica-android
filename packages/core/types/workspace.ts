@@ -23,6 +23,7 @@ export interface Workspace {
   feature_flags?: Record<string, boolean>;
   created_at: string;
   updated_at: string;
+  pinned_at?: string | null;
 }
 
 /**

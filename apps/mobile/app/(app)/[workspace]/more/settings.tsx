@@ -12,7 +12,7 @@
  *
  * Theme picker stays inline (3 fixed options, fits in one section).
  */
-import { useEffect, useReducer, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useReducer, useState, type ComponentProps } from "react";
 import { Alert, ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
@@ -32,6 +32,11 @@ import {
   type RunningAgentReply,
 } from "@/data/stores/running-agent-reply-store";
 import { workspaceListOptions } from "@/data/queries/workspaces";
+import { useSetWorkspacePinned } from "@/data/mutations/workspaces";
+import {
+  isWorkspacePinned,
+  sortWorkspacesByPin,
+} from "@/lib/workspace-pin-sort";
 import { twoFactorStatusOptions } from "@/data/queries/two-factor";
 import { useFeatureEnabled } from "@/data/queries/config";
 import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@/lib/billing-capability";
@@ -72,6 +77,24 @@ export default function SettingsPage() {
   const setCurrentWorkspace = useWorkspaceStore((s) => s.setCurrentWorkspace);
   const clearWorkspace = useWorkspaceStore((s) => s.clear);
   const { data, isLoading, error } = useQuery(workspaceListOptions());
+  const sortedWorkspaces = useMemo(
+    () => sortWorkspacesByPin(data ?? []),
+    [data],
+  );
+  const setPinned = useSetWorkspacePinned();
+  const [pinningWorkspaceId, setPinningWorkspaceId] = useState<string | null>(
+    null,
+  );
+  const onTogglePinWorkspace = (ws: Workspace) => {
+    if (pinningWorkspaceId) return;
+    setPinningWorkspaceId(ws.id);
+    setPinned.mutate(
+      { workspaceId: ws.id, pinned: !isWorkspacePinned(ws) },
+      {
+        onSettled: () => setPinningWorkspaceId(null),
+      },
+    );
+  };
   const userId = user?.id ?? "";
   const { data: twoFactorStatus } = useQuery({
     ...twoFactorStatusOptions(userId),
@@ -135,6 +158,8 @@ export default function SettingsPage() {
   const goNotifications = () =>
     router.push(`/${currentSlug}/more/settings/notifications`);
   const goTokens = () => router.push(`/${currentSlug}/more/settings/tokens`);
+  const goMulticaMcp = () =>
+    router.push(`/${currentSlug}/more/settings/multica-mcp`);
   const goSecurity = () =>
     router.push(`/${currentSlug}/more/settings/security`);
   const goDeleteAccount = () =>
@@ -282,6 +307,14 @@ export default function SettingsPage() {
           title={t("settings.apiTokens")}
           subtitle={t("settings.apiTokensSub")}
         />
+        <Separator />
+        <NavRow
+          onPress={goMulticaMcp}
+          chevronColor={mutedFg}
+          icon="link-outline"
+          title={t("settings.multicaMcp")}
+          subtitle={t("settings.multicaMcpSub")}
+        />
         {twoFactorStatus?.available ? (
           <>
             <Separator />
@@ -322,7 +355,7 @@ export default function SettingsPage() {
             </Text>
           </View>
         ) : (
-          data?.map((ws) => {
+          sortedWorkspaces.map((ws) => {
             const isActive = ws.slug === currentSlug;
             return (
               <View key={ws.id}>
@@ -330,6 +363,8 @@ export default function SettingsPage() {
                   workspace={ws}
                   active={isActive}
                   onPress={() => onSwitch(ws)}
+                  onTogglePin={() => onTogglePinWorkspace(ws)}
+                  pinPending={pinningWorkspaceId === ws.id}
                 />
                 <Separator />
               </View>
