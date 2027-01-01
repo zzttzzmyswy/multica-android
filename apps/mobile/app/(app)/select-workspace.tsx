@@ -1,17 +1,24 @@
-import { useRef, useState } from "react";
-import { ActivityIndicator, Alert, ScrollView, View } from "react-native";
+import { useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Alert, Pressable, ScrollView, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { CardPressable } from "@/components/ui/card";
 import { api } from "@/data/api";
-import type { Invitation } from "@multica/core/types";
+import type { Invitation, Workspace } from "@multica/core/types";
 import { myInvitationsOptions } from "@/data/queries/invitations";
 import { workspaceListOptions } from "@/data/queries/workspaces";
+import { useSetWorkspacePinned } from "@/data/mutations/workspaces";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
+import { useThemePalette } from "@/lib/appearance-a11y-runtime";
+import {
+  isWorkspacePinned,
+  partitionWorkspacesByPin,
+} from "@/lib/workspace-pin-sort";
 import { useTranslation } from "@/lib/i18n/react";
 
 export default function SelectWorkspace() {
@@ -23,7 +30,28 @@ export default function SelectWorkspace() {
   const qc = useQueryClient();
   const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
   const busyInviteRef = useRef<string | null>(null);
+  const [pinningId, setPinningId] = useState<string | null>(null);
+  const setPinned = useSetWorkspacePinned();
+  const palette = useThemePalette();
   const { t } = useTranslation();
+
+  const { pinned: pinnedWorkspaces, unpinned: unpinnedWorkspaces } = useMemo(
+    () => partitionWorkspacesByPin(data ?? []),
+    [data],
+  );
+  const hasBothPinGroups =
+    pinnedWorkspaces.length > 0 && unpinnedWorkspaces.length > 0;
+
+  const onTogglePin = (ws: Workspace) => {
+    if (pinningId) return;
+    setPinningId(ws.id);
+    setPinned.mutate(
+      { workspaceId: ws.id, pinned: !isWorkspacePinned(ws) },
+      {
+        onSettled: () => setPinningId(null),
+      },
+    );
+  };
 
   const onSelect = async (id: string, slug: string) => {
     await setCurrentWorkspace(id, slug);
@@ -211,23 +239,87 @@ export default function SelectWorkspace() {
             </View>
           ) : (
             <View className="gap-3">
-              {data.map((ws) => (
-                <CardPressable
-                  key={ws.id}
-                  onPress={() => onSelect(ws.id, ws.slug)}
-                >
-                  <Text className="text-title-sm font-semibold text-foreground">
-                    {ws.name}
-                  </Text>
-                  <Text className="text-caption text-muted-foreground mt-1">
-                    /{ws.slug}
-                  </Text>
-                  {ws.description ? (
-                    <Text className="text-body text-muted-foreground mt-2">
-                      {ws.description}
+              {hasBothPinGroups ? (
+                <Text className="text-caption uppercase tracking-wider text-muted-foreground">
+                  {t("workspacePin.pinnedGroup")}
+                </Text>
+              ) : null}
+              {pinnedWorkspaces.map((ws) => (
+                <View key={ws.id} className="flex-row items-stretch gap-2">
+                  <CardPressable
+                    className="flex-1"
+                    onPress={() => onSelect(ws.id, ws.slug)}
+                  >
+                    <View className="flex-row items-center gap-1.5">
+                      <Text className="shrink text-title-sm font-semibold text-foreground">
+                        {ws.name}
+                      </Text>
+                      <View className="shrink-0 flex-row items-center gap-0.5 rounded-full bg-secondary px-1.5 py-0.5">
+                        <Ionicons name="pin" size={10} color={palette.brand} />
+                        <Text className="text-micro text-muted-foreground">
+                          {t("workspacePin.pinnedBadge")}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text className="text-caption text-muted-foreground mt-1">
+                      /{ws.slug}
                     </Text>
-                  ) : null}
-                </CardPressable>
+                    {ws.description ? (
+                      <Text className="text-body text-muted-foreground mt-2">
+                        {ws.description}
+                      </Text>
+                    ) : null}
+                  </CardPressable>
+                  <Pressable
+                    onPress={() => onTogglePin(ws)}
+                    disabled={pinningId === ws.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: true, busy: pinningId === ws.id }}
+                    accessibilityLabel={t("workspacePin.unpin")}
+                    className="w-11 items-center justify-center rounded-lg border border-border bg-card active:bg-secondary"
+                  >
+                    <Ionicons name="pin" size={18} color={palette.brand} />
+                  </Pressable>
+                </View>
+              ))}
+              {hasBothPinGroups ? (
+                <Text className="text-caption uppercase tracking-wider text-muted-foreground pt-1">
+                  {t("workspacePin.otherGroup")}
+                </Text>
+              ) : null}
+              {unpinnedWorkspaces.map((ws) => (
+                <View key={ws.id} className="flex-row items-stretch gap-2">
+                  <CardPressable
+                    className="flex-1"
+                    onPress={() => onSelect(ws.id, ws.slug)}
+                  >
+                    <Text className="text-title-sm font-semibold text-foreground">
+                      {ws.name}
+                    </Text>
+                    <Text className="text-caption text-muted-foreground mt-1">
+                      /{ws.slug}
+                    </Text>
+                    {ws.description ? (
+                      <Text className="text-body text-muted-foreground mt-2">
+                        {ws.description}
+                      </Text>
+                    ) : null}
+                  </CardPressable>
+                  <Pressable
+                    onPress={() => onTogglePin(ws)}
+                    disabled={pinningId === ws.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: false, busy: pinningId === ws.id }}
+                    accessibilityLabel={t("workspacePin.pin")}
+                    className="w-11 items-center justify-center rounded-lg border border-border bg-card active:bg-secondary"
+                  >
+                    <Ionicons
+                      name="pin-outline"
+                      size={18}
+                      color={palette.mutedForeground}
+                    />
+                  </Pressable>
+                </View>
               ))}
             </View>
           )}

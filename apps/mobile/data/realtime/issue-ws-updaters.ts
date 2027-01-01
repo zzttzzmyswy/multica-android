@@ -556,6 +556,12 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
     ...(comment.pinned_by_id !== undefined
       ? { pinned_by_id: comment.pinned_by_id }
       : {}),
+    ...(comment.actor_source !== undefined
+      ? { actor_source: comment.actor_source }
+      : {}),
+    ...(comment.actor_source_label !== undefined
+      ? { actor_source_label: comment.actor_source_label }
+      : {}),
     ...(comment.supplements !== undefined
       ? { supplements: comment.supplements }
       : {}),

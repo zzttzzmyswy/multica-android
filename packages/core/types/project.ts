@@ -354,6 +354,35 @@ export interface ListProjectMembersResponse {
   total: number;
 }
 
+/** Member summary shown in an owner's private-project recovery list. */
+export interface PrivateProjectOverviewMember {
+  user_id: string;
+  name: string;
+  email: string;
+  avatar_url: string | null;
+}
+
+/**
+ * A private project as a workspace owner sees it from settings: who is in it,
+ * never what is in it. `is_member` says whether the owner is one of them.
+ */
+export interface PrivateProjectOverview {
+  id: string;
+  title: string;
+  icon: string | null;
+  lead_type: "member" | "agent" | null;
+  lead_id: string | null;
+  created_at: string;
+  archived_at: string | null;
+  is_member: boolean;
+  members: PrivateProjectOverviewMember[];
+}
+
+export interface ListPrivateProjectsResponse {
+  projects: PrivateProjectOverview[];
+  total: number;
+}
+
 // ProjectResource is a typed pointer from a project to an external resource.
 // The resource_ref shape depends on resource_type. New types add a case in
 // validateAndNormalizeResourceRef on the server and a renderer in the UI.

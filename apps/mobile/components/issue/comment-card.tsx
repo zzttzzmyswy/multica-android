@@ -96,6 +96,7 @@ import {
 } from "./agent-question-card";
 import { CommentReplyActions } from "./comment-reply-actions";
 import { AppCallChips } from "./app-call-chips";
+import { CommentMcpBadge } from "./comment-mcp-badge";
 import { SteerBadge, SteerReceipts } from "./steer-receipts";
 import { hasCommentSupplementReceipts } from "@/lib/run-steering";
 import {
@@ -1960,6 +1961,9 @@ function CommentBodyView({
               {t("comment.pin.pinnedMarker")}
             </Text>
           </View>
+        ) : null}
+        {entry.actor_source === "mcp" ? (
+          <CommentMcpBadge entry={entry} />
         ) : null}
         {/* Folded row keeps the summary the hidden body would have given:
             an 80-char preview and the reply count, same as web's collapsed

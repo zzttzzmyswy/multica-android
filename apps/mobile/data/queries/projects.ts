@@ -54,6 +54,9 @@ export const projectKeys = {
     [...projectKeys.all(wsId), "detail", id, "progress"] as const,
   activity: (wsId: string | null, id: string) =>
     [...projectKeys.all(wsId), "detail", id, "activity"] as const,
+  // Owner-only private-project recovery listing (`GET /api/projects/private`).
+  privateOverview: (wsId: string | null) =>
+    [...projectKeys.all(wsId), "privateOverview"] as const,
 };
 
 /**
@@ -87,6 +90,22 @@ export const projectMembersOptions = (wsId: string | null, id: string) =>
     queryKey: projectKeys.members(wsId, id),
     queryFn: async ({ signal }) => api.listProjectMembers(id, { signal }),
     enabled: !!wsId && !!id,
+  });
+
+/**
+ * Owner-only private-project recovery overview (`GET /api/projects/private`).
+ * Callers must gate `enabled` on `isOwner` so non-owners fire zero requests.
+ */
+export const privateProjectOverviewOptions = (
+  wsId: string | null,
+  opts?: { enabled?: boolean },
+) =>
+  queryOptions({
+    queryKey: projectKeys.privateOverview(wsId),
+    queryFn: ({ signal }) => api.listPrivateProjectsForOwner({ signal }),
+    select: (data) => data.projects,
+    enabled: !!wsId && (opts?.enabled ?? true),
+    retry: false,
   });
 
 /**

@@ -22,6 +22,10 @@ export interface TimelineEntry extends AgentQuestionFields, CommentReplyActionFi
   created_at: string;
   actor_name?: string;
   actor_avatar_url?: string;
+  /** External source marker for entries authored via Multica MCP (`"mcp"`). */
+  actor_source?: string | null;
+  /** Human-readable external client label when `actor_source === "mcp"`. */
+  actor_source_label?: string | null;
   // Activity fields
   action?: string;
   details?: Record<string, unknown>;

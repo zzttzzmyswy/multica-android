@@ -129,6 +129,10 @@ export interface Comment extends AgentQuestionFields, CommentReplyActionFields {
   pinned_at?: string | null;
   pinned_by_type?: CommentAuthorType | null;
   pinned_by_id?: string | null;
+  /** External source marker for comments authored via Multica MCP (`"mcp"`). */
+  actor_source?: string | null;
+  /** Human-readable external client label when `actor_source === "mcp"`. */
+  actor_source_label?: string | null;
   source_task_id?: string | null;
   /** Every running turn this comment steered, one receipt per run. */
   supplements?: CommentSupplementReceipt[];

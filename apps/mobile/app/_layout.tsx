@@ -247,6 +247,15 @@ export default function RootLayout() {
                             `(app)/_layout` would redirect them to /login
                             before the preview request fired. */}
                         <Stack.Screen name="join" />
+                        {/* OAuth 2.1 consent & 5-channel IM binding deep links:
+                            root routes outside `(app)` so signed-out arrivals
+                            preserve their query params through `/login?next=`. */}
+                        <Stack.Screen name="oauth/authorize" />
+                        <Stack.Screen name="lark/bind" />
+                        <Stack.Screen name="slack/bind" />
+                        <Stack.Screen name="dingtalk/bind" />
+                        <Stack.Screen name="wecom/bind" />
+                        <Stack.Screen name="telegram/bind" />
                       </Stack>
                     </ActionSheetProvider>
                     <PortalHost />

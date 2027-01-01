@@ -989,6 +989,8 @@ const TimelineEntrySchema = z.object({
   source_task_id: z.string().nullable().optional(),
   handoff_foldable: z.boolean().optional().catch(undefined),
   pinned_at: z.string().nullable().optional().catch(undefined),
+  actor_source: z.string().nullable().optional().catch(undefined),
+  actor_source_label: z.string().nullable().optional().catch(undefined),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
   supplement_status: z

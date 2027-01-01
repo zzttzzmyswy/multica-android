@@ -1,63 +1,45 @@
-// Multica share-link deep-link config plugin for Android.
+// Multica web deep-link config plugin for Android.
 //
-// WHY THIS EXISTS
-// ---------------
-// `expo.scheme` ("multica") gives the app `multica://` links for free, but the
-// link a workspace admin actually sends is the WEB url — `https://<host>/join?code=...`
-// — because that is what the web members page's copy button puts on the
-// clipboard (and what works for a recipient who has no app installed yet).
+// Registers host-scoped `https://<host><pathPrefix>` intent filters for the
+// web URLs a user receives outside the app and should be able to complete
+// directly inside the Android client:
+//   - `/join`            — workspace invite share links
+//   - `/lark/bind`       — Feishu / Lark account binding redemption
+//   - `/slack/bind`      — Slack account binding redemption
+//   - `/dingtalk/bind`   — DingTalk account binding redemption
+//   - `/wecom/bind`      — WeCom account binding redemption
+//   - `/telegram/bind`   — Telegram account binding redemption
+//   - `/oauth/authorize` — Multica MCP OAuth 2.1 consent page
 //
-// Without an `https` intent filter Android hands that URL to the browser and
-// the app is never consulted, so a recipient who DOES have the app installed
-// still gets the web page — and, worse, a signed-out browser tab.
+// Hosts come from `EXPO_PUBLIC_WEB_URL` and optional comma-separated
+// `EXPO_PUBLIC_DEEPLINK_HOSTS`. With neither set, the plugin leaves the
+// manifest untouched rather than claiming hosts it does not own.
 //
-// WHY THE HOST IS DECLARED, NOT WILDCARDED
-// ----------------------------------------
-// The first attempt at this emitted a host-less `<data android:scheme="https"
-// android:pathPrefix="/join"/>` so it would work against any deployment. That
-// is registered by Android (`dumpsys package` shows it) but LOSES intent
-// resolution to Chrome, whose filter also matches and is more specific: a
-// real VIEW intent for `https://<host>/join?code=...` opened
-// `com.android.chrome/FirstRunActivity`, not the app. A wildcard filter is
-// therefore not a working fallback — the host has to be named.
-//
-// Which host, then? The app's server is a RUNTIME setting (the login screen's
-// Server item, `data/server-config.ts`), but an intent filter is compiled into
-// the manifest and cannot follow it. So the filter names the deployment this
-// build targets, taken from the build environment:
-//
-//   EXPO_PUBLIC_WEB_URL      — the web origin the share links are minted from
-//                              (e.g. https://mu.zztweb.top). This is the value
-//                              the copy button's URL actually starts with.
-//   EXPO_PUBLIC_DEEPLINK_HOSTS — optional, comma-separated extra hosts, for a
-//                              build that must answer links from more than one
-//                              origin. Hosts only, no scheme.
-//
-// With neither set the plugin emits nothing and leaves the manifest alone, so
-// a build with no web origin configured simply keeps today's behaviour
-// (browser only) rather than claiming a host it does not own.
-//
-// `multica://join/<code>` remains available and is host-independent by
-// construction — that is the path for a link to a deployment this build did not
-// name.
-//
-// WHY `autoVerify` IS OFF
-// -----------------------
-// Digital Asset Links verification needs `/.well-known/assetlinks.json` on the
-// host. Measured on this deployment (mu.zztweb.top, v0.13.0-myswy.1) that file
-// answers 404, and an `autoVerify` filter that fails verification is DROPPED BY
-// ANDROID at install time — silently reverting to "the app never opens the
-// link". Without it the app appears in the "open with" chooser: one extra tap,
-// and it works. Once the server serves assetlinks.json, flipping this flag is
-// the whole change.
+// `android:autoVerify` stays off until the server serves
+// `/.well-known/assetlinks.json`, because an unverified autoVerify filter is
+// silently dropped by Android at install time.
 
 const { withAndroidManifest } = require("@expo/config-plugins");
 
 /** The path every Multica deployment serves share links from. */
 const JOIN_PATH_PREFIX = "/join";
 
-/** Hosts this build answers `https://<host>/join` for. */
-function shareLinkHosts() {
+/** Every HTTPS path prefix handled directly inside the Android app. */
+const DEEP_LINK_ROUTES = [
+  { pathPrefix: "/join", label: "Multica invite" },
+  { pathPrefix: "/lark/bind", label: "Multica Feishu / Lark binding" },
+  { pathPrefix: "/slack/bind", label: "Multica Slack binding" },
+  { pathPrefix: "/dingtalk/bind", label: "Multica DingTalk binding" },
+  { pathPrefix: "/wecom/bind", label: "Multica WeCom binding" },
+  { pathPrefix: "/telegram/bind", label: "Multica Telegram binding" },
+  { pathPrefix: "/oauth/authorize", label: "Multica MCP authorization" },
+];
+
+const DEEP_LINK_PATH_PREFIXES = DEEP_LINK_ROUTES.map((r) => r.pathPrefix);
+const MANAGED_PREFIX_SET = new Set(DEEP_LINK_PATH_PREFIXES);
+
+/** Hosts this build answers HTTPS deep links for. */
+function shareLinkHosts(env = process.env) {
   const hosts = [];
 
   const add = (raw) => {
@@ -75,51 +57,49 @@ function shareLinkHosts() {
     if (host && !hosts.includes(host)) hosts.push(host);
   };
 
-  add(process.env.EXPO_PUBLIC_WEB_URL);
-  for (const extra of (process.env.EXPO_PUBLIC_DEEPLINK_HOSTS ?? "").split(",")) {
+  add(env.EXPO_PUBLIC_WEB_URL);
+  for (const extra of (env.EXPO_PUBLIC_DEEPLINK_HOSTS ?? "").split(",")) {
     add(extra);
   }
 
   return hosts;
 }
 
-function withShareLinkIntentFilters(config) {
-  const hosts = shareLinkHosts();
-  if (hosts.length === 0) return config;
+/**
+ * Pure manifest transformer — drops any stale HTTPS filter for managed path
+ * prefixes (including host-less or previous-host leftovers from earlier
+ * prebuilds) and emits the current host-scoped set cleanly.
+ */
+function applyShareLinkIntentFilters(manifest, hosts) {
+  const application = manifest?.manifest?.application?.[0];
+  if (!application) return manifest;
 
-  return withAndroidManifest(config, (cfg) => {
-    const manifest = cfg.modResults;
-    const application = manifest.manifest.application?.[0];
-    if (!application) return cfg;
-
-    application.activity = application.activity ?? [];
-    const main = application.activity.find((activity) =>
-      (activity["intent-filter"] ?? []).some((filter) =>
-        (filter.action ?? []).some(
-          (action) => action.$?.["android:name"] === "android.intent.action.MAIN",
-        ),
+  application.activity = application.activity ?? [];
+  const main = application.activity.find((activity) =>
+    (activity["intent-filter"] ?? []).some((filter) =>
+      (filter.action ?? []).some(
+        (action) => action.$?.["android:name"] === "android.intent.action.MAIN",
       ),
-    );
-    if (!main) return cfg;
+    ),
+  );
+  if (!main) return manifest;
 
-    // Self-correcting, not merely idempotent: drop any /join filter an earlier
-    // prebuild left behind (including the host-less variant this plugin used to
-    // emit) before adding the current set. `android/` is gitignored and prebuild
-    // patches an existing manifest in place, so a stale entry would otherwise
-    // survive every future build.
-    main["intent-filter"] = (main["intent-filter"] ?? []).filter(
-      (filter) =>
-        !(filter.data ?? []).some(
-          (data) =>
-            data.$?.["android:scheme"] === "https" &&
-            data.$?.["android:pathPrefix"] === JOIN_PATH_PREFIX,
-        ),
-    );
+  // Self-correcting and idempotent: clear any prior filter for our managed
+  // HTTPS path prefixes before writing the current host list.
+  main["intent-filter"] = (main["intent-filter"] ?? []).filter(
+    (filter) =>
+      !(filter.data ?? []).some(
+        (data) =>
+          data.$?.["android:scheme"] === "https" &&
+          MANAGED_PREFIX_SET.has(data.$?.["android:pathPrefix"]),
+      ),
+  );
 
-    for (const host of hosts) {
+  for (const host of hosts) {
+    for (const route of DEEP_LINK_ROUTES) {
       main["intent-filter"].push({
-        // Deliberately no `android:autoVerify` — see the header.
-        $: { "android:label": "Multica invite" },
+        // Deliberately no `android:autoVerify` — see header.
+        $: { "android:label": route.label },
         action: [{ $: { "android:name": "android.intent.action.VIEW" } }],
         category: [
           { $: { "android:name": "android.intent.category.DEFAULT" } },
@@ -130,20 +110,30 @@ function withShareLinkIntentFilters(config) {
             $: {
               "android:scheme": "https",
               "android:host": host,
-              // Scoped to the invite path so the app is not offered as a handler
-              // for every page of the web app — a filter claiming the whole host
-              // would steal issue/project links from the browser, where they
-              // read better.
-              "android:pathPrefix": JOIN_PATH_PREFIX,
+              "android:pathPrefix": route.pathPrefix,
             },
           },
         ],
       });
     }
+  }
 
+  return manifest;
+}
+
+function withShareLinkIntentFilters(config) {
+  const hosts = shareLinkHosts();
+  if (hosts.length === 0) return config;
+
+  return withAndroidManifest(config, (cfg) => {
+    cfg.modResults = applyShareLinkIntentFilters(cfg.modResults, hosts);
     return cfg;
   });
 }
 
 module.exports = withShareLinkIntentFilters;
+module.exports.JOIN_PATH_PREFIX = JOIN_PATH_PREFIX;
+module.exports.DEEP_LINK_ROUTES = DEEP_LINK_ROUTES;
+module.exports.DEEP_LINK_PATH_PREFIXES = DEEP_LINK_PATH_PREFIXES;
 module.exports.shareLinkHosts = shareLinkHosts;
+module.exports.applyShareLinkIntentFilters = applyShareLinkIntentFilters;

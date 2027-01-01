@@ -210,6 +210,20 @@ import type {
   ComposioConnectInitResponse,
   WorkspaceFeatures,
   WorkspaceFeatureState,
+  PersonalAccessTokenScope,
+  McpOAuthClientInfo,
+  AuthorizeMcpOAuthResponse,
+  McpOAuthGrant,
+  McpCallLog,
+  ListMcpCallLogsResponse,
+  PrivateProjectOverviewMember,
+  PrivateProjectOverview,
+  ListPrivateProjectsResponse,
+  RedeemLarkBindingTokenResponse,
+  RedeemSlackBindingTokenResponse,
+  RedeemDingTalkBindingTokenResponse,
+  RedeemWecomBindingTokenResponse,
+  RedeemTelegramBindingTokenResponse,
 } from "@multica/core/types";
 import type { CloudRuntimeNode } from "@multica/core/runtimes";
 import type { RenewalResponse as RefreshSessionResponse } from "@/lib/session-renewal-policy";
@@ -392,6 +406,8 @@ export const CommentSchema = z.object({
   pinned_at: z.string().nullable().optional().catch(undefined),
   pinned_by_type: z.string().nullable().optional().catch(undefined),
   pinned_by_id: z.string().nullable().optional().catch(undefined),
+  actor_source: z.string().nullable().optional().catch(undefined),
+  actor_source_label: z.string().nullable().optional().catch(undefined),
   source_task_id: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
   supplement_task_id: z.string().optional().catch(undefined),
@@ -2310,7 +2326,14 @@ export const WorkspaceSchema: z.ZodType<Workspace> = z.object({
   feature_flags: z.record(z.string(), z.boolean()).optional().catch(undefined),
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
+  pinned_at: z.string().nullable().optional().catch(null),
 }).loose();
+
+export const WorkspacePinnedResponseSchema = z
+  .object({
+    pinned_at: z.string().nullable().catch(null),
+  })
+  .loose();
 
 export const WorkspaceListSchema = z.array(WorkspaceSchema).default([]);
 export const EMPTY_WORKSPACE_LIST: Workspace[] = [];
@@ -4112,6 +4135,15 @@ export const DashboardRunTimeDailyListSchema = z
 
 export const EMPTY_DASHBOARD_RUN_TIME_DAILY: DashboardRunTimeDaily[] = [];
 
+const PersonalAccessTokenScopeListSchema = z
+  .array(z.unknown())
+  .transform((items) =>
+    items.filter(
+      (item): item is PersonalAccessTokenScope =>
+        item === "full" || item === "mcp:read" || item === "mcp:write",
+    ),
+  );
+
 // Personal access tokens (account-level, mirrors packages/core/types/api.ts
 // PersonalAccessToken). Lenient: nullable dates default to null so a drifted
 // body degrades to a row with blank metadata instead of a crash.
@@ -4119,6 +4151,10 @@ const personalAccessTokenShape = {
   id: z.string().default(""),
   name: z.string().default(""),
   token_prefix: z.string().default(""),
+  scopes: PersonalAccessTokenScopeListSchema.optional().catch(undefined),
+  workspace_id: z.string().nullable().optional().catch(undefined),
+  workspace_slug: z.string().nullable().optional().catch(undefined),
+  workspace_name: z.string().nullable().optional().catch(undefined),
   expires_at: z.string().nullable().default(null),
   last_used_at: z.string().nullable().default(null),
   created_at: z.string().default(""),
@@ -6079,4 +6115,233 @@ export const WorkspaceFeaturesSchema: z.ZodType<WorkspaceFeatures> = z
 export const EMPTY_WORKSPACE_FEATURES: WorkspaceFeatures = {
   features: {},
   limits: { dashboardHistoryDays: null },
+};
+
+// ── Multica MCP OAuth 2.1 & Call Logs (v0.17.4-myswy.2) ──────────────────────
+
+export const McpOAuthClientInfoSchema: z.ZodType<McpOAuthClientInfo> = z
+  .object({
+    client_id: z.string().default(""),
+    client_name: z.string().default(""),
+    client_uri: z.string().default(""),
+    redirect_uri: z.string().default(""),
+    redirect_host: z.string().default(""),
+    locked_workspace_slug: z.string().default(""),
+    requested_scopes: PersonalAccessTokenScopeListSchema.catch([]).default([]),
+  })
+  .loose();
+
+export const AuthorizeMcpOAuthResponseSchema: z.ZodType<AuthorizeMcpOAuthResponse> = z
+  .object({
+    redirect_to: z.string().default(""),
+  })
+  .loose();
+
+export const McpOAuthGrantSchema: z.ZodType<McpOAuthGrant> = z
+  .object({
+    id: z.string(),
+    client_id: z.string().default(""),
+    client_name: z.string().default(""),
+    workspace_id: z.string().default(""),
+    workspace_name: z.string().default(""),
+    workspace_slug: z.string().default(""),
+    scopes: PersonalAccessTokenScopeListSchema.catch([]).default([]),
+    last_used_at: z.string().nullable().catch(null).default(null),
+    created_at: z.string().default(""),
+  })
+  .loose();
+
+export const McpOAuthGrantListSchema: z.ZodType<McpOAuthGrant[]> = z
+  .array(z.unknown())
+  .transform((rows) =>
+    rows.flatMap((row) => {
+      const parsed = McpOAuthGrantSchema.safeParse(row);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+
+export const EMPTY_MCP_OAUTH_GRANT_LIST: McpOAuthGrant[] = [];
+
+export const McpCallLogSchema: z.ZodType<McpCallLog> = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string().nullable().optional().catch(undefined),
+    user_id: z.string().default(""),
+    user_name: z.string().optional().catch(undefined),
+    auth_type: z.string().default("pat"),
+    token_id: z.string().nullable().optional().catch(undefined),
+    grant_id: z.string().nullable().optional().catch(undefined),
+    token_name: z.string().default(""),
+    token_prefix: z.string().default(""),
+    client_name: z.string().default(""),
+    tool_name: z.string().default(""),
+    action_kind: z.enum(["read", "write"]).catch("read"),
+    status: z.enum(["ok", "error", "denied"]).catch("ok"),
+    error_message: z.string().optional().catch(undefined),
+    duration_ms: z.number().catch(0).default(0),
+    target_type: z.string().optional().catch(undefined),
+    target_id: z.string().optional().catch(undefined),
+    issue_id: z.string().nullable().optional().catch(undefined),
+    issue_identifier: z.string().optional().catch(undefined),
+    summary: z.string().optional().catch(undefined),
+    idempotency_key: z.string().optional().catch(undefined),
+    created_at: z.string().default(""),
+  })
+  .loose();
+
+export const ListMcpCallLogsResponseSchema: z.ZodType<ListMcpCallLogsResponse> = z
+  .object({
+    logs: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = McpCallLogSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    clients: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform((rows) => rows.filter((r): r is string => typeof r === "string")),
+    has_more: z.boolean().catch(false).default(false),
+    next_cursor: z.string().optional().catch(undefined),
+    can_view_workspace: z.boolean().optional().catch(false).default(false),
+  })
+  .loose();
+
+export const EMPTY_LIST_MCP_CALL_LOGS_RESPONSE: ListMcpCallLogsResponse = {
+  logs: [],
+  clients: [],
+  has_more: false,
+  can_view_workspace: false,
+};
+
+// ── Owner Private Project Recovery (v0.17.4-myswy.2) ─────────────────────────
+
+export const PrivateProjectOverviewMemberSchema: z.ZodType<PrivateProjectOverviewMember> = z
+  .object({
+    user_id: z.string(),
+    name: z.string().catch(""),
+    email: z.string().catch(""),
+    avatar_url: z.string().nullable().default(null).catch(null),
+  })
+  .loose();
+
+export const PrivateProjectOverviewSchema: z.ZodType<PrivateProjectOverview> = z
+  .object({
+    id: z.string(),
+    title: z.string().catch(""),
+    icon: z.string().nullable().default(null).catch(null),
+    lead_type: z.enum(["member", "agent"]).nullable().default(null).catch(null),
+    lead_id: z.string().nullable().default(null).catch(null),
+    created_at: z.string().catch(""),
+    archived_at: z.string().nullable().default(null).catch(null),
+    is_member: z.boolean().catch(false),
+    members: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = PrivateProjectOverviewMemberSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+  })
+  .loose();
+
+export const ListPrivateProjectsResponseSchema: z.ZodType<ListPrivateProjectsResponse> = z
+  .object({
+    projects: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform((rows) =>
+        rows.flatMap((row) => {
+          const parsed = PrivateProjectOverviewSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    total: z.number().default(0).catch(0),
+  })
+  .loose();
+
+export const EMPTY_LIST_PRIVATE_PROJECTS_RESPONSE: ListPrivateProjectsResponse = {
+  projects: [],
+  total: 0,
+};
+
+// ── 5-Channel IM Binding Token Redemption (v0.17.4-myswy.2) ──────────────────
+
+export const RedeemLarkBindingTokenResponseSchema: z.ZodType<RedeemLarkBindingTokenResponse> = z
+  .object({
+    workspace_id: z.string().default(""),
+    installation_id: z.string().default(""),
+    lark_open_id: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_REDEEM_LARK_BINDING_TOKEN_RESPONSE: RedeemLarkBindingTokenResponse = {
+  workspace_id: "",
+  installation_id: "",
+  lark_open_id: "",
+};
+
+export const RedeemSlackBindingTokenResponseSchema: z.ZodType<RedeemSlackBindingTokenResponse> = z
+  .object({
+    workspace_id: z.string().default(""),
+    installation_id: z.string().default(""),
+    slack_user_id: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_REDEEM_SLACK_BINDING_TOKEN_RESPONSE: RedeemSlackBindingTokenResponse = {
+  workspace_id: "",
+  installation_id: "",
+  slack_user_id: "",
+};
+
+export const RedeemDingTalkBindingTokenResponseSchema: z.ZodType<RedeemDingTalkBindingTokenResponse> = z
+  .object({
+    workspace_id: z.string().default(""),
+    installation_id: z.string().default(""),
+    dingtalk_user_id: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE: RedeemDingTalkBindingTokenResponse = {
+  workspace_id: "",
+  installation_id: "",
+  dingtalk_user_id: "",
+};
+
+export const RedeemWecomBindingTokenResponseSchema: z.ZodType<RedeemWecomBindingTokenResponse> = z
+  .object({
+    workspace_id: z.string().default(""),
+    installation_id: z.string().default(""),
+    wecom_user_id: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE: RedeemWecomBindingTokenResponse = {
+  workspace_id: "",
+  installation_id: "",
+  wecom_user_id: "",
+};
+
+export const RedeemTelegramBindingTokenResponseSchema: z.ZodType<RedeemTelegramBindingTokenResponse> = z
+  .object({
+    workspace_id: z.string().default(""),
+    installation_id: z.string().default(""),
+    telegram_user_id: z.string().default(""),
+  })
+  .loose();
+
+export const EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE: RedeemTelegramBindingTokenResponse = {
+  workspace_id: "",
+  installation_id: "",
+  telegram_user_id: "",
 };

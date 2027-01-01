@@ -15,11 +15,12 @@
  */
 import { useEffect, useState } from "react";
 import { Alert, AppState, Linking, Pressable, ScrollView, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, router } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { StatusIcon } from "@/components/ui/status-icon";
@@ -50,6 +51,12 @@ import {
   OWNER_OR_ADMIN_CHANNELS,
   type MessagingChannel,
 } from "@/lib/im-channel-flows";
+import {
+  buildImBindNextPath,
+  IM_BINDING_CHANNELS,
+  parseImBindingInput,
+  type ImBindingChannel,
+} from "@/lib/im-binding";
 import {
   PR_MERGE_STATUS_NONE,
   deriveGitHubSettings,
@@ -120,6 +127,26 @@ export default function IntegrationsPage() {
       : PR_MERGE_STATUS_NONE;
   const [prMergeSheetOpen, setPrMergeSheetOpen] = useState(false);
   const [savingPRMerge, setSavingPRMerge] = useState(false);
+  const [bindChannel, setBindChannel] = useState<ImBindingChannel>("lark");
+  const [bindInput, setBindInput] = useState("");
+  const [bindInputError, setBindInputError] = useState<string | null>(null);
+
+  const handleManualImBind = () => {
+    setBindInputError(null);
+    const parsed = parseImBindingInput(bindInput, bindChannel);
+    if (!parsed.ok) {
+      setBindInputError(
+        parsed.error === "empty"
+          ? t("imBind.manual.errorEmpty")
+          : parsed.error === "missing_token"
+            ? t("imBind.manual.errorMissingToken")
+            : t("imBind.manual.errorUnrecognized"),
+      );
+      return;
+    }
+    setBindInput("");
+    router.push(buildImBindNextPath(parsed.channel, parsed.token));
+  };
 
   const persistPRMergeStatus = async (next: string) => {
     if (!workspace || savingPRMerge || next === prMergeStatusValue) {
@@ -602,6 +629,95 @@ export default function IntegrationsPage() {
                   onOpen={openWebSettings}
                 />
               ))}
+            </View>
+          </View>
+
+          {/* Fallback in-app redemption for 5 IM binding links/tokens when the
+              OS browser did not hand the HTTPS deep link to the app. */}
+          <View className="gap-2">
+            <Text className="text-caption uppercase tracking-wider text-muted-foreground px-1">
+              {t("imBind.manual.sectionTitle")}
+            </Text>
+            <View className="rounded-md border border-border bg-card p-3.5 gap-3">
+              <Text className="text-caption text-muted-foreground">
+                {t("imBind.manual.description")}
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="gap-1.5"
+              >
+                {IM_BINDING_CHANNELS.map((ch) => {
+                  const selected = bindChannel === ch;
+                  const label =
+                    ch === "lark"
+                      ? t("imBind.channels.lark")
+                      : ch === "slack"
+                        ? t("imBind.channels.slack")
+                        : ch === "dingtalk"
+                          ? t("imBind.channels.dingtalk")
+                          : ch === "wecom"
+                            ? t("imBind.channels.wecom")
+                            : t("imBind.channels.telegram");
+                  return (
+                    <Pressable
+                      key={ch}
+                      onPress={() => {
+                        setBindChannel(ch);
+                        setBindInputError(null);
+                      }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected }}
+                      className={cn(
+                        "rounded-full border px-3 py-1.5",
+                        selected
+                          ? "border-primary bg-primary"
+                          : "border-border bg-secondary",
+                      )}
+                    >
+                      <Text
+                        className={cn(
+                          "text-caption font-medium",
+                          selected
+                            ? "text-primary-foreground"
+                            : "text-foreground",
+                        )}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <TextField
+                value={bindInput}
+                onChangeText={(value) => {
+                  setBindInput(value);
+                  if (bindInputError) setBindInputError(null);
+                }}
+                placeholder={t("imBind.manual.placeholder")}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                invalid={Boolean(bindInputError)}
+                onSubmitEditing={handleManualImBind}
+                returnKeyType="go"
+              />
+              {bindInputError ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className="text-caption text-destructive"
+                >
+                  {bindInputError}
+                </Text>
+              ) : null}
+              <Button
+                size="sm"
+                disabled={!bindInput.trim()}
+                onPress={handleManualImBind}
+              >
+                <Text>{t("imBind.manual.submit")}</Text>
+              </Button>
             </View>
           </View>
 
