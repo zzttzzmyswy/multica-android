@@ -41,6 +41,7 @@ export type WSEventType =
   | "inbox:unread"
   | "inbox:archived"
   | "inbox:unarchived"
+  | "inbox:deleted"
   | "inbox:snoozed"
   | "inbox:unsnoozed"
   | "inbox:batch-read"
@@ -82,6 +83,7 @@ export type WSEventType =
   | "project:created"
   | "project:updated"
   | "project:deleted"
+  | "project:members_changed"
   | "project:access_revoked"
   | "project_resource:created"
   | "project_resource:updated"
@@ -93,6 +95,10 @@ export type WSEventType =
   | "label:updated"
   | "label:deleted"
   | "issue_labels:changed"
+  | "issue_status:changed"
+  | "issue_workflow:changed"
+  | "issue_view:changed"
+  | "issue_view_preference:changed"
   | "issue_unread:changed"
   | "app_request:changed"
   | "app_call:created"
@@ -727,6 +733,7 @@ export interface WSEventPayloadMap {
   "project:created": ProjectCreatedPayload;
   "project:updated": ProjectUpdatedPayload;
   "project:deleted": ProjectDeletedPayload;
+  "project:members_changed": { project_id?: string };
   "project:access_revoked": ProjectAccessRevokedPayload;
   "project_resource:created": ProjectResourceEventPayload;
   "project_resource:updated": ProjectResourceEventPayload;
@@ -749,6 +756,11 @@ export interface WSEventPayloadMap {
   "label:created": unknown;
   "label:updated": unknown;
   "label:deleted": unknown;
+  "issue_status:changed": unknown;
+  "issue_workflow:changed": unknown;
+  "issue_view:changed": unknown;
+  "issue_view_preference:changed": unknown;
+  "inbox:deleted": { item_id?: string; issue_id?: string };
   "pin:created": unknown;
   "pin:deleted": unknown;
   "pin:reordered": unknown;

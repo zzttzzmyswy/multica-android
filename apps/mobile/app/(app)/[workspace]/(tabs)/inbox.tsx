@@ -71,13 +71,18 @@ import {
   useArchiveAllReadInbox,
   useArchiveCompletedInbox,
   useArchiveInbox,
+  useDeleteInbox,
   useMarkAllInboxRead,
   useMarkInboxRead,
   useMarkInboxUnread,
+  useRetrySourceContextQuickCreate,
   useSnoozeInbox,
   useUnsnoozeInbox,
   useUnarchiveInbox,
+  useUnsubscribeAndArchiveInbox,
+  undoUnsubscribeArchiveInbox,
 } from "@/data/mutations/inbox";
+import { ApiError, apiErrorCode } from "@/data/api-error";
 import {
   useIssueActivityIssueIds as useActivityIssueIds,
   useIssueActivityMap,
@@ -648,6 +653,9 @@ export default function Inbox() {
   const markUnread = useMarkInboxUnread();
   const archive = useArchiveInbox();
   const unarchive = useUnarchiveInbox();
+  const deleteInbox = useDeleteInbox();
+  const retrySourceContext = useRetrySourceContextQuickCreate();
+  const unsubscribeArchive = useUnsubscribeAndArchiveInbox();
   const snooze = useSnoozeInbox();
   const unsnooze = useUnsnoozeInbox();
   const markAllRead = useMarkAllInboxRead();
@@ -752,37 +760,177 @@ export default function Inbox() {
   // definition not archived and not in the main list, so there is nothing to
   // snooze from the archive, and a row inside the Snoozed view is already
   // snoozed — its menu offers the two ways back instead (see `onSnooze`).
+  const confirmDeleteItem = useCallback(
+    (item: InboxItem, inArchive: boolean) => {
+      const descKey = item.issue_id
+        ? inArchive
+          ? "inbox.deleteDialog.issueDescription"
+          : "inbox.deleteDialog.activeIssueDescription"
+        : "inbox.deleteDialog.description";
+      Alert.alert(t("inbox.deleteDialog.title"), t(descKey), [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("inbox.menu.delete"),
+          style: "destructive",
+          onPress: () => {
+            deleteInbox.mutate(item.id, {
+              onSuccess: () => {
+                showToast({ message: t("inbox.toasts.deleted") });
+              },
+            });
+          },
+        },
+      ]);
+    },
+    [t, deleteInbox, showToast],
+  );
+
+  const handleUnsubscribeAndArchive = useCallback(
+    (item: InboxItem) => {
+      const issueId = item.issue_id;
+      if (!issueId) return;
+      unsubscribeArchive.mutate(
+        { id: item.id, issueId, scope: "issue" },
+        {
+          onSuccess: () => {
+            showToast({
+              message: t("inbox.toasts.unsubscribedArchived"),
+              actionLabel: t("inbox.snooze.undo"),
+              onAction: () => {
+                void undoUnsubscribeArchiveInbox(qc, wsId, {
+                  id: item.id,
+                  issueId,
+                }).then(
+                  () =>
+                    showToast({
+                      message: t("subscription.undoRestoredToast"),
+                    }),
+                  () =>
+                    showToast({
+                      message: t("inbox.errors.undoUnsubscribeFailed"),
+                      tone: "error",
+                    }),
+                );
+              },
+            });
+          },
+          onError: () => {
+            showToast({
+              message: t("inbox.errors.unsubscribeArchiveFailed"),
+              tone: "error",
+            });
+          },
+        },
+      );
+    },
+    [unsubscribeArchive, showToast, t, qc, wsId],
+  );
+
+  const handleRetrySourceContext = useCallback(
+    (item: InboxItem) => {
+      const taskId = item.details?.task_id;
+      if (!taskId) return;
+      retrySourceContext.mutate(taskId, {
+        onSuccess: () => {
+          showToast({ message: t("inbox.toasts.sourceContextRetryStarted") });
+        },
+        onError: (err) => {
+          showToast({
+            message:
+              err instanceof ApiError &&
+              apiErrorCode(err) === "source_context_retry_unavailable"
+                ? t("inbox.errors.sourceContextRetryUnavailable")
+                : t("inbox.errors.sourceContextRetryFailed"),
+            tone: "error",
+          });
+        },
+      });
+    },
+    [retrySourceContext, showToast, t],
+  );
+
   const onLongPressItem = useCallback((item: InboxItem) => {
+    const canRetrySourceContext =
+      item.type === "quick_create_failed" &&
+      !!item.details?.source_context_id &&
+      !!item.details?.task_id;
+
     if (view === "archived") {
+      type ArchiveAction = "cancel" | "unarchive" | "retry" | "delete";
+      const entries: { kind: ArchiveAction; label: string }[] = [
+        { kind: "cancel", label: t("common.cancel") },
+        { kind: "unarchive", label: t("inbox.menu.unarchive") },
+      ];
+      if (canRetrySourceContext) {
+        entries.push({
+          kind: "retry",
+          label: t("inbox.detail.retryWithContext"),
+        });
+      }
+      entries.push({ kind: "delete", label: t("inbox.menu.delete") });
+      const deleteIndex = entries.findIndex((e) => e.kind === "delete");
       ActionSheet.showActionSheetWithOptions(
         {
-          options: [t("common.cancel"), t("inbox.menu.unarchive")],
+          options: entries.map((e) => e.label),
           cancelButtonIndex: 0,
+          destructiveButtonIndex: deleteIndex,
           title: getInboxDisplayTitle(item),
         },
         (i) => {
-          if (i === 1) unarchive.mutate(item.id);
+          const picked = entries[i ?? -1]?.kind;
+          if (picked === "unarchive") unarchive.mutate(item.id);
+          else if (picked === "retry") handleRetrySourceContext(item);
+          else if (picked === "delete") confirmDeleteItem(item, true);
         },
       );
       return;
     }
+
+    type MainAction =
+      | "cancel"
+      | "readToggle"
+      | "snooze"
+      | "retry"
+      | "unsubscribeArchive"
+      | "archive"
+      | "delete";
+    const entries: { kind: MainAction; label: string }[] = [
+      { kind: "cancel", label: t("common.cancel") },
+      {
+        kind: "readToggle",
+        label: item.read ? t("inbox.menu.markUnread") : t("inbox.menu.markRead"),
+      },
+      { kind: "snooze", label: t("inbox.snooze.action") },
+    ];
+    if (canRetrySourceContext) {
+      entries.push({
+        kind: "retry",
+        label: t("inbox.detail.retryWithContext"),
+      });
+    }
+    if (item.issue_id) {
+      entries.push({
+        kind: "unsubscribeArchive",
+        label: t("inbox.menu.unsubscribeArchive"),
+      });
+    }
+    entries.push({ kind: "archive", label: t("common.archive") });
+    entries.push({ kind: "delete", label: t("inbox.menu.delete") });
+    const deleteIndex = entries.findIndex((e) => e.kind === "delete");
+
     ActionSheet.showActionSheetWithOptions(
       {
-        options: [
-          t("common.cancel"),
-          item.read ? t("inbox.menu.markUnread") : t("inbox.menu.markRead"),
-          t("inbox.snooze.action"),
-          t("common.archive"),
-        ],
+        options: entries.map((e) => e.label),
         cancelButtonIndex: 0,
+        destructiveButtonIndex: deleteIndex,
         title: getInboxDisplayTitle(item),
       },
       (i) => {
-        if (i === 1) {
+        const picked = entries[i ?? -1]?.kind;
+        if (picked === "readToggle") {
           if (item.read) markUnread.mutate(item.id);
           else markRead.mutate(item.id);
-        } else if (i === 2) {
-          // Open two-stage natural-language + 7-preset snooze sheet.
+        } else if (picked === "snooze") {
           setTimeout(() => {
             setSnoozeSheetTarget({
               itemId: item.id,
@@ -790,12 +938,28 @@ export default function Inbox() {
               snoozed: false,
             });
           }, 0);
-        } else if (i === 3) {
+        } else if (picked === "retry") {
+          handleRetrySourceContext(item);
+        } else if (picked === "unsubscribeArchive") {
+          handleUnsubscribeAndArchive(item);
+        } else if (picked === "archive") {
           archive.mutate(item.id);
+        } else if (picked === "delete") {
+          confirmDeleteItem(item, false);
         }
       },
     );
-  }, [view, t, unarchive, markUnread, markRead, archive]);
+  }, [
+    view,
+    t,
+    unarchive,
+    markUnread,
+    markRead,
+    archive,
+    confirmDeleteItem,
+    handleUnsubscribeAndArchive,
+    handleRetrySourceContext,
+  ]);
 
   const handleCommitSnoozeSheet = useCallback(
     (until: Date) => {

@@ -18,7 +18,7 @@
  * rendered as loading rather than as the missing state. Which list to read and
  * which state to render is `lib/inbox-item-source.ts`.
  */
-import { View, ScrollView, ActivityIndicator } from "react-native";
+import { Alert, View, ScrollView, ActivityIndicator } from "react-native";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -33,7 +33,13 @@ import {
   archivedInboxLookupOptions,
   inboxBucketOptions,
 } from "@/data/queries/inbox";
-import { useArchiveInbox, useUnarchiveInbox } from "@/data/mutations/inbox";
+import {
+  useArchiveInbox,
+  useDeleteInbox,
+  useRetrySourceContextQuickCreate,
+  useUnarchiveInbox,
+} from "@/data/mutations/inbox";
+import { ApiError, apiErrorCode } from "@/data/api-error";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   getInboxArchiveMode,
@@ -171,14 +177,58 @@ export default function InboxItemDetail() {
 
   const archive = useArchiveInbox();
   const unarchive = useUnarchiveInbox();
+  const deleteInbox = useDeleteInbox();
+  const retrySourceContext = useRetrySourceContextQuickCreate();
 
   const editSeed = resolvedItem ? getQuickCreateEditSeed(resolvedItem) : null;
+  const canRetrySourceContext =
+    resolvedItem?.type === "quick_create_failed" &&
+    !!resolvedItem.details?.source_context_id &&
+    !!resolvedItem.details?.task_id;
 
   const onToggleArchive = () => {
     if (!resolvedItem) return;
     const mutate =
       archiveMode === "archive" ? archive : unarchive;
     mutate.mutate(resolvedItem.id, { onSuccess: () => router.back() });
+  };
+
+  const onRetrySourceContext = async () => {
+    const taskId = resolvedItem?.details?.task_id;
+    if (!taskId) return;
+    try {
+      await retrySourceContext.mutateAsync(taskId);
+      Alert.alert(t("inbox.toasts.sourceContextRetryStarted"));
+    } catch (err) {
+      Alert.alert(
+        t("common.error"),
+        err instanceof ApiError &&
+          apiErrorCode(err) === "source_context_retry_unavailable"
+          ? t("inbox.errors.sourceContextRetryUnavailable")
+          : t("inbox.errors.sourceContextRetryFailed"),
+      );
+    }
+  };
+
+  const onConfirmDelete = () => {
+    if (!resolvedItem) return;
+    const descKey = resolvedItem.issue_id
+      ? archiveMode === "archive"
+        ? "inbox.deleteDialog.activeIssueDescription"
+        : "inbox.deleteDialog.issueDescription"
+      : "inbox.deleteDialog.description";
+    Alert.alert(t("inbox.deleteDialog.title"), t(descKey), [
+      { text: t("common.cancel"), style: "cancel" },
+      {
+        text: t("inbox.menu.delete"),
+        style: "destructive",
+        onPress: () => {
+          deleteInbox.mutate(resolvedItem.id, {
+            onSuccess: () => router.back(),
+          });
+        },
+      },
+    ]);
   };
 
   const onEditAdvanced = () => {
@@ -288,6 +338,14 @@ export default function InboxItemDetail() {
         ) : null}
 
         <View className="mt-4 flex-row flex-wrap gap-2">
+          {canRetrySourceContext ? (
+            <Button
+              disabled={retrySourceContext.isPending}
+              onPress={() => void onRetrySourceContext()}
+            >
+              <Text>{t("inbox.detail.retryWithContext")}</Text>
+            </Button>
+          ) : null}
           {editSeed ? (
             <Button variant="outline" onPress={onEditAdvanced}>
               <Text>{t("inbox.detail.editAdvanced")}</Text>
@@ -295,6 +353,13 @@ export default function InboxItemDetail() {
           ) : null}
           <Button variant="outline" onPress={onToggleArchive}>
             <Text>{t(archiveKey)}</Text>
+          </Button>
+          <Button
+            variant="outline"
+            disabled={deleteInbox.isPending}
+            onPress={onConfirmDelete}
+          >
+            <Text className="text-destructive">{t("inbox.menu.delete")}</Text>
           </Button>
         </View>
       </ScrollView>

@@ -75,6 +75,7 @@ import {
   AgentAccessBatchSheet,
   type AccessChangePick,
 } from "@/components/agent/agent-access-batch-sheet";
+import { AgentBulkEnvSheet } from "@/components/agent/agent-bulk-env-sheet";
 import {
   accessScopeOfAgent,
   areAllVisibleAgentsSelected,
@@ -248,6 +249,7 @@ export default function AgentsPage() {
   const [batchAccess, setBatchAccess] = useState<{
     workspaceId: typeof wsId; ids: string[]; count: number;
   } | null>(null);
+  const [batchEnvAgents, setBatchEnvAgents] = useState<Agent[] | null>(null);
   const [applyingAccess, setApplyingAccess] = useState(false);
   const [scopeFilter, setScopeFilter] = useState<AccessScope | "all">("all");
 
@@ -347,6 +349,14 @@ export default function AgentsPage() {
   useLayoutEffect(() => {
     latestBatch.current = { workspaceId: wsId, batch };
   }, [wsId, batch]);
+
+  const runningAgentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [agentId, detail] of presence.byAgent) {
+      if ((detail.runningCount ?? 0) > 0) ids.add(agentId);
+    }
+    return ids;
+  }, [presence.byAgent]);
 
   const invalidateAgents = () =>
     void qc.invalidateQueries({
@@ -659,6 +669,11 @@ export default function AgentsPage() {
                     count: batch.selection.length,
                   });
                 }}
+                onSetEnv={() => {
+                  const chosen = filtered.filter((a) => selectedIds.has(a.id));
+                  if (chosen.length === 0) return;
+                  setBatchEnvAgents(chosen);
+                }}
               />
             ) : null}
           </>
@@ -670,6 +685,19 @@ export default function AgentsPage() {
         applying={applyingAccess}
         onApply={(change) => void applyAccess(change)}
         onClose={() => setBatchAccess(null)}
+      />
+      <AgentBulkEnvSheet
+        visible={batchEnvAgents !== null}
+        workspaceId={wsId}
+        agents={batchEnvAgents ?? []}
+        runningAgentIds={runningAgentIds}
+        onApplied={(message) => {
+          setBatchEnvAgents(null);
+          setSelectedIds(new Set());
+          setSelectionMode(false);
+          Alert.alert(message);
+        }}
+        onClose={() => setBatchEnvAgents(null)}
       />
       <AgentFilterSheet
         visible={filterOpen}
@@ -941,6 +969,7 @@ function BatchBar({
   onArchive,
   onRestore,
   onSetAccess,
+  onSetEnv,
 }: {
   count: number;
   allSelected: boolean;
@@ -954,6 +983,7 @@ function BatchBar({
   onArchive: () => void;
   onRestore: () => void;
   onSetAccess: () => void;
+  onSetEnv: () => void;
 }) {
   const { t } = useTranslation();
   const theme = useThemePalette();
@@ -989,6 +1019,13 @@ function BatchBar({
           disabled={!canArchive || busy}
           className="size-12"
           accessibilityLabel={t("agents.batch.actions.archive")}
+        />
+        <IconButton
+          name="key-outline"
+          onPress={onSetEnv}
+          disabled={busy || count === 0}
+          className="size-12"
+          accessibilityLabel={t("agents.bulkEnv.action")}
         />
         <IconButton
           name="people-outline"

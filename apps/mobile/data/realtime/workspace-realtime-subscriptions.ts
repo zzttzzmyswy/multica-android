@@ -142,15 +142,93 @@ export function planWorkspaceRealtimeSubscriptions(
     void qc.invalidateQueries({ queryKey: ["invitations"] });
   };
 
+  const invalidateSquads = () => {
+    void qc.invalidateQueries({ queryKey: ["squads", wsId] });
+  };
+
+  const invalidateLabels = () => {
+    void qc.invalidateQueries({ queryKey: ["labels", wsId] });
+    void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    void qc.invalidateQueries({ queryKey: ["agents", wsId] });
+    void qc.invalidateQueries({ queryKey: ["skills", wsId] });
+  };
+
+  const invalidateGitHubInstallations = () => {
+    void qc.invalidateQueries({ queryKey: ["github", wsId] });
+  };
+
   return [
     // ── Channel installations & VCS connections (prefix dispatch) ─────────
     ws.onAny((msg) => {
+      // `github_installation:created` and `github_installation:deleted` are
+      // explicitly subscribed below; skip them here to avoid double invalidation.
+      if (
+        msg.type === "github_installation:created" ||
+        msg.type === "github_installation:deleted"
+      ) {
+        return;
+      }
       const colonIdx = msg.type.indexOf(":");
       if (colonIdx <= 0) return;
       const prefix = msg.type.slice(0, colonIdx);
       const rootKey = INSTALLATION_PREFIX_TO_ROOT[prefix];
       if (!rootKey) return;
       void qc.invalidateQueries({ queryKey: [rootKey, wsId] });
+    }),
+
+    // ── Explicit GitHub App installation lifecycle ────────────────────────
+    ws.on("github_installation:created", invalidateGitHubInstallations),
+    ws.on("github_installation:deleted", invalidateGitHubInstallations),
+
+    // ── Squads (delete also transfers assignees → refresh issues) ─────────
+    ws.on("squad:created", invalidateSquads),
+    ws.on("squad:updated", invalidateSquads),
+    ws.on("squad:deleted", () => {
+      invalidateSquads();
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    }),
+
+    // ── Labels (scoped across issues, agents, and skills) ─────────────────
+    ws.on("label:created", invalidateLabels),
+    ws.on("label:updated", invalidateLabels),
+    ws.on("label:deleted", invalidateLabels),
+
+    // ── Issue status catalog & workflows (MUL-6458: never storm issue lists)
+    ws.on("issue_status:changed", () => {
+      void qc.invalidateQueries({ queryKey: ["issue-statuses", wsId] });
+      void qc.invalidateQueries({ queryKey: ["issue-workflows", wsId] });
+    }),
+    ws.on("issue_workflow:changed", () => {
+      void qc.invalidateQueries({ queryKey: ["issue-workflows", wsId] });
+    }),
+
+    // ── Saved views & view-bar preferences ────────────────────────────────
+    ws.on("issue_view:changed", () => {
+      void qc.invalidateQueries({ queryKey: ["issue-views", wsId] });
+    }),
+    ws.on("issue_view_preference:changed", () => {
+      void qc.invalidateQueries({
+        queryKey: ["issue-view-prefs", wsId],
+        predicate: (query) =>
+          qc.isMutating({ mutationKey: query.queryKey, exact: true }) === 0,
+      });
+    }),
+
+    // ── Private project membership changes (MUL-8472) ─────────────────────
+    ws.on("project:members_changed", (payload) => {
+      const projectId = extractProjectId(payload);
+      if (projectId) {
+        void qc.invalidateQueries({
+          queryKey: ["projects", wsId, "members", projectId],
+        });
+        void qc.invalidateQueries({
+          queryKey: ["projects", wsId, "detail", projectId],
+        });
+      }
+      void qc.invalidateQueries({ queryKey: ["projects", wsId, "list"] });
+      void qc.invalidateQueries({
+        queryKey: ["projects", wsId, "private-overview"],
+      });
     }),
 
     // ── Pull requests linked to issues ────────────────────────────────────
@@ -265,6 +343,12 @@ export function planWorkspaceRealtimeSubscriptions(
       for (const rootKey of Object.values(INSTALLATION_PREFIX_TO_ROOT)) {
         void qc.invalidateQueries({ queryKey: [rootKey, wsId] });
       }
+      void qc.invalidateQueries({ queryKey: ["squads", wsId] });
+      void qc.invalidateQueries({ queryKey: ["labels", wsId] });
+      void qc.invalidateQueries({ queryKey: ["issue-statuses", wsId] });
+      void qc.invalidateQueries({ queryKey: ["issue-workflows", wsId] });
+      void qc.invalidateQueries({ queryKey: ["issue-views", wsId] });
+      void qc.invalidateQueries({ queryKey: ["issue-view-prefs", wsId] });
       void qc.invalidateQueries({ queryKey: ["properties", wsId] });
       void qc.invalidateQueries({ queryKey: ["skills", wsId] });
       void qc.invalidateQueries({ queryKey: ["members", wsId] });

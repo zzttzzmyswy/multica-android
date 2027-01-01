@@ -58,6 +58,7 @@ export function useProjectRealtime(
 
       const invalidateThisProject = () => {
         qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, projectId) });
+        qc.invalidateQueries({ queryKey: projectKeys.members(wsId, projectId) });
         qc.invalidateQueries({
           queryKey: projectKeys.resources(wsId, projectId),
         });
@@ -85,6 +86,15 @@ export function useProjectRealtime(
           qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, projectId) });
         }),
         ws.on("project:deleted", leaveProject),
+        ws.on("project:members_changed", (payload) => {
+          if (payload?.project_id && payload.project_id !== projectId) return;
+          qc.invalidateQueries({
+            queryKey: projectKeys.members(wsId, projectId),
+          });
+          qc.invalidateQueries({
+            queryKey: projectKeys.detail(wsId, projectId),
+          });
+        }),
         ws.on("project:access_revoked", leaveProject),
 
         // Issue events for issues IN this project — patch the byProject

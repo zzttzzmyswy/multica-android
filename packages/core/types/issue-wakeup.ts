@@ -154,6 +154,20 @@ export type WakeupPreview = Pick<
 
 export type IssueWaitingSource = "self" | "child_done" | "blockers_done";
 
+export interface PausedWakeup {
+  issue_id: string;
+  id: string;
+  agent_id: string;
+  paused_reason: WakeupPausedReason;
+}
+
+export interface IssueWakeupSummaryRow extends WakeupPreview {
+  created_by_agent?: boolean;
+  created_at?: string | null;
+  active_count: number;
+  event_count: number;
+}
+
 export interface IssueWaitingSummaryRow extends WakeupPreview {
   waiting_source: IssueWaitingSource;
   created_by_agent?: boolean;

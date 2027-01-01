@@ -59,6 +59,11 @@ import type {
   RedeemDingTalkBindingTokenResponse,
   RedeemWecomBindingTokenResponse,
   RedeemTelegramBindingTokenResponse,
+  BatchUpdateAgentEnvRequest,
+  BatchUpdateAgentEnvResponse,
+  RuntimeRestart,
+  PausedWakeup,
+  IssueWakeupSummaryRow,
   CreatePropertyRequest,
   CreateIssueStatusRequest,
   CreateProjectRequest,
@@ -800,6 +805,18 @@ import {
   EMPTY_ISSUE_UNREAD_PAGE,
   TaskContextReceiptResponseSchema,
   EMPTY_TASK_CONTEXT_RECEIPT_RESPONSE,
+  AgentTaskSchema,
+  ActiveRuntimeUpdateResponseSchema,
+  RuntimeRestartSchema,
+  AgentAvatarSuggestionSchema,
+  BatchUpdateAgentEnvResponseSchema,
+  UNCONFIRMED_BATCH_AGENT_ENV,
+  InboxReadSchema,
+  InboxDeleteSchema,
+  PausedWakeupListSchema,
+  EMPTY_PAUSED_WAKEUP_LIST,
+  IssueWakeupSummaryListSchema,
+  EMPTY_ISSUE_WAKEUP_SUMMARY_LIST,
 } from "./schemas";
 import { ApiError, apiErrorCode, parseRetryAfterMs } from "./api-error";
 import {
@@ -1979,6 +1996,34 @@ class ApiClient {
   }
 
   /**
+   * Workspace-wide active wakeup summaries (`GET /api/issue-wakeup-summaries`).
+   */
+  async listIssueWakeupSummaries(opts?: {
+    signal?: AbortSignal;
+  }): Promise<IssueWakeupSummaryRow[]> {
+    return this.fetchValidated(
+      "/api/issue-wakeup-summaries",
+      IssueWakeupSummaryListSchema,
+      EMPTY_ISSUE_WAKEUP_SUMMARY_LIST,
+      { ...opts, endpoint: "GET /api/issue-wakeup-summaries" },
+    );
+  }
+
+  /**
+   * Rules the platform paused on open issues (`GET /api/issue-wakeup-paused`).
+   */
+  async listPausedWakeups(opts?: {
+    signal?: AbortSignal;
+  }): Promise<PausedWakeup[]> {
+    return this.fetchValidated(
+      "/api/issue-wakeup-paused",
+      PausedWakeupListSchema,
+      EMPTY_PAUSED_WAKEUP_LIST,
+      { ...opts, endpoint: "GET /api/issue-wakeup-paused" },
+    );
+  }
+
+  /**
    * Active one-shot continuation waiting summaries across the workspace
    * (`GET /api/issue-waiting-summaries`). Returns `null` on 404 for rolling
    * deploy compatibility with older servers.
@@ -2202,6 +2247,32 @@ class ApiClient {
     return this.fetch<InboxItem>(`/api/inbox/${id}/unarchive`, {
       method: "POST",
     });
+  }
+
+  async deleteInbox(id: string): Promise<{ count: number | null }> {
+    const raw = await this.fetch<unknown>(
+      `/api/inbox/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    return parseWithFallback<{ count: number | null }>(
+      raw,
+      InboxDeleteSchema,
+      { count: null },
+      { endpoint: "DELETE /api/inbox/{id}" },
+    );
+  }
+
+  async markIssueInboxRead(issueId: string): Promise<{ count: number | null }> {
+    const raw = await this.fetch<unknown>(
+      `/api/inbox/issues/${encodeURIComponent(issueId)}/read`,
+      { method: "POST" },
+    );
+    return parseWithFallback<{ count: number | null }>(
+      raw,
+      InboxReadSchema,
+      { count: null },
+      { endpoint: "POST /api/inbox/issues/{id}/read" },
+    );
   }
 
   async markAllInboxRead(): Promise<{ count: number }> {
@@ -2587,6 +2658,41 @@ class ApiClient {
       method: "POST",
       body: JSON.stringify(data),
     });
+  }
+
+  async suggestAgentAvatar(opts?: {
+    signal?: AbortSignal;
+  }): Promise<string | null> {
+    const path = "/api/agent-avatars/suggestion";
+    try {
+      const raw = await this.fetch<unknown>(path, { signal: opts?.signal });
+      return (
+        parseWithFallback<{ avatar_url: string } | null>(
+          raw,
+          AgentAvatarSuggestionSchema,
+          null,
+          { endpoint: path },
+        )?.avatar_url ?? null
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  async batchUpdateAgentEnv(
+    data: BatchUpdateAgentEnvRequest,
+  ): Promise<BatchUpdateAgentEnvResponse> {
+    const raw = await this.fetch<unknown>("/api/agents/env/batch", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(
+      raw,
+      BatchUpdateAgentEnvResponseSchema,
+      UNCONFIRMED_BATCH_AGENT_ENV,
+      { endpoint: "POST /api/agents/env/batch" },
+    );
   }
 
   // PUT /api/agents/{id} — mirrors packages/core/api/client.ts:1341. Write
@@ -2998,22 +3104,29 @@ class ApiClient {
     });
   }
 
-  // Daemon self-update flow (iteration-83, A2.4) — mirrors web
-  // packages/core/api/client.ts initiateUpdate / getUpdateResult. Both feed a
-  // UI state machine (poll while pending/running, then render or fail), so
-  // the response is validated rather than cast: an unparseable body degrades
-  // to an explicit failed record.
+  // Daemon self-update & CLI restart flow (iteration-83, expanded iter333) —
+  // mirrors web packages/core/api/client.ts initiateUpdate / getUpdateResult /
+  // getActiveUpdate / cancelUpdate / runtimeRestart / ensureRuntimeCLITool.
   async initiateUpdate(
     runtimeId: string,
     targetVersion: string,
   ): Promise<RuntimeUpdate> {
-    const raw = await this.fetch<unknown>(`/api/runtimes/${runtimeId}/update`, {
-      method: "POST",
-      body: JSON.stringify({ target_version: targetVersion }),
-    });
-    return parseWithFallback(raw, RuntimeUpdateSchema, failedRuntimeUpdate(runtimeId, "Initiate update failed"), {
-      endpoint: `POST /api/runtimes/{id}/update`,
-    });
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          target_version: targetVersion,
+          queue_when_busy: true,
+        }),
+      },
+    );
+    return parseWithFallback(
+      raw,
+      RuntimeUpdateSchema,
+      failedRuntimeUpdate(runtimeId, "Initiate update failed"),
+      { endpoint: `POST /api/runtimes/{id}/update` },
+    );
   }
 
   async getUpdateResult(
@@ -3021,11 +3134,75 @@ class ApiClient {
     updateId: string,
   ): Promise<RuntimeUpdate> {
     const raw = await this.fetch<unknown>(
-      `/api/runtimes/${runtimeId}/update/${updateId}`,
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/update/${encodeURIComponent(updateId)}`,
     );
-    return parseWithFallback(raw, RuntimeUpdateSchema, failedRuntimeUpdate(runtimeId, "Get update result failed"), {
-      endpoint: `GET /api/runtimes/{id}/update/{update_id}`,
-    });
+    return parseWithFallback(
+      raw,
+      RuntimeUpdateSchema,
+      failedRuntimeUpdate(runtimeId, "Get update result failed"),
+      { endpoint: `GET /api/runtimes/{id}/update/{update_id}` },
+    );
+  }
+
+  /** The machine's unfinished update, started through any of its runtimes. */
+  async getActiveUpdate(runtimeId: string): Promise<RuntimeUpdate | null> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/update`,
+    );
+    return parseWithFallback(
+      raw,
+      ActiveRuntimeUpdateResponseSchema,
+      { update: null },
+      { endpoint: "GET /api/runtimes/:id/update" },
+    ).update;
+  }
+
+  async cancelUpdate(
+    runtimeId: string,
+    updateId: string,
+  ): Promise<RuntimeUpdate> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/update/${encodeURIComponent(updateId)}/cancel`,
+      { method: "POST" },
+    );
+    return parseWithFallback(
+      raw,
+      RuntimeUpdateSchema,
+      failedRuntimeUpdate(runtimeId, "Cancel update failed"),
+      { endpoint: "POST /api/runtimes/:id/update/:updateId/cancel" },
+    );
+  }
+
+  async runtimeRestart(
+    runtimeId: string,
+    action?: { instance_id: string; previous_id: string } | { cancel: string },
+  ): Promise<RuntimeRestart | null> {
+    const cancel =
+      action && "cancel" in action
+        ? "/" + encodeURIComponent(action.cancel) + "/cancel"
+        : "";
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/restart${cancel}`,
+      action
+        ? { method: "POST", body: cancel ? undefined : JSON.stringify(action) }
+        : undefined,
+    );
+    return parseWithFallback<RuntimeRestart | null>(
+      raw,
+      RuntimeRestartSchema,
+      null,
+      { endpoint: "/api/runtimes/:id/restart" },
+    );
+  }
+
+  async ensureRuntimeCLITool(
+    runtimeId: string,
+    tool: string = "lark-cli",
+  ): Promise<{ status: string }> {
+    return this.fetch<{ status: string }>(
+      `/api/runtimes/${encodeURIComponent(runtimeId)}/cli-tools/${encodeURIComponent(tool)}/ensure`,
+      { method: "POST" },
+    );
   }
 
   // Runtime management (iteration-51) — mirror packages/core/api/client.ts
@@ -5034,6 +5211,17 @@ class ApiClient {
     );
   }
 
+  /**
+   * Reverses the caller's own issue unsubscribe, restoring the subscription
+   * with its original reason (or inherited project subscription).
+   */
+  async undoUnsubscribeFromIssue(issueId: string): Promise<void> {
+    await this.fetch<void>(
+      `/api/issues/${encodeURIComponent(issueId)}/unsubscribe/undo`,
+      { method: "POST" },
+    );
+  }
+
   // ---- Issue wakeups (MYS-2023 reads, MYS-2031 writes) --------------------
   // The endpoints and their envelope shapes mirror web's
   // (packages/core/api/client.ts:1313-1389) verbatim.
@@ -5142,6 +5330,18 @@ class ApiClient {
     await this.fetch<void>(
       `/api/issues/${encodeURIComponent(issueId)}/wakeups/${encodeURIComponent(wakeupId)}/disable`,
       { method: "POST" },
+    );
+  }
+
+  /** Undoes a cancel/disable the person just made; server checks revision. */
+  async restoreIssueWakeup(
+    issueId: string,
+    wakeupId: string,
+    input: { revision: number },
+  ): Promise<void> {
+    await this.fetch<void>(
+      `/api/issues/${encodeURIComponent(issueId)}/wakeups/${encodeURIComponent(wakeupId)}/restore`,
+      { method: "POST", body: JSON.stringify(input) },
     );
   }
 
@@ -5332,6 +5532,22 @@ class ApiClient {
     );
     if (!parsed) throw new Error("Invalid task reassignment response");
     return parsed;
+  }
+
+  /** Retry a failed quick-create task using its captured source context. */
+  async retrySourceContextQuickCreate(taskId: string): Promise<AgentTask> {
+    const raw = await this.fetch<unknown>(
+      `/api/tasks/${encodeURIComponent(taskId)}/retry-source-context`,
+      { method: "POST" },
+    );
+    const task = parseWithFallback<AgentTask | null>(
+      raw,
+      AgentTaskSchema,
+      null,
+      { endpoint: "POST /api/tasks/:id/retry-source-context" },
+    );
+    if (!task) throw new Error("Invalid source-context retry response");
+    return task;
   }
 
   // All tasks (any status) for an issue — drives the "Runs" history section.

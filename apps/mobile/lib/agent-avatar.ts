@@ -27,3 +27,32 @@ export function parseAvatarEmoji(value?: string | null): string | null {
 export function formatAvatarEmoji(emoji: string): string {
   return AVATAR_EMOJI_PREFIX + emoji.trim();
 }
+
+const GENERATED_AVATAR_PATH_RE =
+  /^\/api\/agent-avatars\/v[1-9]\d*\/(?:0|[1-9]\d*)\.png$/;
+
+/** True when the avatar value is a server-generated `/api/agent-avatars/...` path. */
+export function isGeneratedAgentAvatarPath(value?: string | null): boolean {
+  return typeof value === "string" && GENERATED_AVATAR_PATH_RE.test(value);
+}
+
+/**
+ * Resolves an agent/actor `avatar_url` into a renderable URI for React Native
+ * `<Image>`. Keeps absolute `https?:`/`data:`/`file:`/`asset:` URIs intact,
+ * resolves server-relative `/api/agent-avatars/...` paths against `baseUrl`,
+ * and returns null for emoji or malformed strings.
+ */
+export function resolveAgentAvatarUri(
+  rawUrl?: string | null,
+  baseUrl?: string | null,
+): string | null {
+  if (!rawUrl || rawUrl.startsWith(AVATAR_EMOJI_PREFIX)) return null;
+  if (/^(https?:|data:|file:|asset:)/.test(rawUrl)) return rawUrl;
+  if (isGeneratedAgentAvatarPath(rawUrl) && baseUrl) {
+    const origin = baseUrl.trim().replace(/\/+$/, "");
+    if (/^https?:\/\//.test(origin)) {
+      return `${origin}${rawUrl}`;
+    }
+  }
+  return null;
+}

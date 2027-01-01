@@ -40,6 +40,7 @@ import { AppLogo } from "@/components/apps/app-logo";
 import { ConnectAppSheet } from "@/components/apps/connect-app-sheet";
 import { DisconnectAppSheet } from "@/components/apps/disconnect-app-sheet";
 import { SavedAppRestrictionBanner } from "@/components/apps/saved-app-restriction-banner";
+import { LarkCliReadinessSection } from "@/components/apps/lark-cli-readiness";
 import {
   appAccountStatusLabel,
   appCallOutcomeLabel,
@@ -355,6 +356,21 @@ export default function AppDetailScreen() {
               />
             </View>
           </View>
+
+          {/* Feishu / Lark local runtime CLI readiness & one-tap install */}
+          {isCLI ? (
+            <LarkCliReadinessSection
+              workspaceId={wsId}
+              wsSlug={wsSlug}
+              overview={data}
+              agents={liveAgents}
+              currentUserId={viewerId}
+              isAdmin={
+                currentMember?.role === "owner" ||
+                currentMember?.role === "admin"
+              }
+            />
+          ) : null}
 
           {/* Capabilities Section */}
           <View className="gap-2">

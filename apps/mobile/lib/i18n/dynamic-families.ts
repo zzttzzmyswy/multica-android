@@ -244,10 +244,13 @@ export const AGENT_AVAILABILITY_KEYS: Record<AgentAvailability, string> = {
 /** `runtimes.update.status.*` */
 export const RUNTIME_UPDATE_STATUS_KEYS: Record<RuntimeUpdateStatus, string> = {
   pending: "pending",
+  scheduled: "scheduled",
   running: "running",
   completed: "completed",
   failed: "failed",
   timeout: "timeout",
+  cancelled: "cancelled",
+  expired: "expired",
 };
 
 /** `runtimes.access.label.*` / `.choice.*` / `detail.visibility*.*` — the

@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { ArchivedInboxPage, InboxItem } from "@multica/core/types";
 import {
+  dropInboxItemById,
   dropInboxItemsByIssue,
   patchInboxIssueStatus,
 } from "./inbox-ws-updaters";
@@ -214,5 +215,35 @@ describe("dropInboxItemsByIssue", () => {
     dropInboxItemsByIssue(qc, "ws-1", "issue-1");
 
     expect(qc.getQueryData<InboxItem[]>(listKey)?.map((r) => r.id)).toEqual(["b"]);
+  });
+});
+
+describe("dropInboxItemById (inbox:deleted)", () => {
+  let qc: QueryClient;
+
+  beforeEach(() => {
+    qc = new QueryClient();
+  });
+
+  it("removes the deleted row from main list, archived pages, and decrements unread summary", () => {
+    const listKey = inboxKeys.list("ws-1");
+    qc.setQueryData<InboxItem[]>(listKey, [
+      row("n1", { issue_id: "issue-1", read: false, archived: false }),
+      row("n2", { issue_id: "issue-2", read: false, archived: false }),
+    ]);
+    qc.setQueryData(inboxKeys.unreadSummary(), [
+      { workspace_id: "ws-1", count: 2 },
+    ]);
+    const archivedKey = seedPages(qc, "ws-1", EMPTY_INBOX_FILTERS, [
+      page([row("n1", { issue_id: "issue-1" }), row("n3", { issue_id: "issue-3" })]),
+    ]);
+
+    dropInboxItemById(qc, "ws-1", "n1");
+
+    expect(qc.getQueryData<InboxItem[]>(listKey)?.map((r) => r.id)).toEqual(["n2"]);
+    expect(qc.getQueryData(inboxKeys.unreadSummary())).toEqual([
+      { workspace_id: "ws-1", count: 1 },
+    ]);
+    expect(pageRows(qc, archivedKey).map((r) => r.id)).toEqual(["n3"]);
   });
 });

@@ -51,6 +51,13 @@ import {
   runtimeDeleteTarget,
 } from "@/lib/runtime-profile-delete";
 import { UpdateSection } from "@/components/runtimes/update-section";
+import { CliRestartSection } from "@/components/runtimes/cli-restart-section";
+import { MachineLarkCliRow } from "@/components/apps/lark-cli-readiness";
+import { cliRestartRuntime } from "@/lib/runtime-cli-restart";
+import {
+  CLI_TOOL_LARK_CLI,
+  resolveRuntimeCLIToolStatus,
+} from "@/lib/runtime-cli-tools";
 import { RuntimeRateLimitSection } from "@/components/runtimes/runtime-rate-limit-section";
 import { RuntimeUsageSection } from "@/components/runtimes/runtime-usage-section";
 import { runtimeListOptions } from "@/data/queries/runtimes";
@@ -338,8 +345,28 @@ export default function RuntimeDetailPage() {
   const updateChannel = machine
     ? machineUpdateRuntime(machine, user?.id, isAdminViewer)
     : null;
+  const restartChannel = machine
+    ? cliRestartRuntime(machine, user?.id)
+    : null;
+  const larkCliTool = useMemo(() => {
+    if (!machine || machine.mode !== "local") return null;
+    for (const rt of machine.runtimes) {
+      const resolved = resolveRuntimeCLIToolStatus(
+        rt.metadata,
+        CLI_TOOL_LARK_CLI,
+        now,
+      );
+      if (resolved && resolved.status !== "not_installed") return resolved;
+    }
+    return null;
+  }, [machine, now]);
   const showVersionSection =
-    machine !== undefined && (!!cliVersion || !!launchedBy || updateChannel !== null);
+    machine !== undefined &&
+    (!!cliVersion ||
+      !!launchedBy ||
+      updateChannel !== null ||
+      restartChannel !== null ||
+      larkCliTool !== null);
 
   // Rename inline editor state.
   const [renameOpen, setRenameOpen] = useState(false);
@@ -658,12 +685,28 @@ export default function RuntimeDetailPage() {
                   </Text>
                 </View>
               ) : (
-                <UpdateSection
-                  runtimeId={updateChannel?.id ?? null}
-                  currentVersion={cliVersion}
-                  isOnline={updateChannel?.status === "online"}
-                  launchedBy={launchedBy}
-                />
+                <>
+                  <UpdateSection
+                    runtimeId={updateChannel?.id ?? null}
+                    currentVersion={cliVersion}
+                    isOnline={updateChannel?.status === "online"}
+                    launchedBy={launchedBy}
+                  />
+                  {restartChannel ? (
+                    <CliRestartSection
+                      runtime={restartChannel}
+                      machineName={machine.title}
+                    />
+                  ) : null}
+                  {larkCliTool ? (
+                    <MachineLarkCliRow
+                      runtimeId={updateChannel?.id ?? null}
+                      machineName={machine.title}
+                      isOnline={updateChannel?.status === "online"}
+                      tool={larkCliTool}
+                    />
+                  ) : null}
+                </>
               )}
             </View>
           </View>

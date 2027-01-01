@@ -25,14 +25,17 @@ import { useWorkspacePresenceMap } from "@/lib/use-agent-presence";
 import { useIssueStatuses } from "@/data/queries/issue-statuses";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
+import { pausedWakeupsOptions } from "@/data/queries/issue-wakeups";
 import {
   ActorLookupContext,
   IssueActivityContext,
+  PausedWakeupIssuesContext,
   StatusCatalogContext,
   WorkspaceIssuePrefixContext,
   WorkspacePresenceContext,
   useActorLookupContext,
   useIssueActivityContext,
+  usePausedWakeupIssuesContext,
   useStatusCatalogContext,
   useWorkspaceIssuePrefixContext,
   useWorkspacePresenceContext,
@@ -45,6 +48,7 @@ import {
 export {
   useActorLookupContext,
   useIssueActivityContext,
+  usePausedWakeupIssuesContext,
   useStatusCatalogContext,
   useWorkspaceIssuePrefixContext,
   useWorkspacePresenceContext,
@@ -63,6 +67,18 @@ export interface ActorDisplayValue {
 }
 
 const EMPTY_ACTIVITY_MAP: ReadonlyMap<string, IssueActivitySummary> = new Map();
+const EMPTY_PAUSED_SET: ReadonlySet<string> = new Set();
+
+function sameStringSet(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
 
 function sameActivitySummary(
   a: IssueActivitySummary,
@@ -183,11 +199,41 @@ function VolatileActivityProvider({ children }: { children: ReactNode }) {
   );
 }
 
+function VolatilePausedWakeupsProvider({ children }: { children: ReactNode }) {
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const { data: paused } = useQuery({
+    ...pausedWakeupsOptions(wsId),
+    enabled: !!wsId,
+  });
+  const prevRef = useRef<ReadonlySet<string>>(EMPTY_PAUSED_SET);
+  const pausedIssueIds = useMemo(() => {
+    if (!paused || paused.length === 0) {
+      prevRef.current = EMPTY_PAUSED_SET;
+      return EMPTY_PAUSED_SET;
+    }
+    const next = new Set(paused.map((row) => row.issue_id));
+    if (sameStringSet(prevRef.current, next)) {
+      return prevRef.current;
+    }
+    prevRef.current = next;
+    return next;
+  }, [paused]);
+  return (
+    <PausedWakeupIssuesContext.Provider value={pausedIssueIds}>
+      {children}
+    </PausedWakeupIssuesContext.Provider>
+  );
+}
+
 export function ActorDisplayProvider({ children }: { children: ReactNode }) {
   return (
     <StaticDisplayProviders>
       <VolatilePresenceProvider>
-        <VolatileActivityProvider>{children}</VolatileActivityProvider>
+        <VolatileActivityProvider>
+          <VolatilePausedWakeupsProvider>
+            {children}
+          </VolatilePausedWakeupsProvider>
+        </VolatileActivityProvider>
       </VolatilePresenceProvider>
     </StaticDisplayProviders>
   );

@@ -290,4 +290,85 @@ describe("planWorkspaceRealtimeSubscriptions", () => {
       queryKey: chatKeys.sessions(WS_ID),
     });
   });
+
+  it("handles iter333 workspace events: squad, label, issue_status (no issue storm), issue_workflow, issue_view, issue_view_preference, github_installation, and project:members_changed", () => {
+    const { socket, emit } = createFakeSocket();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    unsubs = planWorkspaceRealtimeSubscriptions(qc, socket, WS_ID);
+
+    // squad:created / squad:updated → squads only; squad:deleted → squads + issues
+    emit("squad:created", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["squads", WS_ID] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: issueKeys.all(WS_ID) });
+
+    invalidateSpy.mockClear();
+    emit("squad:updated", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["squads", WS_ID] });
+
+    invalidateSpy.mockClear();
+    emit("squad:deleted", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["squads", WS_ID] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: issueKeys.all(WS_ID) });
+
+    // label:created / updated / deleted → labels, issues, agents, skills
+    for (const ev of ["label:created", "label:updated", "label:deleted"]) {
+      invalidateSpy.mockClear();
+      emit(ev, {});
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["labels", WS_ID] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: issueKeys.all(WS_ID) });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["agents", WS_ID] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["skills", WS_ID] });
+    }
+
+    // issue_status:changed → statuses + workflows ONLY (never storm issue lists)
+    invalidateSpy.mockClear();
+    emit("issue_status:changed", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["issue-statuses", WS_ID] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["issue-workflows", WS_ID] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: issueKeys.all(WS_ID) });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: issueKeys.list(WS_ID) });
+
+    // issue_workflow:changed
+    invalidateSpy.mockClear();
+    emit("issue_workflow:changed", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["issue-workflows", WS_ID] });
+
+    // issue_view:changed & issue_view_preference:changed
+    invalidateSpy.mockClear();
+    emit("issue_view:changed", {});
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["issue-views", WS_ID] });
+
+    invalidateSpy.mockClear();
+    emit("issue_view_preference:changed", {});
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: ["issue-view-prefs", WS_ID],
+        predicate: expect.any(Function),
+      }),
+    );
+
+    // github_installation:created|deleted fire exactly once (no double invalidation)
+    for (const ev of ["github_installation:created", "github_installation:deleted"]) {
+      invalidateSpy.mockClear();
+      emit(ev, {});
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["github", WS_ID] });
+    }
+
+    // project:members_changed → project members, project detail, list, privateOverview
+    invalidateSpy.mockClear();
+    emit("project:members_changed", { project_id: "proj-42" });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["projects", WS_ID, "members", "proj-42"],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["projects", WS_ID, "detail", "proj-42"],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["projects", WS_ID, "list"],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["projects", WS_ID, "private-overview"],
+    });
+  });
 });

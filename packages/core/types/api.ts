@@ -665,6 +665,32 @@ export interface ListMcpCallLogsResponse {
   can_view_workspace?: boolean;
 }
 
+// Batch Agent Env (MUL-7653)
+export type BatchAgentEnvStatus = "updated" | "unchanged" | "skipped" | "failed";
+
+export interface BatchAgentEnvResult {
+  agent_id: string;
+  status: BatchAgentEnvStatus;
+  reason?: string;
+  added: string[];
+  overwritten: string[];
+  removed: string[];
+}
+
+export interface BatchUpdateAgentEnvRequest {
+  agent_ids: string[];
+  set?: Record<string, string>;
+  unset?: string[];
+  dry_run?: boolean;
+}
+
+export interface BatchUpdateAgentEnvResponse {
+  dry_run: boolean;
+  results: BatchAgentEnvResult[];
+  /** True when the client could not parse the server's response. */
+  unconfirmed?: boolean;
+}
+
 // Pagination
 export interface PaginationParams {
   limit?: number;

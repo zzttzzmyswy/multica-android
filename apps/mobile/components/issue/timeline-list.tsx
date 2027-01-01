@@ -205,6 +205,7 @@ import {
 } from "@/lib/scroll-bottom";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 import { ScrollJumpControl } from "@/components/ui/scroll-jump-control";
+import type { ActionToastState } from "@/components/ui/action-toast";
 import type { MarkdownSegmentLayout } from "@/lib/markdown";
 import {
   collectOpenQuestions,
@@ -284,6 +285,8 @@ interface Props {
    *  the caller had no fraction to give — in which case the landing degrades to
    *  the segment's top, which is still strictly better than the description's. */
   findFraction?: number;
+  /** Optional parent toast callback for Undo actions inside meta sections. */
+  onShowToast?: (toast: Omit<ActionToastState, "key">) => void;
 }
 
 /** How long the flash stays "claimed" before we let a new highlight take
@@ -438,6 +441,7 @@ export function TimelineList({
   findNonce,
   findFraction,
   onOffscreenOpenQuestionChange,
+  onShowToast,
 }: Props) {
   const { t } = useTranslation();
   // Selection controls the Android Done toolbar and iOS tap-to-dismiss
@@ -1864,6 +1868,7 @@ export function TimelineList({
                 }
               }}
               onJumpToPinnedComment={onJumpToPinnedComment}
+              onShowToast={onShowToast}
             />
           );
         case "comment-resolved-bar": {
@@ -1984,6 +1989,7 @@ export function TimelineList({
       wsSlug,
       wsId,
       onOpenTree,
+      onShowToast,
       childProgress,
       sectionSelectionMode,
       highlightedId,
@@ -2296,6 +2302,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
   handoffFoldedNowCount,
   onToggleAllHandoffs,
   onJumpToPinnedComment,
+  onShowToast,
 }: {
   issue: Issue;
   entries: TimelineEntry[] | undefined;
@@ -2306,6 +2313,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
   handoffFoldedNowCount: number;
   onToggleAllHandoffs: () => void;
   onJumpToPinnedComment: (commentId: string) => void;
+  onShowToast?: (toast: Omit<ActionToastState, "key">) => void;
 }) {
   const { t } = useTranslation();
   const palette = useThemePalette();
@@ -2344,6 +2352,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
             ? (issue.assignee_id ?? undefined)
             : undefined
         }
+        onNotify={onShowToast}
       />
       <IssueDetailsSection issue={issue} />
       <IssueMetadataSection metadata={issue.metadata} />
@@ -2384,6 +2393,7 @@ const TimelineMetaSections = memo(function TimelineMetaSections({
             <SubscriptionControl
               issueId={issue.id}
               childCount={subIssueCount}
+              onNotify={onShowToast}
             />
           </View>
         </View>

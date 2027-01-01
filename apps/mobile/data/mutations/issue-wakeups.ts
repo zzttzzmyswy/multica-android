@@ -37,7 +37,11 @@ import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-q
 import type { IssueWakeupInput, SystemWakeup } from "@multica/core/types";
 import { api } from "@/data/api";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { workspaceWaitingSummariesKey } from "@/data/queries/issue-wakeups";
+import {
+  pausedWakeupsKey,
+  workspaceWaitingSummariesKey,
+  workspaceWakeupSummariesKey,
+} from "@/data/queries/issue-wakeups";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { wakeupWriteNeedsRefresh } from "@/lib/wakeup-controls";
 import {
@@ -90,7 +94,16 @@ export function invalidateIssueWakeups(
       queryKey: issueKeys.systemWakeups(wsId, issueId),
     }),
     queryClient.invalidateQueries({
+      queryKey: issueKeys.workspaceWakeupsAll(wsId),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: workspaceWakeupSummariesKey(wsId),
+    }),
+    queryClient.invalidateQueries({
       queryKey: workspaceWaitingSummariesKey(wsId),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: pausedWakeupsKey(wsId),
     }),
     queryClient.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) }),
   ]).then(() => undefined);
@@ -185,6 +198,22 @@ export function useDisableIssueWakeup(issueId: string) {
       [WRITE_FAILURE_PERMISSION_KEY]: "wakeups.permissionError",
     },
     mutationFn: (id: string) => api.disableIssueWakeup(issueId, id),
+    onError,
+    onSettled: settle,
+  });
+}
+
+/** Undoes a disable/cancel the caller just made, keeping the rule intact. */
+export function useRestoreIssueWakeup(issueId: string) {
+  const { settle, onError } = useWakeupMutation(issueId);
+  return useMutation({
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "wakeups.restoreError",
+      [WRITE_FAILURE_CONFLICT_KEY]: "wakeups.conflictError",
+      [WRITE_FAILURE_PERMISSION_KEY]: "wakeups.permissionError",
+    },
+    mutationFn: ({ id, revision }: { id: string; revision: number }) =>
+      api.restoreIssueWakeup(issueId, id, { revision }),
     onError,
     onSettled: settle,
   });

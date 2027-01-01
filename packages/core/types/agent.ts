@@ -1193,10 +1193,13 @@ export interface DashboardFailureBySquad extends DashboardFailureByAgent {
 
 export type RuntimeUpdateStatus =
   | "pending"
+  | "scheduled"
   | "running"
   | "completed"
   | "failed"
-  | "timeout";
+  | "timeout"
+  | "cancelled"
+  | "expired";
 
 export interface RuntimeUpdate {
   id: string;
@@ -1205,8 +1208,49 @@ export interface RuntimeUpdate {
   target_version: string;
   output?: string;
   error?: string;
+  active_tasks?: number;
+  cancellable?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface RuntimeRestartInstance {
+  id: string;
+  profile: string;
+  pid: number;
+  active_tasks: number;
+}
+
+export interface RuntimeRestartRegistration {
+  registered: number;
+  failed: string[];
+  fallback: string[];
+  incomplete: boolean;
+}
+
+export type RuntimeRestartStatus =
+  | "queued"
+  | "restarting"
+  | "completed"
+  | "preflight_failed"
+  | "unavailable"
+  | "cancelled"
+  | "expired"
+  | "unconfirmed";
+
+export interface RuntimeRestartOperation {
+  id: string;
+  status: RuntimeRestartStatus;
+  source: RuntimeRestartInstance;
+  successor?: RuntimeRestartInstance;
+  registration?: RuntimeRestartRegistration;
+  updated_at: string;
+}
+
+export interface RuntimeRestart {
+  instance: RuntimeRestartInstance | null;
+  ambiguous: boolean;
+  operation: RuntimeRestartOperation | null;
 }
 
 export interface RuntimeModel {

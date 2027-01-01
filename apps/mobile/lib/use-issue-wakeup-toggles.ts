@@ -42,7 +42,13 @@ export interface IssueWakeupToggles {
   /** Whether a write for this issue's rule is in flight. */
   isPending: (issueId: string) => boolean;
   /** Flip one row's rule. */
-  setEnabled: (row: WorkspaceWakeup, enabled: boolean) => void;
+  setEnabled: (
+    row: WorkspaceWakeup,
+    enabled: boolean,
+    opts?: { onDisabled?: () => void },
+  ) => void;
+  /** Restore a rule the user just disabled via `/wakeups/:id/restore`. */
+  restore: (row: WorkspaceWakeup, opts?: { onRestored?: () => void }) => void;
 }
 
 export function useIssueWakeupToggles(): IssueWakeupToggles {
@@ -95,15 +101,59 @@ export function useIssueWakeupToggles(): IssueWakeupToggles {
     },
   });
 
+  const restoreMutation = useMutation({
+    meta: {
+      [WRITE_FAILURE_TITLE_KEY]: "wakeups.restoreError",
+      [WRITE_FAILURE_CONFLICT_KEY]: "wakeups.conflictError",
+      [WRITE_FAILURE_PERMISSION_KEY]: "wakeups.permissionError",
+    },
+    mutationFn: (row: WorkspaceWakeup) =>
+      api.restoreIssueWakeup(row.issue_id, row.id, {
+        revision: row.revision ?? 0,
+      }),
+    onMutate: (row) => {
+      setPending((prev) => new Set(prev).add(row.issue_id));
+    },
+    onSettled: (_data, _error, row) => {
+      setPending((prev) => {
+        const next = new Set(prev);
+        next.delete(row.issue_id);
+        return next;
+      });
+      void invalidateIssueWakeups(queryClient, wsId, row.issue_id);
+    },
+  });
+
   const setEnabled = useCallback(
-    (row: WorkspaceWakeup, enabled: boolean) => {
-      mutation.mutate({ row, enabled });
+    (
+      row: WorkspaceWakeup,
+      enabled: boolean,
+      opts?: { onDisabled?: () => void },
+    ) => {
+      mutation.mutate(
+        { row, enabled },
+        {
+          onSuccess: () => {
+            if (!enabled) opts?.onDisabled?.();
+          },
+        },
+      );
     },
     [mutation],
+  );
+
+  const restore = useCallback(
+    (row: WorkspaceWakeup, opts?: { onRestored?: () => void }) => {
+      restoreMutation.mutate(row, {
+        onSuccess: () => opts?.onRestored?.(),
+      });
+    },
+    [restoreMutation],
   );
 
   return {
     isPending: (issueId) => pending.has(issueId),
     setEnabled,
+    restore,
   };
 }

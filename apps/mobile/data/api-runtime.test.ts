@@ -289,7 +289,7 @@ describe("daemon self-update api methods (iteration-83, A2.4)", () => {
       "/api/runtimes/r1/update",
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ target_version: "0.4.20" }),
+        body: JSON.stringify({ target_version: "0.4.20", queue_when_busy: true }),
       }),
     );
     expect(res).toMatchObject({

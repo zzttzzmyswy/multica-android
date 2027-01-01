@@ -23,6 +23,22 @@ export const agentKeys = {
   // AI-builder creation conversations (web Creation Studio). Keyed on the
   // workspace; rows are the unfinished sessions the studio re-lists.
   builderSessions: (wsId: string | null) => ["agent-builder-sessions", wsId] as const,
+  envBatchPreview: (
+    wsId: string | null,
+    agentIds: readonly string[],
+    setKeys: readonly string[],
+    unsetKeys: readonly string[],
+  ) =>
+    [
+      "agents",
+      wsId,
+      "env-batch-preview",
+      [...agentIds].sort(),
+      [...setKeys].sort(),
+      [...unsetKeys].sort(),
+    ] as const,
+  avatarSuggestion: (wsId: string | null, nonce: string | number) =>
+    ["agents", wsId, "avatar-suggestion", nonce] as const,
 };
 
 export const agentListOptions = (wsId: string | null) =>
@@ -142,5 +158,55 @@ export function taskContextReceiptOptions(
     queryFn: ({ signal }) => api.getTaskContextReceipt(taskId, { signal }),
     enabled: !!wsId && !!taskId,
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Dry-run preview for bulk agent env edits (`POST /api/agents/env/batch` with
+ * `dry_run: true`). Sends key names only (empty string values for `set`) so
+ * secrets never leave the device until Apply. `staleTime: 0` & `gcTime: 0`
+ * match web so reopening never flashes stale preview results.
+ */
+export function agentEnvBatchPreviewOptions(
+  wsId: string | null,
+  agentIds: readonly string[],
+  setKeys: readonly string[],
+  unsetKeys: readonly string[],
+) {
+  return queryOptions({
+    queryKey: agentKeys.envBatchPreview(wsId, agentIds, setKeys, unsetKeys),
+    queryFn: () =>
+      api.batchUpdateAgentEnv({
+        agent_ids: [...agentIds],
+        ...(setKeys.length > 0
+          ? { set: Object.fromEntries(setKeys.map((k) => [k, ""])) }
+          : {}),
+        ...(unsetKeys.length > 0 ? { unset: [...unsetKeys] } : {}),
+        dry_run: true,
+      }),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+}
+
+/**
+ * Server-suggested default avatar for a fresh agent-create form
+ * (`GET /api/agent-avatars/suggestion`). `staleTime: Infinity, gcTime: 0`
+ * gives each form mount / shuffle its own suggestion without caching across
+ * forms.
+ */
+export function agentAvatarSuggestionOptions(
+  wsId: string | null,
+  nonce: string | number,
+) {
+  return queryOptions({
+    queryKey: agentKeys.avatarSuggestion(wsId, nonce),
+    queryFn: ({ signal }) => api.suggestAgentAvatar({ signal }),
+    enabled: !!wsId,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
   });
 }

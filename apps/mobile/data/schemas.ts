@@ -224,6 +224,12 @@ import type {
   RedeemDingTalkBindingTokenResponse,
   RedeemWecomBindingTokenResponse,
   RedeemTelegramBindingTokenResponse,
+  BatchAgentEnvResult,
+  BatchAgentEnvStatus,
+  BatchUpdateAgentEnvResponse,
+  RuntimeRestart,
+  PausedWakeup,
+  IssueWakeupSummaryRow,
 } from "@multica/core/types";
 import type { CloudRuntimeNode } from "@multica/core/runtimes";
 import type { RenewalResponse as RefreshSessionResponse } from "@/lib/session-renewal-policy";
@@ -390,7 +396,10 @@ export const agentQuestionFields = {
  *  invalidate. */
 export const CommentSchema = z.object({
   id: z.string(),
-  issue_id: z.string().default(""),
+  issue_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
   author_type: z.string().default("member"),
   author_id: z.string().default(""),
   content: z.string().default(""),
@@ -1659,7 +1668,10 @@ export const SendChatMessageResponseSchema: z.ZodType<SendChatMessageResponse> =
 export const TaskMessagePayloadSchema: z.ZodType<TaskMessagePayload> = z.object({
   call_id: z.string().optional().catch(undefined),
   task_id: z.string(),
-  issue_id: z.string().default(""),
+  issue_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
   chat_session_id: z.string().optional(),
   seq: z.number().default(0),
   // Enum drift defense: unknown server-side types fall back to "text" so
@@ -1943,7 +1955,10 @@ export const AgentTaskSchema: z.ZodType<AgentTask> = z.object({
   id: z.string(),
   agent_id: z.string().default(""),
   runtime_id: z.string().default(""),
-  issue_id: z.string().default(""),
+  issue_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
   issue_identifier: z.string().optional().catch(undefined),
   issue_title: z.string().optional().catch(undefined),
   status: z
@@ -3014,28 +3029,88 @@ export const RuntimeSchema: z.ZodType<RuntimeDevice> = z.object({
 export const RuntimeListSchema = z.array(RuntimeSchema).default([]);
 export const EMPTY_RUNTIME_LIST: RuntimeDevice[] = [];
 
-// Daemon self-update record (iteration-83, A2.4) — mirrors web
-// `@multica/core/types` RuntimeUpdate / RuntimeUpdateStatus. `output` / `error`
-// are only present once the daemon settles; a backend that omits them parses
-// as absent. A malformed body degrades to an explicit failed record so the
-// update section shows the failure instead of an endless spinner.
+// Daemon self-update record (iteration-83, A2.4; expanded iter333 for
+// scheduled/cancelled/expired, active_tasks, cancellable, and active-update
+// lookup) — mirrors web `@multica/core/api/schemas.ts` RuntimeUpdateSchema.
 export const RuntimeUpdateStatusSchema = z
-  .enum(["pending", "running", "completed", "failed", "timeout"])
-  .catch("failed") as unknown as z.ZodType<RuntimeUpdateStatus>;
+  .enum([
+    "pending",
+    "scheduled",
+    "running",
+    "completed",
+    "failed",
+    "timeout",
+    "cancelled",
+    "expired",
+  ])
+  .catch("pending") as unknown as z.ZodType<RuntimeUpdateStatus>;
 
 export const RuntimeUpdateSchema: z.ZodType<RuntimeUpdate> = z.object({
-  // id / runtime_id are required by the update endpoint — a body missing them
-  // is malformed and degrades to the fallback failed record rather than being
-  // silently blanked by defaults.
+  // id is required by the update endpoint — a body missing it is malformed
+  // and degrades to the fallback failed record rather than being silently
+  // blanked by defaults.
   id: z.string(),
-  runtime_id: z.string(),
+  runtime_id: z.string().default(""),
   status: RuntimeUpdateStatusSchema,
   target_version: z.string().default(""),
-  output: z.string().optional(),
-  error: z.string().optional(),
+  output: z.string().optional().catch(undefined),
+  error: z.string().optional().catch(undefined),
+  active_tasks: z.number().optional().catch(undefined),
+  cancellable: z.boolean().default(false).catch(false),
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
 }).loose();
+
+export const ActiveRuntimeUpdateResponseSchema = z
+  .object({
+    update: RuntimeUpdateSchema.nullable().catch(null),
+  })
+  .loose();
+
+const RestartInstanceSchema = z
+  .object({
+    id: z.string().min(1),
+    profile: z.string().regex(/^([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?$/),
+    pid: z.number().int().positive(),
+    active_tasks: z.number().int().nonnegative(),
+  })
+  .loose();
+
+export const RuntimeRestartSchema: z.ZodType<RuntimeRestart> = z
+  .object({
+    instance: RestartInstanceSchema.nullable().catch(null),
+    ambiguous: z.boolean().catch(true),
+    operation: z
+      .object({
+        id: z.string().regex(/^[0-9a-f]{32}$/),
+        status: z
+          .enum([
+            "queued",
+            "restarting",
+            "completed",
+            "preflight_failed",
+            "unavailable",
+            "cancelled",
+            "expired",
+            "unconfirmed",
+          ])
+          .catch("unconfirmed"),
+        source: RestartInstanceSchema,
+        successor: RestartInstanceSchema.optional().catch(undefined),
+        registration: z
+          .object({
+            registered: z.number().int().nonnegative(),
+            failed: z.array(z.string()).default([]),
+            fallback: z.array(z.string()).default([]),
+            incomplete: z.boolean().catch(true),
+          })
+          .optional()
+          .catch(undefined),
+        updated_at: z.string().min(1),
+      })
+      .nullable(),
+  })
+  .loose();
 
 export function failedRuntimeUpdate(
   runtimeId: string,
@@ -3048,6 +3123,7 @@ export function failedRuntimeUpdate(
     target_version: "",
     output: undefined,
     error,
+    cancellable: false,
     created_at: "",
     updated_at: "",
   };
@@ -3211,7 +3287,10 @@ const SquadMemberStatusSchema = z
       .array(
         z
           .object({
-            issue_id: z.string().default(""),
+            issue_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
             identifier: z.string().default(""),
             title: z.string().default(""),
             issue_status: z.string().default(""),
@@ -5027,7 +5106,10 @@ export const WakeupConditionSchema = z
  */
 const IssueWakeupObject = z.object({
   id: z.string(),
-  issue_id: z.string().default(""),
+  issue_id: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
   // NULLABLE, and that is not defensive padding: the live server sends
   // `agent_id: null` for a rule whose target agent was deleted. Measured on
   // mu.zztweb.top — one of nine active rows came back with a null agent_id and
@@ -5089,6 +5171,78 @@ export const IssueWakeupSchema: z.ZodType<IssueWakeup> = IssueWakeupObject;
 
 export const IssueWakeupListSchema = z.array(IssueWakeupSchema).default([]);
 export const EMPTY_ISSUE_WAKEUP_LIST: IssueWakeup[] = [];
+
+/**
+ * `GET /api/issue-wakeup-paused` — rules the platform paused on open issues.
+ * Mirrors `packages/core/api/schemas.ts` `PausedWakeupSchema`.
+ */
+export const PausedWakeupSchema: z.ZodType<PausedWakeup> = z
+  .object({
+    issue_id: z.string(),
+    id: z.string(),
+    agent_id: z.string(),
+    paused_reason: z.enum(["max_fires", "loop", "rate"]).catch("rate"),
+  })
+  .loose();
+
+export const PausedWakeupListSchema = z
+  .array(z.unknown())
+  .transform((raw) => {
+    const rows: PausedWakeup[] = [];
+    for (const entry of raw) {
+      const parsed = PausedWakeupSchema.safeParse(entry);
+      if (parsed.success) rows.push(parsed.data);
+    }
+    return rows;
+  });
+
+export const EMPTY_PAUSED_WAKEUP_LIST: PausedWakeup[] = [];
+
+/**
+ * `GET /api/issue-wakeup-summaries` — workspace-wide active wakeup summaries.
+ * Mirrors `packages/core/api/schemas.ts` `IssueWakeupSummaryRowSchema`.
+ */
+export const IssueWakeupSummaryRowSchema: z.ZodType<IssueWakeupSummaryRow> =
+  IssueWakeupObject.pick({
+    id: true,
+    issue_id: true,
+    agent_id: true,
+    agent_name: true,
+    kind: true,
+    mode: true,
+    event_types: true,
+    filter_task_id: true,
+    filter_agent_name: true,
+    interval_seconds: true,
+    filter_actor_type: true,
+    filter_actor_id: true,
+    filter_actor_name: true,
+    cron_expression: true,
+    timezone: true,
+    next_fire_at: true,
+    expires_at: true,
+    condition: true,
+    created_by_agent: true,
+    created_at: true,
+  })
+    .extend({
+      active_count: z.number().int().positive(),
+      event_count: z.number().int().nonnegative(),
+    })
+    .loose();
+
+export const IssueWakeupSummaryListSchema = z
+  .array(z.unknown())
+  .transform((raw) => {
+    const rows: IssueWakeupSummaryRow[] = [];
+    for (const entry of raw) {
+      const parsed = IssueWakeupSummaryRowSchema.safeParse(entry);
+      if (parsed.success) rows.push(parsed.data);
+    }
+    return rows;
+  });
+
+export const EMPTY_ISSUE_WAKEUP_SUMMARY_LIST: IssueWakeupSummaryRow[] = [];
 
 /**
  * `GET /api/issue-waiting-summaries` — workspace-wide active one-shot
@@ -6345,3 +6499,79 @@ export const EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE: RedeemTelegramBinding
   installation_id: "",
   telegram_user_id: "",
 };
+
+// =====================================================
+// Iteration 333: Agent Avatar Suggestion, Batch Env, Inbox Read/Delete
+// =====================================================
+
+const GENERATED_AVATAR_PATH = z
+  .string()
+  .regex(/^\/api\/agent-avatars\/v[1-9]\d*\/(?:0|[1-9]\d*)\.png$/);
+
+export const AgentAvatarSuggestionSchema = z
+  .object({
+    avatar_url: GENERATED_AVATAR_PATH,
+  })
+  .loose();
+
+const BATCH_AGENT_ENV_STATUSES: readonly string[] = [
+  "updated",
+  "unchanged",
+  "skipped",
+  "failed",
+];
+
+export const BatchAgentEnvResultSchema: z.ZodType<BatchAgentEnvResult> = z
+  .object({
+    agent_id: z.string(),
+    status: z.string(),
+    reason: z.string().optional(),
+    added: z.array(z.string()).optional(),
+    overwritten: z.array(z.string()).optional(),
+    removed: z.array(z.string()).optional(),
+  })
+  .loose()
+  .transform(
+    (value): BatchAgentEnvResult => ({
+      agent_id: value.agent_id,
+      status: BATCH_AGENT_ENV_STATUSES.includes(value.status)
+        ? (value.status as BatchAgentEnvStatus)
+        : "skipped",
+      ...(value.reason !== undefined ? { reason: value.reason } : {}),
+      added: value.added ?? [],
+      overwritten: value.overwritten ?? [],
+      removed: value.removed ?? [],
+    }),
+  );
+
+export const BatchUpdateAgentEnvResponseSchema: z.ZodType<BatchUpdateAgentEnvResponse> =
+  z
+    .object({
+      dry_run: z.boolean().catch(false),
+      results: z.array(BatchAgentEnvResultSchema),
+    })
+    .loose()
+    .transform(
+      (value): BatchUpdateAgentEnvResponse => ({
+        dry_run: value.dry_run,
+        results: value.results,
+      }),
+    );
+
+export const UNCONFIRMED_BATCH_AGENT_ENV: BatchUpdateAgentEnvResponse = {
+  dry_run: false,
+  results: [],
+  unconfirmed: true,
+};
+
+export const InboxReadSchema = z
+  .object({
+    count: z.number().int().nonnegative(),
+  })
+  .loose();
+
+export const InboxDeleteSchema = z
+  .object({
+    count: z.number().int().nonnegative(),
+  })
+  .loose();

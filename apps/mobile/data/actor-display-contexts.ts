@@ -68,6 +68,8 @@ export const WorkspacePresenceContext =
   createContext<WorkspacePresenceValue | null>(null);
 export const IssueActivityContext =
   createContext<ReadonlyMap<string, IssueActivitySummary> | null>(null);
+export const PausedWakeupIssuesContext =
+  createContext<ReadonlySet<string> | null>(null);
 
 export function useActorLookupContext(): ActorLookupValue | null {
   return useContext(ActorLookupContext);
@@ -100,4 +102,8 @@ export function useIssueActivityContext(): ReadonlyMap<
   IssueActivitySummary
 > | null {
   return useContext(IssueActivityContext);
+}
+
+export function usePausedWakeupIssuesContext(): ReadonlySet<string> | null {
+  return useContext(PausedWakeupIssuesContext);
 }
