@@ -5,10 +5,11 @@
  *
  * The body loads through `GET /api/attachments/{id}/content` (server-side
  * text/HTML proxy, 2 MB cap + content-type whitelist — 413/415 are hard
- * failures, never retried). Rendering uses the same sandbox document as the
- * ```html fence block (buildHtmlPreviewDocument) with `javaScriptEnabled
- * ={false}` — strictly more restrictive than web's sandbox="allow-scripts"
- * iframe. Preview / source tabs mirror the fence block's interaction.
+ * failures, never retried). Rendering uses `buildHtmlPreviewDocument` inside
+ * `SandboxedHtmlWebView` (opaque `about:blank` origin, JS enabled, storage /
+ * file / cookie / popup / geolocation disabled, strict top-level navigation
+ * gate, zero native message bridge) — matching web's `sandbox="allow-scripts"`
+ * security boundary so interactive self-contained HTML reports render properly.
  *
  * Actions (web parity): web's toolbar carries Download next to Preview, and
  * pins itself open on failure because "Preview / Download are the only
@@ -22,28 +23,29 @@
  * The load state machine lives in `lib/rich-content/use-attachment-text` and
  * is shared with the markdown/text renderer: the three states (loading /
  * ready / failed-with-reason) and the retryable-vs-terminal split are subtle
- * enough that two copies would drift. Loading is deliberately its own state —
- * `text === null` before the first response settles is NOT "preview
- * unavailable", and rendering the failure placeholder there claimed an absence
- * out of an unsettled read.
+ * enough that two copies would drift.
  *
- * The inline preview is capped at 300px, which is a list affordance — one
- * attachment must not push the rest of the thread off screen. It is not meant
- * to bound reading: the "view fullscreen" row below the body re-mounts the
- * same document through the shared shell
- * (`lib/rich-content/fullscreen-preview`), the same one the html fence block
- * and the markdown/text card use. Web's Eye button reaches the identical
- * destination (`attachment-card.tsx:59` → `AttachmentPreviewModal`), and before
- * this the mobile body could only ever be read through that 300px slit.
- *
- * The entry is inside the ready branch on purpose: it magnifies the loaded
- * body, so a loading or failed card has nothing to offer and must not render
- * it. Guarded by `lib/attachment-action-parity.test.ts`.
+ * Performance guards:
+ *   - Only ONE `<SandboxedHtmlWebView>` mounts at a time: opening fullscreen
+ *     unmounts the inline instance (preserving its 300px footprint) so heavy
+ *     multi-hundred-KB reports never run two WebView renderers concurrently.
+ *   - Heavy inline attachments (>64 KB) wait for active scroll interactions
+ *     plus a short settle delay before mounting the inline WebView, preventing
+ *     fast FlashList flings from spinning up WebViews for off-screen cells
+ *     while still displaying immediately when the user stops on a card.
+ *   - Source tab truncates very large inline bodies (matching text-attachment)
+ *     so switching to Source on a 1 MB report never stalls layout.
  */
-import { memo, useCallback, useMemo, useState } from "react";
-import { Alert, Pressable, ScrollView, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  InteractionManager,
+  Pressable,
+  ScrollView,
+  View,
+} from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { WebView } from "react-native-webview";
 import { Text } from "@/components/ui/text";
 import { resolveAttachmentUrl } from "@/lib/attachment-url";
 import { useAttachmentText } from "@/lib/rich-content/use-attachment-text";
@@ -53,11 +55,31 @@ import { useColorScheme } from "@/lib/use-color-scheme";
 import { useTranslation } from "@/lib/i18n/react";
 import { CodeBlock } from "@/lib/markdown/code-block";
 import { FullscreenPreview } from "@/lib/rich-content/fullscreen-preview";
-import { buildHtmlPreviewDocument } from "@/lib/rich-content/html-preview-doc";
+import {
+  buildHtmlPreviewDocument,
+  buildHtmlPreviewTheme,
+  computeHtmlPreviewKey,
+  HTML_PREVIEW_DEFAULT_CANVAS,
+  usesHostThemeTokens,
+} from "@/lib/rich-content/html-preview-doc";
+import { SandboxedHtmlWebView } from "@/components/rich-content/sandboxed-html-webview";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 const PREVIEW_HEIGHT_PX = 300;
 const ERROR_HEIGHT_PX = 80;
+/** Heavy HTML docs defer inline WebView mount briefly so fast list flings stay smooth. */
+const HEAVY_INLINE_HTML_CHARS = 64 * 1024;
+const HEAVY_INLINE_MOUNT_DELAY_MS = 80;
+/** Caps inline source view (same budget as TextAttachmentPreview) so 1 MB HTML stays responsive. */
+const INLINE_SOURCE_MAX_CHARS = 12_000;
+const FULLSCREEN_SOURCE_MAX_CHARS = 120_000;
+
+function truncateSource(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const cut = text.lastIndexOf("\n", maxChars);
+  const end = cut > maxChars * 0.6 ? cut : maxChars;
+  return `${text.slice(0, end)}\n…`;
+}
 
 interface Props {
   attachmentId: string;
@@ -80,12 +102,11 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
   contentType,
   source,
 }: Props) {
-  const { isDarkColorScheme } = useColorScheme();
+  const { colorScheme } = useColorScheme();
   // Inline colours must go through the palette, not `THEME[scheme]`: the
   // high-contrast switch only reaches `className` through the stylesheet, so an
   // inline read here would leave this icon dim while the text beside it
-  // darkened. That is the "half the screen changed" symptom the rest of this
-  // file already avoids (`IconButton` below does the same).
+  // darkened.
   const palette = useThemePalette();
   const { t } = useTranslation();
   const [mode, setMode] = useState<"preview" | "source">("preview");
@@ -93,9 +114,9 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
   const { state, retry } = useAttachmentText(attachmentId);
 
   const handleDownload = useCallback(() => {
-    // Same authenticated in-app path as the file card (MYS-270): the raw
-    // `download_url` may be server-relative or a short-lived signed URL, and
-    // the request must carry the session Bearer header.
+    // Same authenticated in-app path as the file card: the raw `download_url`
+    // may be server-relative or a short-lived signed URL, and the request must
+    // carry the session Bearer header.
     const target = resolveAttachmentUrl(downloadUrl);
     if (!target) return;
     void downloadAttachmentAndOpen(target, filename, contentType, source).catch(
@@ -105,16 +126,77 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
     );
   }, [contentType, downloadUrl, filename, source, t]);
 
+  const readyText = state.status === "ready" ? state.text : "";
+  const isHeavy = readyText.length > HEAVY_INLINE_HTML_CHARS;
+  const [inlineWebViewReady, setInlineWebViewReady] = useState(!isHeavy);
+
+  useEffect(() => {
+    if (state.status !== "ready" || mode !== "preview" || fullscreen) return;
+    if (!isHeavy) {
+      setInlineWebViewReady(true);
+      return;
+    }
+    setInlineWebViewReady(false);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const interaction = InteractionManager.runAfterInteractions(() => {
+      if (cancelled) return;
+      timer = setTimeout(() => {
+        if (!cancelled) setInlineWebViewReady(true);
+      }, HEAVY_INLINE_MOUNT_DELAY_MS);
+    });
+    return () => {
+      cancelled = true;
+      interaction.cancel();
+      if (timer) clearTimeout(timer);
+    };
+  }, [state.status, attachmentId, isHeavy, mode, fullscreen]);
+
+  const previewTheme = useMemo(
+    () => buildHtmlPreviewTheme(palette, colorScheme),
+    [palette, colorScheme],
+  );
+  const usesHostTheme = useMemo(
+    () => usesHostThemeTokens(readyText),
+    [readyText],
+  );
+  // Only rebuild the preview document on host theme changes when the HTML
+  // actually references host theme CSS variables; standalone reports stay
+  // mounted without unnecessary reloads across theme toggles.
+  const activeTheme = usesHostTheme ? previewTheme : undefined;
   const doc = useMemo(
-    () => (state.status === "ready" ? buildHtmlPreviewDocument(state.text) : ""),
-    [state],
+    () =>
+      state.status === "ready"
+        ? buildHtmlPreviewDocument(state.text, { theme: activeTheme })
+        : "",
+    [state, activeTheme],
+  );
+  const canvasColor = activeTheme
+    ? activeTheme.canvasBackground
+    : HTML_PREVIEW_DEFAULT_CANVAS;
+  const webViewKey = useMemo(
+    () =>
+      computeHtmlPreviewKey(
+        attachmentId,
+        readyText,
+        activeTheme ? activeTheme.colorScheme : "standalone",
+      ),
+    [attachmentId, readyText, activeTheme],
+  );
+
+  const inlineSourceText = useMemo(
+    () => truncateSource(readyText, INLINE_SOURCE_MAX_CHARS),
+    [readyText],
+  );
+  const fullscreenSourceText = useMemo(
+    () => truncateSource(readyText, FULLSCREEN_SOURCE_MAX_CHARS),
+    [readyText],
   );
 
   if (state.status === "failed") {
     // Error placeholder — the collapsed card keeps the surface stable and the
     // filename visible, and carries the two escape hatches itself (retry when
-    // the failure is retryable, download always). Mirrors web's pinned-toolbar
-    // failure mode without needing hover.
+    // the failure is retryable, download always).
     const isRetryable = state.reason === "failed";
     const messageKey =
       state.reason === "tooLarge"
@@ -123,14 +205,26 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
           ? "richContent.html.unsupported"
           : "richContent.html.loadFailed";
     return (
-      <View className="bg-card border border-border rounded-lg px-3 py-2" style={{ minHeight: ERROR_HEIGHT_PX }}>
+      <View
+        className="bg-card border border-border rounded-lg px-3 py-2"
+        style={{ minHeight: ERROR_HEIGHT_PX }}
+      >
         <View className="flex-row items-center gap-2">
-          <Ionicons name="document-outline" size={18} color={palette.mutedForeground} />
-          <Text className="flex-1 text-body text-muted-foreground" numberOfLines={1}>
+          <Ionicons
+            name="document-outline"
+            size={18}
+            color={palette.mutedForeground}
+          />
+          <Text
+            className="flex-1 text-body text-muted-foreground"
+            numberOfLines={1}
+          >
             {filename}
           </Text>
         </View>
-        <Text className="text-caption text-muted-foreground mt-1">{t(messageKey)}</Text>
+        <Text className="text-caption text-muted-foreground mt-1">
+          {t(messageKey)}
+        </Text>
         <View className="flex-row gap-2 mt-2">
           {isRetryable ? (
             <ActionButton
@@ -164,37 +258,14 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
     );
   }
 
-  const text = state.text;
-
-  // Same body in both containers — inline inside the 300px cap, fullscreen as
-  // page content. Building it once keeps the sandbox flags from drifting
-  // between the two mounts, since those flags are the security boundary.
-  const body =
-    mode === "preview" ? (
-      <WebView
-        key={text}
-        source={{ html: doc }}
-        style={{
-          flex: 1,
-          backgroundColor: isDarkColorScheme ? "#1f2937" : "#ffffff",
-        }}
-        javaScriptEnabled={false}
-        domStorageEnabled={false}
-        setSupportMultipleWindows={false}
-        originWhitelist={["*"]}
-        overScrollMode="never"
-      />
-    ) : (
-      <View className="px-3 pb-2">
-        <CodeBlock code={text} lang="html" />
-      </View>
-    );
-
   return (
     <>
       <View className="bg-card border border-border rounded-lg overflow-hidden">
         <View className="flex-row items-center justify-between px-3 py-2">
-          <Text className="flex-1 text-caption text-muted-foreground" numberOfLines={1}>
+          <Text
+            className="flex-1 text-caption text-muted-foreground"
+            numberOfLines={1}
+          >
             {filename}
           </Text>
           <View className="flex-row items-center gap-1">
@@ -216,9 +287,33 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
           </View>
         </View>
         {mode === "preview" ? (
-          <View style={{ height: PREVIEW_HEIGHT_PX }}>{body}</View>
+          <View
+            style={{
+              height: PREVIEW_HEIGHT_PX,
+              backgroundColor: canvasColor,
+            }}
+          >
+            {!fullscreen && inlineWebViewReady ? (
+              <SandboxedHtmlWebView
+                key={`inline:${webViewKey}`}
+                html={doc}
+                canvasColor={canvasColor}
+              />
+            ) : !fullscreen ? (
+              <View className="flex-1 items-center justify-center">
+                <ActivityIndicator size="small" />
+              </View>
+            ) : null}
+          </View>
         ) : (
-          body
+          <ScrollView
+            style={{ maxHeight: PREVIEW_HEIGHT_PX }}
+            contentContainerClassName="px-3 pb-2"
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+          >
+            <CodeBlock code={inlineSourceText} lang="html" />
+          </ScrollView>
         )}
         <Pressable
           onPress={() => setFullscreen(true)}
@@ -239,14 +334,18 @@ export const HtmlAttachmentPreview = memo(function HtmlAttachmentPreview({
           title={filename}
         >
           {/* Preview mode fills the shell (the WebView owns its own scrolling).
-              Source mode must not: `CodeBlock` scrolls horizontally only, so a
-              long document would be clipped with no way to reach the rest. It
-              gets a vertical ScrollView here, which is the whole reason the
-              fullscreen view is worth opening on the source tab too. */}
+              Source mode gets a vertical ScrollView because `CodeBlock` scrolls
+              horizontally only. */}
           {mode === "preview" ? (
-            body
+            <SandboxedHtmlWebView
+              key={`fullscreen:${webViewKey}`}
+              html={doc}
+              canvasColor={canvasColor}
+            />
           ) : (
-            <ScrollView contentContainerClassName="pb-6">{body}</ScrollView>
+            <ScrollView contentContainerClassName="px-3 py-2 pb-6">
+              <CodeBlock code={fullscreenSourceText} lang="html" />
+            </ScrollView>
           )}
         </FullscreenPreview>
       ) : null}
