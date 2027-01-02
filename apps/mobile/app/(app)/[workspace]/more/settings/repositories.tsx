@@ -34,6 +34,7 @@ import type { WorkspaceRepo } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
+import { AgentGitIdentityCard } from "@/components/settings/agent-git-identity-card";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { githubInstallationsOptions } from "@/data/queries/github";
 import {
@@ -67,10 +68,11 @@ export default function RepositoriesPage() {
   const canManage =
     currentMember?.role === "owner" || currentMember?.role === "admin";
 
-  const repos = useMemo(
-    () => workspaces?.find((w) => w.id === wsId)?.repos ?? [],
+  const workspace = useMemo(
+    () => workspaces?.find((w) => w.id === wsId) ?? null,
     [workspaces, wsId],
   );
+  const repos = useMemo(() => workspace?.repos ?? [], [workspace]);
 
   const { data: githubData } = useQuery(githubInstallationsOptions(wsId));
   const githubInstalled = (githubData?.installations ?? []).length > 0;
@@ -131,29 +133,44 @@ export default function RepositoriesPage() {
               <Text>{t("workspace.retry")}</Text>
             </Button>
           </View>
-        ) : repos.length === 0 ? (
-          <View className="flex-1 items-center justify-center px-6 gap-1">
-            <Ionicons name="git-branch-outline" size={32} color={theme.mutedForeground} />
-            <Text className="text-body text-muted-foreground text-center mt-2">
-              {t("repositories.empty")}
-            </Text>
-            {canManage ? (
-              <Button
-                variant="outline"
-                className="mt-3"
-                onPress={() => setAddOpen(true)}
-              >
-                <Ionicons name="add" size={15} color={theme.mutedForeground} />
-                <Text>{t("repositories.add")}</Text>
-              </Button>
-            ) : null}
-          </View>
         ) : (
           <FlatList
             data={repos}
             keyExtractor={(_, index) => String(index)}
             ItemSeparatorComponent={() => <View className="h-px bg-border ml-4" />}
-            contentContainerClassName="pb-6"
+            contentContainerClassName={repos.length === 0 ? "flex-grow pb-6" : "pb-6"}
+            ListHeaderComponent={
+              <View>
+                <AgentGitIdentityCard
+                  workspace={workspace}
+                  canManage={canManage}
+                  githubInstalled={githubInstalled}
+                />
+                <View className="h-px bg-border" />
+              </View>
+            }
+            ListEmptyComponent={
+              <View className="flex-1 items-center justify-center px-6 py-10 gap-1">
+                <Ionicons
+                  name="git-branch-outline"
+                  size={32}
+                  color={theme.mutedForeground}
+                />
+                <Text className="text-body text-muted-foreground text-center mt-2">
+                  {t("repositories.empty")}
+                </Text>
+                {canManage ? (
+                  <Button
+                    variant="outline"
+                    className="mt-3"
+                    onPress={() => setAddOpen(true)}
+                  >
+                    <Ionicons name="add" size={15} color={theme.mutedForeground} />
+                    <Text>{t("repositories.add")}</Text>
+                  </Button>
+                ) : null}
+              </View>
+            }
             renderItem={({ item, index }) => (
               <RepoRow
                 repo={item}

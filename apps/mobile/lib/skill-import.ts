@@ -18,8 +18,80 @@
  *     only, so a search narrows what "all" means).
  */
 
-/** The three create paths web offers; `chooser` is the landing state. */
-export type SkillCreateMethod = "chooser" | "manual" | "url" | "runtime";
+/** The four create paths mobile offers; `chooser` is the landing state. */
+export type SkillCreateMethod = "chooser" | "manual" | "archive" | "url" | "runtime";
+
+/** Server-supported archive import conflict strategies (`POST /api/skills/import`). */
+export const SKILL_IMPORT_CONFLICT_STRATEGIES = [
+  "fail",
+  "overwrite",
+  "rename",
+  "skip",
+] as const;
+export type SkillImportConflictStrategy =
+  (typeof SKILL_IMPORT_CONFLICT_STRATEGIES)[number];
+
+/** Mirrors server/internal/handler `maxImportArchiveUploadSize` (16 MiB). */
+export const MAX_SKILL_ARCHIVE_BYTES = 16 * 1024 * 1024;
+
+export type SkillArchiveValidationError =
+  | "invalid_extension"
+  | "empty"
+  | "too_large";
+
+export type SkillArchiveValidationResult =
+  | {
+      ok: true;
+      filename: string;
+      sizeBytes: number | null;
+      inferredName: string;
+    }
+  | { ok: false; error: SkillArchiveValidationError };
+
+/** True when a filename carries the `.skill` or `.zip` extension (case-insensitive). */
+export function isSkillArchiveFileName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower.endsWith(".skill") || lower.endsWith(".zip");
+}
+
+function stripSkillArchiveExtension(name: string): string {
+  return name.replace(/\.(skill|zip)$/i, "").trim();
+}
+
+/** Validate picked archive metadata before uploading to `POST /api/skills/import`. */
+export function validateSkillArchiveFile(input: {
+  name: string;
+  size?: number | null;
+}): SkillArchiveValidationResult {
+  const base = (input.name.replace(/\\/g, "/").split("/").pop() ?? "").trim();
+  if (!base || !isSkillArchiveFileName(base)) {
+    return { ok: false, error: "invalid_extension" };
+  }
+  const size =
+    typeof input.size === "number" && Number.isFinite(input.size)
+      ? input.size
+      : null;
+  if (size !== null && size <= 0) {
+    return { ok: false, error: "empty" };
+  }
+  if (size !== null && size > MAX_SKILL_ARCHIVE_BYTES) {
+    return { ok: false, error: "too_large" };
+  }
+  return {
+    ok: true,
+    filename: base,
+    sizeBytes: size,
+    inferredName: stripSkillArchiveExtension(base) || "skill",
+  };
+}
+
+/** Compact human-readable byte size for the picked archive card. */
+export function formatArchiveFileSize(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 /** Hosted sources the URL import understands (order = card order on web). */
 export const SKILL_IMPORT_SOURCES = ["clawhub", "skills_sh", "github"] as const;

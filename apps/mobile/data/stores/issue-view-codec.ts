@@ -658,7 +658,7 @@ export function sanitizeCardPropertyIds(raw: unknown): string[] {
   return stringArray(raw).filter((id) => id.length > 0);
 }
 
-/** The eight card-property keys, in web's `CARD_PROPERTY_OPTIONS` order. */
+/** The nine card-property keys, in web's `CARD_PROPERTY_OPTIONS` order. */
 const CARD_PROPERTY_KEYS: (keyof CardProperties)[] = [
   "priority",
   "description",
@@ -668,6 +668,7 @@ const CARD_PROPERTY_KEYS: (keyof CardProperties)[] = [
   "project",
   "labels",
   "childProgress",
+  "pullRequests",
 ];
 
 /**

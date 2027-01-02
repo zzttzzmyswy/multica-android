@@ -30,6 +30,12 @@ const METHODS: {
     descKey: "skills.create.method.manualDesc",
   },
   {
+    value: "archive",
+    icon: "archive-outline",
+    titleKey: "skills.create.method.archiveTitle",
+    descKey: "skills.create.method.archiveDesc",
+  },
+  {
     value: "url",
     icon: "download-outline",
     titleKey: "skills.create.method.urlTitle",

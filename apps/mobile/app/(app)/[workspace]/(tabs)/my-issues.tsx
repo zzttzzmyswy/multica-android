@@ -17,12 +17,12 @@
  * client re-runs `applyIssueFilters` + `sortIssues` as a belt-and-suspenders
  * pass (same as the workspace Issues page).
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshControl, View } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useIsFocused } from "@react-navigation/native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import type { Issue } from "@multica/core/types";
 import type { CreateIssueViewRequest, IssueView } from "@multica/core/api/schemas";
 import { Text } from "@/components/ui/text";
@@ -38,6 +38,7 @@ import { IssueTableView } from "@/components/issue/table-view";
 import { useChipSaveHint } from "@/lib/use-chip-save-hint";
 import { IssuesLoading } from "@/components/issue/issues-loading";
 import { IssueListFooter } from "@/components/issue/issue-list-footer";
+import { IssuePullRequestSummariesProvider } from "@/components/issue/pull-request-chips";
 import {
   ActiveFilterChips,
   useFilterChipBaseline,
@@ -60,6 +61,8 @@ import { readIssueRows } from "@/data/queries/issue-list-cache";
 import { hasMoreIssues, issueListTotal } from "@/lib/issue-pagination";
 import { useDrainIssuePages } from "@/lib/use-drain-issue-pages";
 import { issueViewListOptions } from "@/data/queries/issue-views";
+import { agentListOptions } from "@/data/queries/agents";
+import { involvedSquadIdsOptions } from "@/data/queries/squads";
 import { projectListOptions } from "@/data/queries/projects";
 import type { RowProject } from "@/lib/issue-row-project";
 import type { MyIssuesScope } from "@/data/queries/issue-keys";
@@ -101,6 +104,7 @@ import { BOARD_STATUSES } from "@/lib/issue-status-core";
 import {
   applyIssueFilters,
   groupIssues,
+  parseMyIssuesScopeParam,
   sortIssues,
   type IssueFilterState,
 } from "@/lib/filter-issues";
@@ -139,6 +143,7 @@ const LIST_STYLE_BATCH = { paddingBottom: 192 } as const;
 
 export default function MyIssues() {
   const isFocused = useIsFocused();
+  const { scope: scopeParam } = useLocalSearchParams<{ scope?: string | string[] }>();
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
@@ -147,6 +152,17 @@ export default function MyIssues() {
 
   const scope = useMyIssuesViewStore((s) => s.scope);
   const setScope = useMyIssuesViewStore((s) => s.setScope);
+
+  // Deep-link / All-Views entry (`?scope=agents|assigned|created|all`):
+  // apply once on arrival and clear the query param so manual pill taps later
+  // are never overridden, while a subsequent navigation with `?scope=...`
+  // re-applies cleanly.
+  const requestedScope = parseMyIssuesScopeParam(scopeParam);
+  useEffect(() => {
+    if (!requestedScope) return;
+    setScope(requestedScope);
+    router.setParams({ scope: undefined });
+  }, [requestedScope, setScope]);
   const view = useMyIssuesViewStore((s) => s.view);
   const setView = useMyIssuesViewStore((s) => s.setView);
   const swimlaneGrouping = useMyIssuesViewStore((s) => s.swimlaneGrouping);
@@ -187,6 +203,32 @@ export default function MyIssues() {
   // the snapshot loads — the predicate fails closed on it, which is the
   // intended "only what is provably working" read.
   const runningIssueIds = useRunningIssueIds();
+
+  // Relation membership for `scope === "agents"` (mirrors web
+  // `use-issue-surface-controller.ts:355-391`): owned agents + involved squads
+  // (`GET /api/squads/involved`). Enabled only while the agents scope is active
+  // so other scopes incur zero extra requests.
+  const usesMyAgents = scope === "agents";
+  const { data: workspaceAgents } = useQuery({
+    ...agentListOptions(wsId),
+    enabled: usesMyAgents && !!wsId,
+  });
+  const { data: involvedSquadIds } = useQuery({
+    ...involvedSquadIdsOptions(wsId),
+    enabled: usesMyAgents && !!wsId,
+  });
+  const myAgentIds = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (!usesMyAgents || !userId || !workspaceAgents) return undefined;
+    return new Set(
+      workspaceAgents
+        .filter((agent) => agent.owner_id === userId)
+        .map((agent) => agent.id),
+    );
+  }, [usesMyAgents, userId, workspaceAgents]);
+  const mySquadIds = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (!usesMyAgents || !involvedSquadIds) return undefined;
+    return new Set(involvedSquadIds);
+  }, [usesMyAgents, involvedSquadIds]);
   // Stable dedup feeding applyIssueFilters — each field is its own
   // subscription above.
   const filterState = useMemo<IssueFilterState>(
@@ -546,9 +588,18 @@ export default function MyIssues() {
 
   // Client predicate — same window re-applied so WS-patched rows that fell
   // out of it drop at render time (mirrors the workspace Issues page).
+  // Under `scope === "agents"`, also enforces `my_agents` (`myAgentIds` +
+  // `mySquadIds`) so WS-reassigned rows drift out immediately without dropping
+  // issues assigned to squads led by or involving the viewer's owned agents.
   const filtered = useMemo(
-    () => applyIssueFilters(surfaceData, filterState, { runningIssueIds }),
-    [surfaceData, filterState, runningIssueIds],
+    () =>
+      applyIssueFilters(surfaceData, filterState, {
+        runningIssueIds,
+        relationFilter: usesMyAgents ? "my_agents" : undefined,
+        myAgentIds,
+        mySquadIds,
+      }),
+    [surfaceData, filterState, runningIssueIds, usesMyAgents, myAgentIds, mySquadIds],
   );
 
   const sorted = useMemo(
@@ -690,6 +741,7 @@ export default function MyIssues() {
   );
 
   return (
+    <IssuePullRequestSummariesProvider enabled={cardProperties.pullRequests}>
     <View className="flex-1 bg-background">
       <Header title={t("myIssues.title")} right={<HeaderActions />} />
       <IssueSurfaceScopeToolbar
@@ -912,6 +964,7 @@ export default function MyIssues() {
       ) : null}
 
     </View>
+    </IssuePullRequestSummariesProvider>
   );
 }
 

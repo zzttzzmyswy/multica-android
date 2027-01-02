@@ -87,6 +87,14 @@ export interface User {
   profile_description: string;
   /** Pinned IANA tz; null means "use browser-detected tz at render time". */
   timezone: string | null;
+  /** Linked personal GitHub login used for PR attribution (MUL-10855). */
+  github_login?: string | null;
+  /** GitHub noreply commit email derived from linked GitHub user id + login. */
+  github_noreply_email?: string | null;
+  /** Explicit Git co-author display name override. */
+  git_name?: string | null;
+  /** Explicit Git co-author email override (never falls back to login email). */
+  git_email?: string | null;
   created_at: string;
   updated_at: string;
 }

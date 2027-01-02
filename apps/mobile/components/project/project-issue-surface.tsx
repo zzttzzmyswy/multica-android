@@ -43,6 +43,7 @@ import { IssueViewBar } from "@/components/issue/issue-view-bar";
 import { IssueTableView } from "@/components/issue/table-view";
 import { IssuesLoading } from "@/components/issue/issues-loading";
 import { IssueListFooter } from "@/components/issue/issue-list-footer";
+import { IssuePullRequestSummariesProvider } from "@/components/issue/pull-request-chips";
 import { useChipSaveHint } from "@/lib/use-chip-save-hint";
 import {
   ActiveFilterChips,
@@ -531,6 +532,7 @@ export function ProjectIssueSurface({
     : emptyMessageForScope(scope, t);
 
   return (
+    <IssuePullRequestSummariesProvider enabled={cardProperties.pullRequests}>
     <View className="flex-1 bg-background">
       <IssueSurfaceScopeToolbar
         scopes={SCOPES}
@@ -748,6 +750,7 @@ export function ProjectIssueSurface({
         <BatchActionBar issues={sorted} />
       ) : null}
     </View>
+    </IssuePullRequestSummariesProvider>
   );
 }
 

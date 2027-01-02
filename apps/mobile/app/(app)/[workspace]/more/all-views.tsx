@@ -56,7 +56,6 @@ import {
   ALL_VIEWS_SCOPES,
   buildAllViewsRows,
   directoryScopeCounts,
-  filterDirectoryRows,
   type DirectoryRow,
   type DirectoryScope,
 } from "@/lib/all-views-directory";
@@ -68,25 +67,24 @@ import { cn } from "@/lib/utils";
 import { useThemePalette } from "@/lib/appearance-a11y-runtime";
 
 /**
- * The four views every workspace has without saving anything — web's
- * `BUILTIN_VIEW_KEYS` (`packages/core/issue-views/sidebar-views.ts`).
- *
- * Only the two with a mobile destination are listed. Web also has
- * `my_agents` and `unread`: mobile has no My-agents surface and no unread
- * issue view, so listing them would put two rows on this page that cannot
- * open. Web's own navigation resolves them to `/my-agents` and an
- * unread-filtered issue list — neither route exists here.
+ * Built-in views available on mobile — mirrors web's `BUILTIN_VIEW_KEYS`
+ * (`packages/core/issue-views/sidebar-views.ts`):
+ *   - `my_issues`  → My Issues tab
+ *   - `my_agents`  → My Issues tab with `?scope=agents` (owned agents + involved squads)
+ *   - `all_issues` → Workspace Issues page
  */
-const BUILTIN_KEYS = ["my_issues", "all_issues"] as const;
+const BUILTIN_KEYS = ["my_issues", "my_agents", "all_issues"] as const;
 type BuiltinKey = (typeof BUILTIN_KEYS)[number];
 
 const BUILTIN_LABEL_KEY: Record<BuiltinKey, string> = {
   my_issues: "issueViews.directory.builtin.myIssues",
+  my_agents: "issueViews.directory.builtin.myAgents",
   all_issues: "issueViews.directory.builtin.allIssues",
 };
 
 const BUILTIN_ICON: Record<BuiltinKey, React.ComponentProps<typeof Ionicons>["name"]> = {
   my_issues: "person-circle-outline",
+  my_agents: "hardware-chip-outline",
   all_issues: "list-outline",
 };
 
@@ -100,9 +98,11 @@ const DIRECTORY_SCOPE_LABEL_KEY: Record<DirectoryScope, string> = {
 };
 
 /** Where a built-in row goes. Built-ins are not saved views, so they carry no
- *  id to activate — the surface's own default tab is what they open. */
+ *  id to activate — `my_agents` passes `?scope=agents` into My Issues. */
 function builtinHref(slug: string, key: BuiltinKey): string {
-  return key === "my_issues" ? `/${slug}/my-issues` : `/${slug}/more/issues`;
+  if (key === "my_issues") return `/${slug}/my-issues`;
+  if (key === "my_agents") return `/${slug}/my-issues?scope=agents`;
+  return `/${slug}/more/issues`;
 }
 
 /**
@@ -177,18 +177,18 @@ export default function AllViewsPage() {
   const viewsRead = catalogRead(viewsQuery);
   const views = viewsRead.items;
 
-  const projects = useQuery(projectListOptions(wsId)).data ?? [];
-  const members = useQuery(memberListOptions(wsId)).data ?? [];
+  const projectsData = useQuery(projectListOptions(wsId)).data;
+  const membersData = useQuery(memberListOptions(wsId)).data;
 
   const currentRole =
-    members.find((m) => m.user_id === user?.id)?.role ?? null;
+    membersData?.find((m) => m.user_id === user?.id)?.role ?? null;
   const memberName = useMemo(
-    () => new Map(members.map((m) => [m.user_id, m.name])),
-    [members],
+    () => new Map((membersData ?? []).map((m) => [m.user_id, m.name])),
+    [membersData],
   );
   const projectTitle = useMemo(
-    () => new Map(projects.map((p) => [p.id, p.title])),
-    [projects],
+    () => new Map((projectsData ?? []).map((p) => [p.id, p.title])),
+    [projectsData],
   );
 
   const [scope, setScope] = useState<DirectoryScope>("all");

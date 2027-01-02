@@ -18,6 +18,7 @@ import { api } from "@/data/api";
 import { agentKeys } from "@/data/queries/agents";
 import { skillKeys } from "@/data/queries/skills";
 import { summarizeBatch } from "@/lib/skill-batch";
+import type { SkillImportConflictStrategy } from "@/lib/skill-import";
 import { useWorkspaceStore } from "@/data/workspace-store";
 
 function useInvalidateSkills(wsId: string | null) {
@@ -111,6 +112,48 @@ export function useImportSkill() {
       }
     },
     onSettled: invalidate,
+  });
+}
+
+/**
+ * Local `.skill` / `.zip` archive import — multipart `POST /api/skills/import`.
+ * Mirrors web `create-skill-dialog.tsx`: updates/inserts the returned skill
+ * into the list and detail caches, then invalidates skills and agents.
+ */
+export function useImportSkillArchive() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const invalidate = useInvalidateSkills(wsId);
+  const patchList = usePatchSkillList(wsId);
+
+  return useMutation({
+    mutationFn: (input: {
+      file: { uri: string; name: string; type?: string };
+      onConflict?: SkillImportConflictStrategy;
+      workspaceSlug?: string;
+    }) =>
+      api.importSkillArchive(input.file, input.onConflict, {
+        workspaceSlug: input.workspaceSlug ?? wsSlug ?? undefined,
+      }),
+    onSuccess: (skill) => {
+      if (!skill.id) return;
+      patchList((old) =>
+        old.some((s) => s.id === skill.id)
+          ? old.map((s) => (s.id === skill.id ? skill : s))
+          : [skill, ...old],
+      );
+      if (wsId) {
+        qc.setQueryData<Skill>(skillKeys.detail(wsId, skill.id), skill);
+      }
+    },
+    onSettled: () => {
+      invalidate();
+      if (wsId) {
+        void qc.invalidateQueries({ queryKey: agentKeys.list(wsId) });
+        void qc.invalidateQueries({ queryKey: agentKeys.listAll(wsId) });
+      }
+    },
   });
 }
 

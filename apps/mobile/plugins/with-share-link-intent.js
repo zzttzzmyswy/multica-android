@@ -10,6 +10,7 @@
 //   - `/wecom/bind`      — WeCom account binding redemption
 //   - `/telegram/bind`   — Telegram account binding redemption
 //   - `/oauth/authorize` — Multica MCP OAuth 2.1 consent page
+//   - `/cli/authorize`   — Multica CLI remote login authorization page
 //
 // Hosts come from `EXPO_PUBLIC_WEB_URL` and optional comma-separated
 // `EXPO_PUBLIC_DEEPLINK_HOSTS`. With neither set, the plugin leaves the
@@ -33,6 +34,7 @@ const DEEP_LINK_ROUTES = [
   { pathPrefix: "/wecom/bind", label: "Multica WeCom binding" },
   { pathPrefix: "/telegram/bind", label: "Multica Telegram binding" },
   { pathPrefix: "/oauth/authorize", label: "Multica MCP authorization" },
+  { pathPrefix: "/cli/authorize", label: "Multica CLI login authorization" },
 ];
 
 const DEEP_LINK_PATH_PREFIXES = DEEP_LINK_ROUTES.map((r) => r.pathPrefix);

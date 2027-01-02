@@ -139,6 +139,7 @@ const CARD_PROPERTY_TOGGLES: {
   { key: "startDate", labelKey: "filter.display.cardStartDate" },
   { key: "dueDate", labelKey: "filter.display.cardDueDate" },
   { key: "project", labelKey: "filter.display.cardProject" },
+  { key: "pullRequests", labelKey: "filter.display.cardPullRequests" },
 ];
 
 export default function IssuesFilterRoute() {

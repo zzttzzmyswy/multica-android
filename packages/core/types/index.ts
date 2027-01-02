@@ -318,6 +318,8 @@ export type {
   PRAutoLinkReason,
   PRAutoLink,
   IssuePullRequestsResponse,
+  IssuePullRequestSummary,
+  IssuePullRequestSummariesResponse,
   ListGitHubInstallationsResponse,
   GitHubRepository,
   ListGitHubRepositoriesResponse,

@@ -25,6 +25,7 @@ import { TextField } from "@/components/ui/text-field";
 import { AutosizeTextArea } from "@/components/ui/autosize-textarea";
 import { AvatarUploadControl } from "@/components/ui/avatar-upload-control";
 import { Separator } from "@/components/ui/separator";
+import { GitIdentitySection } from "@/components/settings/git-identity-section";
 import { useAuthStore } from "@/data/auth-store";
 import { api } from "@/data/api";
 import { useEditedValue } from "@/lib/edited-value";
@@ -226,6 +227,10 @@ export default function ProfileSettingsScreen() {
       <Button onPress={handleSave} disabled={!dirty || saving}>
         <Text>{saving ? t("profile.saving") : t("profile.save")}</Text>
       </Button>
+
+      <Separator />
+
+      <GitIdentitySection />
     </ScrollView>
   );
 }

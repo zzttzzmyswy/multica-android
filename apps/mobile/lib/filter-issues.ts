@@ -76,15 +76,72 @@ export interface IssueFilterState {
 }
 
 /**
+ * Relation-filter membership sets mirroring web `IssueRelationContext`
+ * (`packages/views/issues/utils/filter.ts`).
+ */
+export interface IssueRelationContext {
+  /** Agent IDs owned by the signed-in user. `undefined` while loading. */
+  myAgentIds?: ReadonlySet<string>;
+  /** Squad IDs returned by `GET /api/squads/involved`. `undefined` while loading. */
+  mySquadIds?: ReadonlySet<string>;
+}
+
+/**
+ * Evaluate the `my_agents` relation predicate against one issue, mirroring web
+ * `packages/views/issues/utils/filter.ts:431-441`:
+ *   - `assignee_type === "agent"` → matches `myAgentIds` (`undefined` if unloaded)
+ *   - `assignee_type === "squad"` → matches `mySquadIds` (`undefined` if unloaded)
+ *   - any other assignee (member or unassigned) → `false`
+ */
+export function issueMatchesMyAgents(
+  issue: Pick<Issue, "assignee_type" | "assignee_id">,
+  context: IssueRelationContext,
+): boolean | undefined {
+  const ids =
+    issue.assignee_type === "agent"
+      ? context.myAgentIds
+      : issue.assignee_type === "squad"
+        ? context.mySquadIds
+        : null;
+  if (ids === null) return false;
+  if (!ids) return undefined;
+  return Boolean(issue.assignee_id && ids.has(issue.assignee_id));
+}
+
+/**
+ * Parse a `?scope=...` route query param for the My Issues tab
+ * (`all | assigned | created | agents`), returning `null` for absent or
+ * unrecognized values.
+ */
+export function parseMyIssuesScopeParam(
+  raw: string | string[] | null | undefined,
+): "all" | "assigned" | "created" | "agents" | null {
+  const value = (Array.isArray(raw) ? raw[0] : raw ?? "").trim();
+  if (
+    value === "all" ||
+    value === "assigned" ||
+    value === "created" ||
+    value === "agents"
+  ) {
+    return value;
+  }
+  return null;
+}
+
+/**
  * Data the predicate needs that is not part of the filter state. Mirrors
  * web `IssueFilterContext` (packages/views/issues/utils/filter.ts:49-52)
  * minus `activityByIssueId`: mobile's surfaces have no per-issue activity
  * map, so the snapshot projection is the single representation here.
  */
-export interface IssueFilterContext {
+export interface IssueFilterContext extends IssueRelationContext {
   /** Distinct issue ids with a RUNNING agent task. `undefined` = the
    *  projection has not resolved yet. */
   runningIssueIds?: ReadonlySet<string>;
+  /** Optional client-side relation guard (e.g. `"my_agents"` on My Issues
+   *  `agents` scope) to drop WS-reassigned rows that drifted out of scope
+   *  without hiding rows assigned to involved squads. */
+  relationFilter?: "my_agents";
 }
 
 /** Empty filter snapshot — "show all". */
@@ -197,6 +254,11 @@ export function applyIssueFilters(
   const hideSubIssues = showSubIssues === false;
 
   return issues.filter((issue) => {
+    if (context.relationFilter === "my_agents") {
+      const matched = issueMatchesMyAgents(issue, context);
+      if (matched === false) return false;
+    }
+
     if (applyWorkingOnly && !context.runningIssueIds?.has(issue.id)) {
       return false;
     }
