@@ -58,6 +58,7 @@ import { IssueDuplicateOfMarker } from "./issue-duplicates";
 import { IssueBlockedMarker } from "./issue-relations";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
 import { IssueUnreadDot } from "./issue-unread-dot";
+import { IssuePullRequestChipsForIssue } from "./pull-request-chips";
 import type { ChildProgress } from "@/data/queries/issues";
 
 interface Props {
@@ -234,6 +235,11 @@ function IssueRowInner({
              *  "why this row is not moving" signals; renders null when the
              *  count is zero, so the common row is unchanged. */}
             <IssueBlockedMarker issue={issue} />
+            <IssuePullRequestChipsForIssue
+              issueId={issue.id}
+              enabled={cardProperties?.pullRequests !== false}
+              max={3}
+            />
             {showChildProgress ? (
               <View className="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-secondary shrink-0">
                 <ProgressRing done={childProgress.done} total={childProgress.total} size={11} />

@@ -407,7 +407,7 @@ export const defaultIssueFilterSlice = (): Pick<
   showSubIssues: true,
   // Web's default verbatim (view-store.ts:309): the table nests by default.
   tableHierarchy: true,
-  // Web's defaults verbatim (view-store.ts:287-296): all eight fields on.
+  // Web's defaults verbatim (view-store.ts): all nine fields on.
   cardProperties: {
     priority: true,
     description: true,
@@ -417,6 +417,7 @@ export const defaultIssueFilterSlice = (): Pick<
     project: true,
     childProgress: true,
     labels: true,
+    pullRequests: true,
   },
   // Web's default verbatim (view-store.ts:297): no custom property shows on a
   // card until the user picks one in the Display panel.

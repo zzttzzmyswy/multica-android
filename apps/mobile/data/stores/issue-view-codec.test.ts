@@ -20,7 +20,7 @@ import type {
 import type { IssueTableGrouping } from "@/lib/issue-table-groups";
 import type { SwimlaneGrouping } from "@/lib/swimlane";
 
-/** Web's default for all eight card properties (view-store.ts:287-296). */
+/** Web's default for all nine card properties (view-store.ts). */
 const ALL_CARD_PROPERTIES_ON = {
   priority: true,
   description: true,
@@ -30,6 +30,7 @@ const ALL_CARD_PROPERTIES_ON = {
   project: true,
   childProgress: true,
   labels: true,
+  pullRequests: true,
 };
 
 const SLICE: IssueFilterSlice & {
@@ -197,10 +198,10 @@ describe("viewDisplayFromState", () => {
     ).toBe(true);
   });
 
-  it("writes all eight card-property keys, so a web view survives a mobile resave", () => {
-    // The three keys mobile gates nothing with (description / project /
-    // childProgress) still have to be WRITTEN, or a web-saved view would lose
-    // them the moment mobile re-saved it.
+  it("writes all nine card-property keys, so a web view survives a mobile resave", () => {
+    // The keys mobile gates nothing with (description / childProgress) still
+    // have to be WRITTEN, or a web-saved view would lose them the moment mobile
+    // re-saved it.
     const display = viewDisplayFromState({
       ...CANVAS,
       view: "board",
@@ -220,6 +221,7 @@ describe("viewDisplayFromState", () => {
       "labels",
       "priority",
       "project",
+      "pullRequests",
       "startDate",
     ]);
   });

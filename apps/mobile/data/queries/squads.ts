@@ -8,6 +8,18 @@ export const squadListOptions = (wsId: string | null) =>
     enabled: !!wsId,
   });
 
+/**
+ * Squad IDs behind the viewer's `my_agents` relation (`GET /api/squads/involved`).
+ * Shares the `["squads", wsId]` prefix so squad mutations and `squad:*` WS
+ * events invalidate it automatically; `agent:*` events also invalidate its key.
+ */
+export const involvedSquadIdsOptions = (wsId: string | null) =>
+  queryOptions({
+    queryKey: ["squads", wsId, "involved"] as const,
+    queryFn: ({ signal }) => api.listInvolvedSquadIds({ signal }),
+    enabled: !!wsId,
+  });
+
 export const squadDetailOptions = (wsId: string | null, squadId: string) =>
   queryOptions({
     queryKey: ["squads", wsId, "detail", squadId] as const,

@@ -31,6 +31,7 @@ import type {
   ChatQuotedMessage,
   ChatSession,
   ChatWakeup,
+  CliLoginCodeResponse,
   Comment,
   CommentTriggerOutcome,
   CommentTriggerPreview,
@@ -63,6 +64,8 @@ import type {
   IssueTriggerPreview,
   IssueUnread,
   IssuePullRequestsResponse,
+  IssuePullRequestSummary,
+  IssuePullRequestSummariesResponse,
   TaskContextReceiptResponse,
   IssueWorkflowHandlerType,
   IssueWorkflow,
@@ -2306,6 +2309,10 @@ export const UserSchema: z.ZodType<User> = z.object({
   language: z.string().nullable().default(null),
   profile_description: z.string().default(""),
   timezone: z.string().nullable().default(null),
+  github_login: z.string().nullable().optional().catch(undefined),
+  github_noreply_email: z.string().nullable().optional().catch(undefined),
+  git_name: z.string().nullable().optional().catch(undefined),
+  git_email: z.string().nullable().optional().catch(undefined),
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
 }).loose();
@@ -2617,6 +2624,51 @@ export const SubscribedIssueIdsSchema = z
       ),
   ]);
 export const EMPTY_SUBSCRIBED_ISSUE_IDS: string[] = [];
+
+/**
+ * `GET /api/squads/involved` — squad IDs behind the viewer's "my agents"
+ * relation (squads led by an owned agent or otherwise involving the viewer).
+ * Fail-closed: an empty fallback would silently hide every squad row under
+ * the filter, so a body lacking `squad_ids` fails parsing (mirrors web
+ * `InvolvedSquadIdsSchema`, packages/core/api/schemas.ts:4153).
+ */
+export const InvolvedSquadIdsSchema = z
+  .object({
+    squad_ids: z
+      .array(z.unknown())
+      .transform((ids) =>
+        ids.filter((id): id is string => typeof id === "string" && id.length > 0),
+      ),
+  })
+  .loose();
+
+/**
+ * `POST /api/cli-login-code` — one-time CLI remote login code bound to the
+ * PKCE S256 challenge. Fail-closed: without a code the UI reports an error.
+ */
+export const CliLoginCodeResponseSchema: z.ZodType<CliLoginCodeResponse> = z
+  .object({
+    code: z.string().default(""),
+    expires_in: z.number().int().nonnegative().default(0),
+  })
+  .loose();
+
+export const EMPTY_CLI_LOGIN_CODE_RESPONSE: CliLoginCodeResponse = {
+  code: "",
+  expires_in: 0,
+};
+
+/**
+ * `GET /api/me/github/connect` — personal GitHub OAuth connect URL response.
+ * Mirrors `packages/core/api/schemas.ts` `GitHubConnectResponseSchema`.
+ */
+export const PersonalGitHubConnectResponseSchema = z
+  .object({
+    connection_id: z.string().optional(),
+    url: z.string().optional(),
+    configured: z.boolean().default(false),
+  })
+  .loose();
 
 /**
  * One page of `GET /api/inbox/archived/page`. Mirrors web's
@@ -3525,6 +3577,48 @@ export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   auto_link: null,
 };
 
+/**
+ * One issue -> PR summary row for workspace-wide list/board PR chips
+ * (`GET /api/issues/pull-requests`). Malformed rows drop individually so one
+ * bad link never blanks chips across the entire workspace.
+ */
+export const IssuePullRequestSummarySchema: z.ZodType<IssuePullRequestSummary> =
+  z
+    .object({
+      issue_id: z.string(),
+      id: z.string(),
+      provider: z.string().optional().default("github"),
+      repo_owner: z.string(),
+      repo_name: z.string(),
+      number: z.number(),
+      title: z.string().optional().default(""),
+      state: z.string(),
+      html_url: z.string(),
+    })
+    .loose();
+
+export const IssuePullRequestSummariesResponseSchema: z.ZodType<IssuePullRequestSummariesResponse> =
+  z
+    .object({
+      pull_requests: z
+        .array(z.unknown())
+        .default([])
+        .transform((items) => {
+          const valid: IssuePullRequestSummary[] = [];
+          for (const item of items) {
+            const parsed = IssuePullRequestSummarySchema.safeParse(item);
+            if (parsed.success) valid.push(parsed.data);
+          }
+          return valid;
+        }),
+    })
+    .loose();
+
+export const EMPTY_ISSUE_PULL_REQUEST_SUMMARIES_RESPONSE: IssuePullRequestSummariesResponse =
+  {
+    pull_requests: [],
+  };
+
 // ---------------------------------------------------------------------------
 // Autopilot detail + runs schemas. The LIST endpoint is covered by core's
 // ListAutopilotsResponseSchema (packages/core/api/schemas.ts:1821) and its
@@ -3842,6 +3936,30 @@ export { SkillSchema, EMPTY_SKILL };
 
 export const SkillListSchema = z.array(SkillSchema).default([]);
 export const EMPTY_SKILL_LIST: SkillSummary[] = [];
+
+export const SkillImportExistingSkillSchema = z
+  .object({
+    id: z.string(),
+    name: z.string().default(""),
+    created_by: z.string().nullable().optional().default(null),
+  })
+  .loose();
+
+export const SkillImportResultSchema = z
+  .object({
+    status: z.string().default("failed"),
+    reason: z.string().optional().default(""),
+    skill: SkillSchema.optional(),
+    existing_skill: SkillImportExistingSkillSchema.optional(),
+  })
+  .loose();
+
+export type SkillImportResult = z.infer<typeof SkillImportResultSchema>;
+
+export const EMPTY_SKILL_IMPORT_RESULT: SkillImportResult = {
+  status: "failed",
+  reason: "",
+};
 
 const SKILL_VERSION_SOURCES: readonly [SkillVersionSource, ...SkillVersionSource[]] = [
   "baseline",

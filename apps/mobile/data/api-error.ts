@@ -60,3 +60,43 @@ export function apiErrorCode(error: unknown): string | undefined {
   const code = (body as { code?: unknown }).code;
   return typeof code === "string" && code.length > 0 ? code : undefined;
 }
+
+/**
+ * Thrown by `api.importSkillArchive` when the user chose `on_conflict: "skip"`
+ * and the server returned `{ status: "skipped" }` (HTTP 200) instead of a
+ * created/updated skill. Extends `Error` so callers expecting a thrown result
+ * handle it uniformly, while UI surfaces can distinguish a deliberate skip
+ * from an unexpected failure.
+ */
+export class SkillImportSkippedError extends Error {
+  readonly existingSkill?: { id: string; name: string; created_by?: string | null };
+
+  constructor(
+    message: string,
+    existingSkill?: { id: string; name: string; created_by?: string | null },
+  ) {
+    super(message);
+    this.name = "SkillImportSkippedError";
+    this.existingSkill = existingSkill;
+  }
+}
+
+/**
+ * Remap a structured skill-import error response (`{ reason, error }`) onto
+ * `ApiError.message` so the dialog shows the server's actionable reason
+ * instead of a generic HTTP status message. Mirrors `remapSkillImportError`
+ * in `packages/core/api/client.ts:954`.
+ */
+export function remapSkillImportError(err: unknown): unknown {
+  if (!(err instanceof ApiError) || !err.body || typeof err.body !== "object") {
+    return err;
+  }
+  const body = err.body as { reason?: unknown; error?: unknown };
+  const reason =
+    typeof body.reason === "string" && body.reason ? body.reason : "";
+  const error =
+    typeof body.error === "string" && body.error ? body.error : "";
+  const message = reason || error;
+  if (!message || message === err.message) return err;
+  return new ApiError(message, err.status, err.body, err.retryAfterMs);
+}

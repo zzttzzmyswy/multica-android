@@ -37,6 +37,7 @@ import type {
   ChatSession,
   ChatDraftRestoresResponse,
   CancelTaskResponse,
+  CliLoginCodeResponse,
   Comment,
   CommentTriggerPreview,
   CreateAgentRequest,
@@ -76,6 +77,7 @@ import type {
   GitHubConnectResponse,
   GitHubInstallation,
   IssuePullRequestsResponse,
+  IssuePullRequestSummariesResponse,
   IssueUnread,
   TaskContextReceiptResponse,
   GitHubRepository,
@@ -540,10 +542,17 @@ import {
   EMPTY_INVITATION,
   EMPTY_ISSUE_FALLBACK,
   EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
+  EMPTY_ISSUE_PULL_REQUEST_SUMMARIES_RESPONSE,
+  EMPTY_CLI_LOGIN_CODE_RESPONSE,
+  EMPTY_SKILL_IMPORT_RESULT,
   EMPTY_LIST_AUTOPILOT_RUNS_RESPONSE,
   EMPTY_LABEL,
+  CliLoginCodeResponseSchema,
   GitHubPullRequestSchema,
+  InvolvedSquadIdsSchema,
   IssuePullRequestsResponseSchema,
+  IssuePullRequestSummariesResponseSchema,
+  SkillImportResultSchema,
   EMPTY_LIST_LABELS_RESPONSE,
   EMPTY_LIST_PROJECT_RESOURCES_RESPONSE,
   EMPTY_LIST_PROJECT_MEMBERS_RESPONSE,
@@ -818,7 +827,13 @@ import {
   IssueWakeupSummaryListSchema,
   EMPTY_ISSUE_WAKEUP_SUMMARY_LIST,
 } from "./schemas";
-import { ApiError, apiErrorCode, parseRetryAfterMs } from "./api-error";
+import {
+  ApiError,
+  SkillImportSkippedError,
+  apiErrorCode,
+  parseRetryAfterMs,
+  remapSkillImportError,
+} from "./api-error";
 import {
   DocCommentListSchema,
   DocCommentSchema,
@@ -1066,7 +1081,43 @@ function dingTalkGroupSearch(params: ListDingTalkGroupsParams): string {
   return encoded ? `?${encoded}` : "";
 }
 
-export { ApiError, apiErrorCode, parseRetryAfterMs };
+export {
+  ApiError,
+  SkillImportSkippedError,
+  apiErrorCode,
+  parseRetryAfterMs,
+  remapSkillImportError,
+};
+
+/**
+ * Unwrap a structured `{ status, skill, reason, existing_skill }` payload from
+ * `POST /api/skills/import` (multipart archive upload). Mirrors
+ * `skillFromImportResult` in `packages/core/api/client.ts:966`.
+ */
+export function skillFromImportResult(raw: unknown, endpoint: string): Skill {
+  const result = parseWithFallback(
+    raw,
+    SkillImportResultSchema,
+    EMPTY_SKILL_IMPORT_RESULT,
+    { endpoint },
+  );
+  if (
+    (result.status === "created" || result.status === "updated") &&
+    result.skill
+  ) {
+    const skill = parseWithFallback(result.skill, SkillSchema, EMPTY_SKILL, {
+      endpoint,
+    });
+    if (skill.id) return skill;
+  }
+  if (result.status === "skipped") {
+    throw new SkillImportSkippedError(
+      result.reason || "Skill already exists",
+      result.existing_skill,
+    );
+  }
+  throw new Error(result.reason || "Import failed");
+}
 
 function twoFactorSetupBody(authorization: TwoFactorSetupAuthorization) {
   return "emailCode" in authorization
@@ -1686,8 +1737,9 @@ class ApiClient {
     );
   }
 
-  // PATCH /api/me — name, avatar_url, language. Server returns the updated
-  // user; we parse so a partial drift doesn't bleed into the auth store.
+  // PATCH /api/me — name, avatar_url, language, profile_description, timezone,
+  // git_name, git_email. Server returns the updated user; we parse so a
+  // partial drift doesn't bleed into the auth store.
   async updateMe(data: UpdateMeRequest): Promise<User> {
     return this.fetchValidatedWith(
       "/api/me",
@@ -1695,6 +1747,47 @@ class ApiClient {
       EMPTY_USER,
       { method: "PATCH", body: JSON.stringify(data) },
       { endpoint: "updateMe" },
+    );
+  }
+
+  /** Personal GitHub OAuth connect URL (`GET /api/me/github/connect`). */
+  async getMyGitHubConnectURL(options?: {
+    desktop?: boolean;
+  }): Promise<GitHubConnectResponse> {
+    const query = options?.desktop ? "?desktop=1" : "";
+    return this.fetchValidated(
+      `/api/me/github/connect${query}`,
+      GitHubConnectResponseSchema,
+      EMPTY_GITHUB_CONNECT_RESPONSE,
+      { endpoint: "GET /api/me/github/connect" },
+    );
+  }
+
+  /** Disconnect personal GitHub identity (`DELETE /api/me/github`). */
+  async disconnectMyGitHub(): Promise<User> {
+    return this.fetchValidatedWith(
+      "/api/me/github",
+      UserSchema,
+      EMPTY_USER,
+      { method: "DELETE" },
+      { endpoint: "DELETE /api/me/github" },
+    );
+  }
+
+  /**
+   * Mint a one-time code for `multica login --remote` bound to the CLI's
+   * 43-char base64url PKCE S256 challenge (`POST /api/cli-login-code`).
+   */
+  async createCliLoginCode(codeChallenge: string): Promise<CliLoginCodeResponse> {
+    return this.fetchValidatedWith(
+      "/api/cli-login-code",
+      CliLoginCodeResponseSchema,
+      EMPTY_CLI_LOGIN_CODE_RESPONSE,
+      {
+        method: "POST",
+        body: JSON.stringify({ code_challenge: codeChallenge }),
+      },
+      { endpoint: "POST /api/cli-login-code" },
     );
   }
 
@@ -4651,6 +4744,27 @@ class ApiClient {
     });
   }
 
+  /**
+   * Squad IDs behind the viewer's "my agents" relation (`GET /api/squads/involved`).
+   * Fail-closed: throws on malformed body so callers never silently hide squad
+   * rows under the filter (mirrors web `client.ts:7049`).
+   */
+  async listInvolvedSquadIds(opts?: { signal?: AbortSignal }): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/squads/involved", {
+      signal: opts?.signal,
+    });
+    const parsed = parseWithFallback<{ squad_ids: string[] } | null>(
+      raw,
+      InvolvedSquadIdsSchema,
+      null,
+      { endpoint: "GET /api/squads/involved" },
+    );
+    if (!parsed) {
+      throw new Error("GET /api/squads/involved returned a malformed body");
+    }
+    return parsed.squad_ids;
+  }
+
   // --- Squad write / detail endpoints — mirror
   // packages/core/api/client.ts:3438-3496. Reads parse with drift-safe
   // schemas; writes follow the write-endpoint rule (raw fetch — a malformed
@@ -5614,6 +5728,19 @@ class ApiClient {
       IssueDuplicatesResponseSchema,
       EMPTY_ISSUE_DUPLICATES_RESPONSE,
       { ...opts, endpoint: "GET /api/issues/:id/duplicates" },
+    );
+  }
+
+  /** Workspace-wide linked PR summaries grouped client-side by `issue_id`
+   *  (`GET /api/issues/pull-requests`). Mirrors web `client.ts:7483`. */
+  async listIssuePullRequestSummaries(opts?: {
+    signal?: AbortSignal;
+  }): Promise<IssuePullRequestSummariesResponse> {
+    return this.fetchValidated(
+      "/api/issues/pull-requests",
+      IssuePullRequestSummariesResponseSchema,
+      EMPTY_ISSUE_PULL_REQUEST_SUMMARIES_RESPONSE,
+      { ...opts, endpoint: "GET /api/issues/pull-requests" },
     );
   }
 
@@ -6923,6 +7050,87 @@ class ApiClient {
     return parseWithFallback(raw, SkillSchema, EMPTY_SKILL, {
       endpoint: "POST /api/skills/import",
     });
+  }
+
+  /**
+   * Imports a skill from a local `.skill` / `.zip` archive via multipart
+   * `POST /api/skills/import`. Never sets `Content-Type` so RN/fetch emits
+   * the multipart boundary. Mirrors web `api.importSkillArchive`
+   * (`packages/core/api/client.ts:5316`) including `remapSkillImportError`
+   * and `skillFromImportResult`.
+   */
+  async importSkillArchive(
+    file: { uri: string; name: string; type?: string },
+    onConflict?: "fail" | "overwrite" | "rename" | "skip",
+    options?: { workspaceSlug?: string; signal?: AbortSignal },
+  ): Promise<Skill> {
+    const rid = createRequestId();
+    const start = Date.now();
+    const path = "/api/skills/import";
+
+    const headers: Record<string, string> = {
+      ...clientIdentityHeaders(this.options.identity ?? {}),
+      "X-Request-ID": rid,
+    };
+    if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    const slug = options?.workspaceSlug ?? getCurrentSlug();
+    if (slug) headers["X-Workspace-Slug"] = slug;
+
+    const formData = new FormData();
+    formData.append(
+      "file",
+      {
+        uri: file.uri,
+        name: file.name || "skill.zip",
+        type: file.type || "application/zip",
+      } as never,
+    );
+    if (onConflict) formData.append("on_conflict", onConflict);
+
+    console.log(`[api] → POST ${path} (archive)`, {
+      rid,
+      filename: file.name,
+      onConflict,
+    });
+
+    const res = await fetch(`${getApiBaseUrl()}${path}`, {
+      method: "POST",
+      headers,
+      body: formData,
+      signal: options?.signal,
+    });
+    const duration = Date.now() - start;
+
+    if (!res.ok) {
+      if (res.status === 401) this.options.onUnauthorized?.();
+      let body: unknown;
+      try {
+        body = await res.json();
+      } catch {
+        body = undefined;
+      }
+      const rawMessage =
+        body && typeof body === "object"
+          ? ("reason" in body && typeof (body as { reason?: unknown }).reason === "string" && (body as { reason: string }).reason) ||
+            ("error" in body && typeof (body as { error?: unknown }).error === "string" && (body as { error: string }).error) ||
+            ("message" in body && typeof (body as { message?: unknown }).message === "string" && (body as { message: string }).message) ||
+            `Import failed: ${res.status}`
+          : `Import failed: ${res.status}`;
+      console.error(`[api] ← ${res.status} ${path} (archive)`, {
+        rid,
+        duration: `${duration}ms`,
+        error: rawMessage,
+      });
+      throw remapSkillImportError(new ApiError(rawMessage, res.status, body));
+    }
+
+    console.log(`[api] ← ${res.status} ${path} (archive)`, {
+      rid,
+      duration: `${duration}ms`,
+    });
+
+    const raw = (await res.json()) as unknown;
+    return skillFromImportResult(raw, "POST /api/skills/import");
   }
 
   async updateSkill(id: string, body: UpdateSkillRequest): Promise<Skill> {

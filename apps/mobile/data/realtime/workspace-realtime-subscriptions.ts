@@ -119,6 +119,9 @@ export function planWorkspaceRealtimeSubscriptions(
     } else {
       void qc.invalidateQueries({ queryKey: ["github", "pull-requests"] });
     }
+    void qc.invalidateQueries({
+      queryKey: ["github", "pull-requests", "summaries", wsId],
+    });
   };
 
   const invalidateProjectResource = (payload: unknown) => {
@@ -146,6 +149,10 @@ export function planWorkspaceRealtimeSubscriptions(
     void qc.invalidateQueries({ queryKey: ["squads", wsId] });
   };
 
+  const invalidateInvolvedSquads = () => {
+    void qc.invalidateQueries({ queryKey: ["squads", wsId, "involved"] });
+  };
+
   const invalidateLabels = () => {
     void qc.invalidateQueries({ queryKey: ["labels", wsId] });
     void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
@@ -168,6 +175,17 @@ export function planWorkspaceRealtimeSubscriptions(
       ) {
         return;
       }
+      // Agent lifecycle updates (including server-emitted `agent:updated` /
+      // `agent:deleted` outside the narrow WS union) can change which squads
+      // the viewer's owned agents lead or belong to.
+      if (
+        (msg.type as string) === "agent:updated" ||
+        (msg.type as string) === "agent:deleted"
+      ) {
+        invalidateInvolvedSquads();
+        void qc.invalidateQueries({ queryKey: ["agents", wsId] });
+        return;
+      }
       const colonIdx = msg.type.indexOf(":");
       if (colonIdx <= 0) return;
       const prefix = msg.type.slice(0, colonIdx);
@@ -187,6 +205,11 @@ export function planWorkspaceRealtimeSubscriptions(
       invalidateSquads();
       void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
     }),
+
+    // ── Agent lifecycle → refresh involved squad membership ───────────────
+    ws.on("agent:created", invalidateInvolvedSquads),
+    ws.on("agent:archived", invalidateInvolvedSquads),
+    ws.on("agent:restored", invalidateInvolvedSquads),
 
     // ── Labels (scoped across issues, agents, and skills) ─────────────────
     ws.on("label:created", invalidateLabels),
@@ -343,6 +366,9 @@ export function planWorkspaceRealtimeSubscriptions(
       for (const rootKey of Object.values(INSTALLATION_PREFIX_TO_ROOT)) {
         void qc.invalidateQueries({ queryKey: [rootKey, wsId] });
       }
+      void qc.invalidateQueries({
+        queryKey: ["github", "pull-requests", "summaries", wsId],
+      });
       void qc.invalidateQueries({ queryKey: ["squads", wsId] });
       void qc.invalidateQueries({ queryKey: ["labels", wsId] });
       void qc.invalidateQueries({ queryKey: ["issue-statuses", wsId] });

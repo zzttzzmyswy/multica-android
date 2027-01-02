@@ -54,7 +54,7 @@ function makeManifest(extraFilters: ManifestIntentFilter[] = []): MockManifest {
 }
 
 describe("with-share-link-intent plugin", () => {
-  it("declares all 7 HTTPS deep-link prefixes", () => {
+  it("declares all 8 HTTPS deep-link prefixes", () => {
     expect(plugin.DEEP_LINK_PATH_PREFIXES).toEqual([
       "/join",
       "/lark/bind",
@@ -63,6 +63,7 @@ describe("with-share-link-intent plugin", () => {
       "/wecom/bind",
       "/telegram/bind",
       "/oauth/authorize",
+      "/cli/authorize",
     ]);
   });
 
@@ -103,8 +104,8 @@ describe("with-share-link-intent plugin", () => {
     plugin.applyShareLinkIntentFilters(manifest, ["mu.zztweb.top"]);
 
     const filters = manifest.manifest.application[0].activity[0]["intent-filter"];
-    // MAIN + multica:// + 7 managed HTTPS routes = 9
-    expect(filters).toHaveLength(9);
+    // MAIN + multica:// + 8 managed HTTPS routes = 10
+    expect(filters).toHaveLength(10);
 
     const httpsData = filters
       .flatMap((f) => f.data ?? [])

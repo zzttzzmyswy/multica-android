@@ -35,6 +35,9 @@ function useWriteIssuePullRequests(issueId: string) {
     qc.setQueryData(githubKeys.pullRequests(issueId), data);
     if (wsId) {
       void qc.invalidateQueries({
+        queryKey: githubKeys.pullRequestSummaries(wsId),
+      });
+      void qc.invalidateQueries({
         queryKey: issueKeys.timeline(wsId, issueId),
       });
       void qc.invalidateQueries({

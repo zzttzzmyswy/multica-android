@@ -538,6 +538,10 @@ export interface UpdateMeRequest {
   profile_description?: string;
   /** IANA tz to pin; "" clears back to browser-tz; undefined leaves untouched. */
   timezone?: string;
+  /** Optional Git co-author display name; "" clears to null; undefined leaves untouched. */
+  git_name?: string;
+  /** Optional Git co-author email; "" clears to null; undefined leaves untouched. */
+  git_email?: string;
 }
 
 export interface CreateMemberRequest {
@@ -689,6 +693,12 @@ export interface BatchUpdateAgentEnvResponse {
   results: BatchAgentEnvResult[];
   /** True when the client could not parse the server's response. */
   unconfirmed?: boolean;
+}
+
+// CLI remote login (MUL-11130)
+export interface CliLoginCodeResponse {
+  code: string;
+  expires_in: number;
 }
 
 // Pagination

@@ -19,6 +19,7 @@ const ALL_ON: CardProperties = {
   project: true,
   childProgress: true,
   labels: true,
+  pullRequests: true,
 };
 
 const project = { id: "p-1", title: "RV1103", icon: "🎥" };

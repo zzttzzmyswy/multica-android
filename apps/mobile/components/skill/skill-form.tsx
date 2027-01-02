@@ -32,8 +32,10 @@ import { Button } from "@/components/ui/button";
 import { AutosizeTextArea } from "@/components/ui/autosize-textarea";
 import { TextField } from "@/components/ui/text-field";
 import { SkillMethodChooser } from "@/components/skill/skill-method-chooser";
+import { SkillArchiveImportForm } from "@/components/skill/skill-archive-import-form";
 import { SkillUrlImportForm } from "@/components/skill/skill-url-import-form";
 import { RuntimeSkillImportPanel } from "@/components/skill/runtime-skill-import-panel";
+import { useWorkspaceStore } from "@/data/workspace-store";
 import {
   useCreateSkill,
   useDeleteSkill,
@@ -90,6 +92,7 @@ export function SkillForm({
 }) {
   const palette = useThemePalette();
   const { t } = useTranslation();
+  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const destructive = palette.destructive;
   const editing = !!skill;
 
@@ -173,6 +176,23 @@ export function SkillForm({
   // refreshes off the mutation's invalidate.
   if (!editing && method === "chooser") {
     return <SkillMethodChooser onChoose={setMethod} />;
+  }
+  if (!editing && method === "archive") {
+    return (
+      <View className="flex-1">
+        <BackToMethods onPress={() => setMethod("chooser")} />
+        <SkillArchiveImportForm
+          onImported={(imported) => {
+            if (wsSlug && imported.id) {
+              router.replace(`/${wsSlug}/more/skills/${imported.id}`);
+            } else {
+              router.back();
+            }
+          }}
+          onDone={() => router.back()}
+        />
+      </View>
+    );
   }
   if (!editing && method === "url") {
     return (

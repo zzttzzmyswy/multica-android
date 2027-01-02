@@ -127,6 +127,17 @@ describe("planWorkspaceRealtimeSubscriptions", () => {
       expect(invalidateSpy).toHaveBeenCalledWith({
         queryKey: issueKeys.detail(WS_ID, "iss-1"),
       });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["github", "pull-requests", "summaries", WS_ID],
+      });
+    }
+
+    for (const ev of ["agent:created", "agent:updated", "agent:deleted"]) {
+      invalidateSpy.mockClear();
+      emit(ev, {});
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["squads", WS_ID, "involved"],
+      });
     }
 
     for (const ev of [

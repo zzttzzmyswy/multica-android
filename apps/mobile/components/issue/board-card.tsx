@@ -64,6 +64,7 @@ import { CustomStatusChip } from "./custom-status-chip";
 import { IssueDuplicateOfMarker } from "./issue-duplicates";
 import { IssueBlockedMarker } from "./issue-relations";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
+import { IssuePullRequestChipsForIssue } from "./pull-request-chips";
 
 /** Column width in pt — ~1.6 lanes visible on a 375pt phone. */
 export const BOARD_COLUMN_WIDTH = 272;
@@ -79,6 +80,7 @@ export const ALL_CARD_PROPERTIES_ON: CardProperties = {
   project: true,
   childProgress: true,
   labels: true,
+  pullRequests: true,
 };
 
 /** Stable identity for "no custom chips". A fresh `[]` per render would
@@ -253,6 +255,13 @@ export function BoardCard({
       <View className="mt-1 self-start">
         <IssueBlockedMarker issue={issue} />
       </View>
+
+      <IssuePullRequestChipsForIssue
+        issueId={issue.id}
+        enabled={cardProperties.pullRequests}
+        max={2}
+        className="mt-1.5"
+      />
 
       {cardProperties.labels && labels.length > 0 ? (
         <View className="mt-1.5 flex-row flex-wrap gap-1">
